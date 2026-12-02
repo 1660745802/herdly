@@ -130,6 +130,10 @@
     <string name="agent_options_close">知道了</string>
     <string name="agent_options_confirm">发送这一项</string>
     <string name="agent_next_attention">下一个待处理 · %1$s</string>
+    <string name="agent_mode_accept">免确认编辑</string>
+    <string name="agent_mode_plan">计划模式</string>
+    <string name="agent_mode_bypass">跳过权限确认</string>
+    <string name="agent_mode_a11y">%1$s。从屏幕底部的模式行读到；按 ⇧Tab 切换</string>
     <string name="agent_menu_read_only_on">只读旁观</string>
     <string name="agent_menu_read_only_off">恢复输入</string>
     <string name="agent_read_only_banner">旁观中：按键与输入已隐藏，避免误触打进这台机器</string>

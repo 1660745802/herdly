@@ -73,6 +73,8 @@ import dev.herdwatch.domain.curatedCommands
 import dev.herdwatch.domain.discoverCommands
 import dev.herdwatch.domain.replySnippets
 import dev.herdwatch.model.Agent
+import dev.herdwatch.domain.AgentMode
+import dev.herdwatch.domain.detectAgentMode
 import dev.herdwatch.model.AgentStatus
 import dev.herdwatch.ui.SentMessage
 import dev.herdwatch.model.Ask
@@ -203,6 +205,11 @@ fun AgentScreen(
     // Watching without touching. A pane you are reading may be somebody else's work — a hostile-key
     // press sent by accident is not recoverable, so the whole writing surface has one switch.
     var readOnly by rememberSaveable(agent.key) { mutableStateOf(false) }
+    // The permission mode an agent's own footer advertises. Recomputed only when the screen text
+    // changes, and absent for shells and for any program that does not print one.
+    val agentMode = remember(detail.text, paneOnly) {
+        if (paneOnly) null else detectAgentMode(detail.text.lines())
+    }
     // Scrolling up IS the pause. A separate "pause updates" switch made the user manage a mode
     // before they could read; now leaving the bottom holds the text and returning resumes it.
     val readingAway = !stickToBottom
@@ -499,6 +506,12 @@ fun AgentScreen(
                     }
                     if (!compact && !paneOnly && agent.status != AgentStatus.IDLE) {
                         ElapsedLabel(agent.sinceMillis)
+                    }
+                    // The program's own permission mode, when its footer says it. Read-only on
+                    // purpose: this is a fact from the screen, and turning it into a button would
+                    // mean sending ⇧Tab at a moment when the person only wanted to look.
+                    if (agentMode != null) {
+                        ModeChip(agentMode)
                     }
                     // Where this pane lives, on the same line as the status. Two panes with the same
                     // agent name used to be the same page to the reader, but a dedicated row for it
@@ -1779,3 +1792,33 @@ private fun CommandGroup(
     }
 }
 
+/**
+ * A read-only capsule for the permission mode an agent's footer advertises.
+ *
+ * Colour carries the risk: accept-edits and bypass both let the agent act without asking, and
+ * bypass does it for every tool, so it takes the danger tint instead of the accent one. The
+ * description says where the word came from and how it usually changes, because a chip nobody can
+ * explain is a chip nobody should trust.
+ */
+@Composable
+private fun ModeChip(mode: AgentMode) {
+    val colors = ds()
+    val (labelRes, ink, wash) = when (mode) {
+        AgentMode.ACCEPT_EDITS -> Triple(R.string.agent_mode_accept, colors.text, colors.accentWash)
+        AgentMode.PLAN -> Triple(R.string.agent_mode_plan, colors.textSoft, colors.well)
+        AgentMode.BYPASS -> Triple(R.string.agent_mode_bypass, colors.danger, colors.danger.copy(alpha = 0.12f))
+    }
+    val label = stringResource(labelRes)
+    val describe = stringResource(R.string.agent_mode_a11y, label)
+    Text(
+        label,
+        style = DsTypography.micro,
+        color = ink,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier
+            .background(wash, RoundedCornerShape(DsRadius.key))
+            .padding(horizontal = DsSpace.s, vertical = DsSpace.xxs)
+            .semantics { contentDescription = describe },
+    )
+}

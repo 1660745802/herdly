@@ -116,6 +116,15 @@ SNAPSHOT = {
          "cwd": "C:/repo/gateway", "workspace_id": "w1"},
     ],
 }
+# Claude Code prints the permission mode it is in on a short footer line under its input box.
+# A pane page can read that line and nothing else, so the fixture has to be able to print one:
+# there is no other way to test the mode capsule without driving a real agent.
+CLAUDE_MODE_LINES = {
+    "accept": "⏵⏵ accept edits on (shift+tab to cycle)",
+    "plan": "⏸ plan mode on (shift+tab to cycle)",
+    "bypass": "⏵⏵ bypass permissions on (shift+tab to cycle)",
+}
+
 PANE = {
     "w1:p1": approval_text(),
     "w1:p2": "codex\nCommand: npm run release -- --dry-run\nAllow this command?\n"
@@ -190,7 +199,7 @@ class CannedSession:
     Stale approval changes p1's command just before its second pane.read.
     Accepted/read-fail fails exactly the next read of each mutated pane.
     """
-    def __init__(self, scenario=None, status=None):
+    def __init__(self, scenario=None, status=None, claude_mode=None):
         self.scenario = scenario or Scenario()
         self.status = status or FixtureStatus()
         self._dropped_reply = False
@@ -198,6 +207,8 @@ class CannedSession:
         self._snapshot = copy.deepcopy(SNAPSHOT)
         self._text = dict(PANE)
         self._text["w1:p1"] = approval_text(form=self.scenario.ask_form)
+        if claude_mode:
+            self._text["w1:p3"] = "Documentation updated. Simulated task complete.\n" + CLAUDE_MODE_LINES[claude_mode] + "\n"
         self._revision = dict.fromkeys(PANE, 12)
         self._reads = dict.fromkeys(PANE, 0)
         self._fail_reads = set()
@@ -495,6 +506,8 @@ def main():
     ap.add_argument("--fail-method", default="pane.read")
     ap.add_argument("--ask-form", choices=ASK_FORMS, default="numbered")
     ap.add_argument("--delay-method", default="", help="delay only this method; default delays all")
+    ap.add_argument("--claude-mode", choices=sorted(CLAUDE_MODE_LINES),
+                    help="print a Claude Code permission-mode footer in pane w1:p3")
     ap.add_argument("--ready-file", help="publish bound port and SHA256 host fingerprint as JSON")
     ap.add_argument("--status-file", help="publish aggregate fixture counters as JSON")
     args = ap.parse_args()
@@ -519,7 +532,7 @@ def main():
     logger = logging.getLogger("paramiko")
     logger.handlers = [logging.NullHandler()]
     logger.propagate = False
-    session = CannedSession(scenario, FixtureStatus(args.status_file))
+    session = CannedSession(scenario, FixtureStatus(args.status_file), args.claude_mode)
     family = socket.AF_INET6 if address.version == 6 else socket.AF_INET
     with socket.socket(family, socket.SOCK_STREAM) as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
