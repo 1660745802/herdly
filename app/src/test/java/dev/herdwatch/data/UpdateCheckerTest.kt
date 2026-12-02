@@ -1,5 +1,7 @@
 package dev.herdwatch.data
 
+import java.io.IOException
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -102,5 +104,60 @@ class UpdateCheckerTest {
             ]}
         """.trimIndent()
         assertEquals("https://example.com/first.apk", ReleaseParser.parse(json)!!.apkUrl)
+    }
+
+    // The API is rate limited to 60 requests an hour per IP for anonymous callers. A user who had
+    // used those up got "GitHub 暂时限流" and no way to learn a new build existed, so the redirect
+    // path has to answer on its own.
+    @Test
+    fun `a rate limited api still finds a newer release through the redirect`() = runBlocking {
+        val checker = UpdateChecker(
+            currentVersion = "0.2.6",
+            fetch = { throw IOException("rate limited") },
+            fetchTag = { UpdateChecker.LatestTag("v0.3.0", "https://github.com/x/y/releases/tag/v0.3.0") },
+            apkExists = { it == "https://github.com/1660745802/herdly/releases/download/v0.3.0/Herdly-0.3.0.apk" },
+        )
+        val result = checker.check()
+        assertTrue(result is UpdateChecker.Result.Newer)
+        val release = (result as UpdateChecker.Result.Newer).release
+        assertEquals("0.3.0", release.version)
+        assertEquals("https://github.com/1660745802/herdly/releases/download/v0.3.0/Herdly-0.3.0.apk", release.apkUrl)
+        assertEquals("https://github.com/x/y/releases/tag/v0.3.0", release.pageUrl)
+    }
+
+    @Test
+    fun `the redirect path reports current when the tag is not newer`() = runBlocking {
+        val checker = UpdateChecker(
+            currentVersion = "0.2.6",
+            fetch = { throw IOException("rate limited") },
+            fetchTag = { UpdateChecker.LatestTag("v0.2.6", "https://github.com/x/y/releases/tag/v0.2.6") },
+            apkExists = { false },
+        )
+        assertEquals(UpdateChecker.Result.Current("0.2.6"), checker.check())
+    }
+
+    @Test
+    fun `a missing asset still tells the user a newer version exists`() = runBlocking {
+        val checker = UpdateChecker(
+            currentVersion = "0.2.6",
+            fetch = { throw IOException("rate limited") },
+            fetchTag = { UpdateChecker.LatestTag("v0.3.0", "https://github.com/x/y/releases/tag/v0.3.0") },
+            apkExists = { false },
+        )
+        val result = checker.check() as UpdateChecker.Result.Newer
+        assertNull("no installer offered when the asset is missing", result.release.apkUrl)
+    }
+
+    @Test
+    fun `both paths failing reports the api reason`() = runBlocking {
+        val checker = UpdateChecker(
+            currentVersion = "0.2.6",
+            fetch = { throw IOException("rate limited") },
+            fetchTag = { throw IOException("no release") },
+            apkExists = { false },
+        )
+        val result = checker.check()
+        assertTrue(result is UpdateChecker.Result.Failed)
+        assertEquals("rate limited", (result as UpdateChecker.Result.Failed).reason)
     }
 }

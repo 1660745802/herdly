@@ -15,8 +15,8 @@ android {
         applicationId = "dev.herdwatch"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.2.6"
+        versionCode = 9
+        versionName = "0.2.7"
     }
 
     // Local release signing. keystore.properties is never committed.

@@ -128,6 +128,10 @@ Python 模拟桥接测试覆盖状态转换、并发 mutation、故障原子性�
 
 尚未覆盖：真实审批端到端、多主机复杂网络竞争、完整 TalkBack、平板 / 横屏、API 26 设备运行、弱网耗电。Lint 检查 minSdk 兼容性，不能替代旧系统运行测试。
 
+### 更新检查的两条路
+
+GitHub 的 REST API 对匿名调用是每小时 60 次/IP。用完之后旧版只会说「GitHub 暂时限流」，用户既装不上也看不出有没有新版。现在先走 API（带 release notes），失败就退到 `github.com/<repo>/releases/latest` 的 302：它没有配额，`Location` 里的 tag 就是版本号，安装包地址按仓库自己的命名拼出来（`Herdly-<version>.apk`），再用 HEAD 确认存在。只有两条都失败才报错。
+
 ## 11. 国际化与偏好
 
 - 简体中文（`res/values/`）与英文（`res/values-en/`），`res/xml/locales_config.xml` 声明支持语言。Android 13+ 用 `LocaleManager` 应用级语言，切换靠 `configChanges=locale|layoutDirection` + `key(localeRevision)` 原地重组，不重建 Activity（避免黑屏闪烁）；Android 12 及以下提示跟随系统。

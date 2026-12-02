@@ -9,6 +9,12 @@ import kotlinx.coroutines.withContext
 /**
  * Checks GitHub Releases for a newer build.
  *
+ * Two paths, because the cheap one is the one that keeps working: the REST API is limited to 60
+ * requests an hour per IP for anonymous callers, and once that runs out the app used to be unable
+ * to tell anyone that a new build existed. `github.com/<repo>/releases/latest` is an ordinary web
+ * redirect with no such quota, so when the API refuses, the tag from that redirect still gives the
+ * version and the asset URL follows from our own naming (`Herdly-<version>.apk`).
+ *
  * Deliberately dependency-free: the project has no JSON library and pulling one in for four
  * fields would be a poor trade. The parser below is a strict, escape-aware reader for a single
  * key, not a general JSON parser — it is unit tested against real payload shapes (escaped
@@ -20,6 +26,8 @@ import kotlinx.coroutines.withContext
 class UpdateChecker(
     private val currentVersion: String,
     private val fetch: suspend () -> String = ::fetchLatestRelease,
+    private val fetchTag: suspend () -> LatestTag? = ::fetchLatestTag,
+    private val apkExists: suspend (String) -> Boolean = ::apkExistsAt,
 ) {
 
     sealed interface Result {
@@ -41,25 +49,47 @@ class UpdateChecker(
         val publishedAt: String,
     )
 
+    /** A tag read from the release redirect; no metadata, but no quota either. */
+    data class LatestTag(val tag: String, val pageUrl: String)
+
     suspend fun check(): Result {
-        val body = try {
-            fetch()
-        } catch (e: IOException) {
-            return Result.Failed(e.message ?: "network")
+        // Preferred: the API document, because it carries the release notes.
+        var apiFailure: Exception? = null
+        try {
+            val release = ReleaseParser.parse(fetch()) ?: return Result.Failed("no release")
+            return verdict(release)
         } catch (e: Exception) {
-            return Result.Failed(e.message ?: "network")
+            apiFailure = e
         }
-        val release = ReleaseParser.parse(body)
-            ?: return Result.Failed("no release")
-        return if (ReleaseParser.isNewer(release.version, currentVersion)) {
-            Result.Newer(release)
-        } else {
-            Result.Current(currentVersion)
+
+        // Fallback: the web redirect. Rate limiting is the reason this exists, and it also covers
+        // networks that block api.github.com but allow github.com.
+        val tag = try {
+            fetchTag()
+        } catch (e: Exception) {
+            null
         }
+        if (tag != null) {
+            val version = tag.tag.removePrefix("v")
+            if (version.isNotBlank()) {
+                val apk = assetUrl(tag.tag, version).takeIf { url -> runCatching { apkExists(url) }.getOrDefault(false) }
+                return verdict(Release(version, notes = "", pageUrl = tag.pageUrl, apkUrl = apk, publishedAt = ""))
+            }
+        }
+        return Result.Failed(apiFailure?.message ?: "network")
     }
+
+    private fun verdict(release: Release): Result =
+        if (ReleaseParser.isNewer(release.version, currentVersion)) Result.Newer(release)
+        else Result.Current(currentVersion)
+
+    private fun assetUrl(tag: String, version: String): String = "$RELEASES_PAGE/$tag/Herdly-$version.apk"
 
     companion object {
         const val RELEASES_API = "https://api.github.com/repos/1660745802/herdly/releases/latest"
+        private const val REPO = "1660745802/herdly"
+        const val RELEASES_LATEST = "https://github.com/$REPO/releases/latest"
+        private const val RELEASES_PAGE = "https://github.com/$REPO/releases/download"
         private const val TIMEOUT_MS = 12_000
         private const val MAX_RELEASE_BYTES = 1024 * 1024
 
@@ -67,6 +97,61 @@ class UpdateChecker(
          * Fetches the latest release document. Uses the platform HTTP stack so proxied or
          * corporate networks behave the same as the SSH transport does.
          */
+        /**
+         * Reads the tag from `releases/latest` by not following the redirect.
+         *
+         * A 302 with `/releases/tag/<tag>` in `Location` is the answer; 200 means GitHub served the
+         * page instead of redirecting (no releases at all), which is not an error worth showing
+         * beyond "no release".
+         */
+        suspend fun fetchLatestTag(): LatestTag? = withContext(Dispatchers.IO) {
+            val connection = (URL(RELEASES_LATEST).openConnection() as HttpURLConnection).apply {
+                connectTimeout = TIMEOUT_MS
+                readTimeout = TIMEOUT_MS
+                requestMethod = "GET"
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", "Herdly")
+            }
+            try {
+                when (val code = connection.responseCode) {
+                    HttpURLConnection.HTTP_MOVED_PERM, HttpURLConnection.HTTP_MOVED_TEMP, 307, 308 -> {
+                        val location = connection.getHeaderField("Location").orEmpty()
+                        val tag = location.substringAfter("/releases/tag/", "").trim('/').substringBefore('?')
+                        if (tag.isBlank()) null
+                        else LatestTag(tag = tag, pageUrl = "https://github.com/$REPO/releases/tag/$tag")
+                    }
+                    HttpURLConnection.HTTP_NOT_FOUND -> throw IOException("no release")
+                    in 200..299 -> null
+                    else -> throw IOException("http $code")
+                }
+            } finally {
+                connection.disconnect()
+            }
+        }
+
+        /**
+         * Whether the conventional asset name exists for [url].
+         *
+         * A HEAD request follows GitHub's redirect to the object store; 200 and 302 both mean the
+         * file is there. Anything else (403 from a CDN, a 404 for a differently named asset) is
+         * reported as "not found" rather than as a failed check: the version is still valid news.
+         */
+        suspend fun apkExistsAt(url: String): Boolean = withContext(Dispatchers.IO) {
+            val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = TIMEOUT_MS
+                readTimeout = TIMEOUT_MS
+                requestMethod = "HEAD"
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", "Herdly")
+            }
+            try {
+                val code = connection.responseCode
+                code in 200..399
+            } finally {
+                connection.disconnect()
+            }
+        }
+
         suspend fun fetchLatestRelease(): String = withContext(Dispatchers.IO) {
             val connection = (URL(RELEASES_API).openConnection() as HttpURLConnection).apply {
                 connectTimeout = TIMEOUT_MS
