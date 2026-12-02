@@ -49,6 +49,7 @@ import dev.herdwatch.i18n.Str
 import dev.herdwatch.model.Agent
 import dev.herdwatch.model.AgentStatus
 import dev.herdwatch.model.ConnState
+import dev.herdwatch.model.FailureKind
 import dev.herdwatch.model.HostConfig
 import dev.herdwatch.model.HostEndpoint
 import dev.herdwatch.model.HostRuntime
@@ -449,10 +450,12 @@ private fun HostCard(
                         // The message is already humanised by the repository, so show it here.
                         // A first connection is not a failure: no "connection failed" prefix, and
                         // the hint below already says what to do, so the line is the step itself.
-                        is ConnState.Failed -> if (runtime.pendingKey != null) {
-                            stringResource(R.string.hosts_key_first_hint)
-                        } else {
-                            stringResource(R.string.hosts_failed_reason, state.message)
+                        is ConnState.Failed -> when {
+                            runtime.pendingKey != null -> stringResource(R.string.hosts_key_first_hint)
+                            // SSH works, the bridge does not: the terminal on this card is fine, so
+                            // "connection failed" would be a lie about the one thing that works.
+                            state.kind == FailureKind.BRIDGE -> stringResource(R.string.hosts_bridge_absent)
+                            else -> stringResource(R.string.hosts_failed_reason, state.message)
                         }
                         ConnState.Idle -> stringResource(R.string.hosts_state_idle)
                     },
@@ -460,6 +463,7 @@ private fun HostCard(
                     // A first connection is a step, not an incident: amber, like the hint below it.
                     color = when {
                         runtime.pendingKey != null -> colors.warn
+                        state is ConnState.Failed && state.kind == FailureKind.BRIDGE -> colors.warn
                         state is ConnState.Failed -> colors.danger
                         else -> colors.textSoft
                     },
@@ -474,7 +478,7 @@ private fun HostCard(
                 color = colors.textFaint,
             )
             if (conn is ConnState.Failed && runtime.keyMismatch == null && runtime.pendingKey == null &&
-                conn.message != Str.get(R.string.repo_bridge_unavailable)
+                conn.kind != FailureKind.BRIDGE
             ) {
                 // The card is a summary: two lines of red plus a paragraph of advice pushed the
                 // actual actions below the fold. Raw transport text lives in Details. When the
@@ -489,7 +493,9 @@ private fun HostCard(
             }
             // Fixing the credentials is what most failures need, and it used to sit three taps deep
             // in an overflow menu behind a chevron. Put the door on the card that reports the problem.
-            if (conn is ConnState.Failed && runtime.keyMismatch == null && runtime.pendingKey == null) {
+            if (conn is ConnState.Failed && runtime.keyMismatch == null && runtime.pendingKey == null &&
+                conn.kind != FailureKind.BRIDGE
+            ) {
                 NeoButton(
                     label = stringResource(R.string.hosts_menu_edit),
                     onClick = onEdit,
@@ -547,7 +553,8 @@ private fun HostCard(
                     // Ghost, not Quiet: Quiet paints a plate the same size as the primary button,
                     // so the row read as two equal choices with a stray chevron beside them. The
                     // sessions page is the secondary door and should look like one.
-                    NeoButton(
+                    // Without a bridge there is no tree to browse, so the door is not offered.
+                    if ((conn as? ConnState.Failed)?.kind != FailureKind.BRIDGE) NeoButton(
                         label = stringResource(R.string.hosts_sessions),
                         onClick = onManage,
                         tone = NeoButtonTone.Ghost,

@@ -247,8 +247,19 @@ sealed interface ConnState {
      * panel. Collapsing them into one string made the card print a multi-line dump with the
      * fingerprint cut in half, while the diagnostic panel lost the raw cause.
      */
-    data class Failed(val message: String, val technical: String? = null) : ConnState
+    /**
+     * [kind] exists so the UI never has to compare translated copy to decide what a failure means.
+     * A machine that accepts SSH but has no Herdr bridge is not a broken connection — its terminal
+     * works fine — and only a typed cause lets the card say that.
+     */
+    data class Failed(
+        val message: String,
+        val technical: String? = null,
+        val kind: FailureKind = FailureKind.OTHER,
+    ) : ConnState
 }
+
+enum class FailureKind { BRIDGE, AUTH, KEY, NETWORK, OTHER }
 
 data class HostRuntime(
     val host: HostConfig,

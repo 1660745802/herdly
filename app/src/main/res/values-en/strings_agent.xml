@@ -90,7 +90,7 @@
     <string name="agent_back_to_bottom">Back to bottom</string>
     <string name="agent_input_placeholder">Type a command, Enter to run</string>
     <string name="agent_run">Run</string>
-    <string name="agent_pane_placeholder">Type into the terminal…</string>
+    <string name="agent_pane_placeholder">Type here…</string>
     <string name="agent_pane_send">Send</string>
     <string name="agent_decision_from_screen">Options read from the screen</string>
     <string name="agent_decision_check_screen">Recognition unsure — check the screen</string>

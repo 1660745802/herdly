@@ -33,6 +33,7 @@
     </plurals>
     <string name="hosts_connecting_ellipsis">连接中…</string>
     <string name="hosts_failed_reason">连接失败：%1$s</string>
+    <string name="hosts_bridge_absent">SSH 可用 · 没有 Herdr 桥接</string>
     <string name="hosts_last_sync">最后成功同步：%1$s</string>
     <string name="hosts_failure_hint">检查网络与 SSH 凭据；若 SSH 正常，检查主机上的 Herdr 命令。</string>
     <string name="hosts_menu_edit">编辑连接</string>

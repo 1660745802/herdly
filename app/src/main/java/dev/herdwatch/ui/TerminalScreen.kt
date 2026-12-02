@@ -105,6 +105,7 @@ import dev.herdwatch.term.VtRun
 import dev.herdwatch.term.VtProgramStatus
 import dev.herdwatch.ui.design.PageBarSpec
 import dev.herdwatch.ui.design.DsMono
+import dev.herdwatch.ui.design.NeoLamp
 import dev.herdwatch.ui.design.NeoSheet
 import dev.herdwatch.ui.design.DsElev
 import dev.herdwatch.ui.design.DsRadius
@@ -132,6 +133,19 @@ import dev.herdwatch.ui.motionMillis
  * so any SSH host works here. Supervision (agent status, approvals, snapshots) stays on the
  * Herdr pages.
  */
+/**
+ * A Herdr pane on this machine, offered from inside the shell. Navigating to it is all this does:
+ * the pane belongs to Herdr, so "attaching" our PTY to it would be a different process pretending
+ * to be the same one.
+ */
+data class PaneShortcut(
+    val paneId: String,
+    val label: String,
+    /** Status string resource, resolved at draw time so the sheet follows the app language. */
+    val statusRes: Int?,
+    val attention: Boolean,
+)
+
 /** Glyph run used to derive the monospace advance width without per-glyph rounding. */
 private const val PROBE_COLUMNS = 40
 
@@ -154,6 +168,9 @@ fun TerminalScreen(
     onCloseSession: () -> Unit = onBack,
     /** Opens the host editor. Default no-op so existing call sites compile; App.kt must wire it. */
     onEditHost: () -> Unit = {},
+    /** Herdr panes on this host; empty on a machine without a bridge. */
+    panes: List<PaneShortcut> = emptyList(),
+    onOpenPane: (String) -> Unit = {},
 ) {
     val term = LocalTerminalTokens.current
     val clipboard = LocalClipboardManager.current
@@ -250,6 +267,8 @@ fun TerminalScreen(
             onKey = { seq -> onKey(seq); onFollow() },
             onFollow = onFollow,
             onClose = { onCloseSession() },
+            panes = panes,
+            onOpenPane = onOpenPane,
         )
         // A tap opens the keyboard; a double tap sends Tab, the key a shell needs most and the one
         // no phone keyboard offers by default. Termius and Blink both teach this pair.
@@ -517,10 +536,13 @@ private fun TerminalBar(
     onKey: (String) -> Unit,
     onFollow: () -> Unit,
     onClose: () -> Unit,
+    panes: List<PaneShortcut> = emptyList(),
+    onOpenPane: (String) -> Unit = {},
 ) {
     val term = LocalTerminalTokens.current
     val shareContext = LocalContext.current
     var menu by remember { mutableStateOf(false) }
+    var paneSheet by remember { mutableStateOf(false) }
     // Reconnect tears down the shell and wipes the buffer. While a session is live a stray tap on
     // the header icon must not kill a running build, so it routes through a confirmation; when
     // already disconnected it reconnects immediately.
@@ -666,6 +688,14 @@ private fun TerminalBar(
                         }
                     },
                 )
+                // The shell and the supervisor are two views of one machine; without this you had to
+                // walk back to Machines and open the tree to reach a pane that is one tap away.
+                if (panes.isNotEmpty()) {
+                    NeoMenuItem(
+                        label = stringResource(R.string.terminal_panes, panes.size),
+                        onClick = { menu = false; paneSheet = true },
+                    )
+                }
                 // Leaving the page keeps the session alive now, so ending one needs its own,
                 // deliberate item — otherwise the only way to free a phone's slot is to kill the app.
                 NeoMenuItem(
@@ -673,6 +703,53 @@ private fun TerminalBar(
                     onClick = { menu = false; onClose() },
                     danger = true,
                 )
+            }
+        }
+    }
+    if (paneSheet) {
+        NeoSheet(onDismissRequest = { paneSheet = false }) {
+            // NeoSheet's own column has no inset, so every sheet pays for its own.
+            Column(Modifier.fillMaxWidth().padding(horizontal = DsSpace.l)) {
+            Text(
+                stringResource(R.string.terminal_panes_title),
+                style = DsTypography.title,
+                color = ds().text,
+            )
+            Text(
+                stringResource(R.string.terminal_panes_hint),
+                style = DsTypography.caption,
+                color = ds().textSoft,
+            )
+            panes.forEach { pane ->
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(DsRadius.well))
+                        .clickable { paneSheet = false; onOpenPane(pane.paneId) }
+                        .padding(horizontal = DsSpace.s, vertical = DsSpace.s),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(DsSpace.s),
+                ) {
+                    NeoLamp(
+                        // Waiting is the only reason this list needs a lamp; everything else is
+                        // "running or idle", which the status word already says.
+                        color = if (pane.attention) ds().danger else ds().textFaint,
+                        size = 7.dp,
+                        modifier = Modifier.clearAndSetSemantics { },
+                    )
+                    Text(
+                        pane.label,
+                        style = DsTypography.body,
+                        color = ds().text,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    pane.statusRes?.let {
+                        Text(stringResource(it), style = DsTypography.caption, color = ds().textSoft)
+                    }
+                }
+            }
             }
         }
     }

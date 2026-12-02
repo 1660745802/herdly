@@ -85,4 +85,7 @@
     <string name="terminal_exited_body">The remote shell exited with code %1$d.</string>
     <string name="terminal_exited_body_unknown">The remote closed the session without reporting an exit code.</string>
     <string name="terminal_problem_exit_hint">A non-zero code usually means the last command failed. Reconnecting starts a new shell; the output above stays in the scrollback.</string>
+    <string name="terminal_panes">Panes (%1$d)</string>
+    <string name="terminal_panes_title">Panes on this machine</string>
+    <string name="terminal_panes_hint">Herdr panes belong to Herdr. Opening one from here only navigates to it; it does not take over its terminal.</string>
 </resources>

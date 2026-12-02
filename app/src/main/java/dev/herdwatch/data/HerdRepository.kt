@@ -7,6 +7,7 @@ import dev.herdwatch.i18n.Str
 import dev.herdwatch.model.Agent
 import dev.herdwatch.model.AgentStatus
 import dev.herdwatch.model.ConnState
+import dev.herdwatch.model.FailureKind
 import dev.herdwatch.model.HostConfig
 import dev.herdwatch.model.HostRuntime
 import dev.herdwatch.model.KeyMismatch
@@ -368,7 +369,7 @@ class HerdRepository internal constructor(
             _state.update { s -> s.copy(hosts = s.hosts.map {
                 if (it.host.id != lease.hostId) return@map it
                 it.copy(
-                    conn = error?.let { e -> ConnState.Failed(humanize(e), e.message) } ?: ConnState.Idle,
+                    conn = error?.let { e -> ConnState.Failed(humanize(e), e.message, failureKindOf(e)) } ?: ConnState.Idle,
                     keyMismatch = (error as? HostKeyMismatchException)?.let { e -> KeyMismatch(e.expected, e.actual) },
                     pendingKey = unknownKeys[lease.hostId],
                 )
@@ -772,6 +773,24 @@ class HerdRepository internal constructor(
             { it.name.lowercase() },
         )
     }
+}
+
+/**
+ * The typed cause behind [humanize]. Kept next to it so the two cannot drift: a new branch in one
+ * without the other is visible in a single diff hunk.
+ */
+fun failureKindOf(t: Throwable): FailureKind = when (t) {
+    is UnknownHostKeyException, is HostKeyMismatchException -> FailureKind.KEY
+    is HerdrRpcException -> FailureKind.BRIDGE
+    is JSchException -> when {
+        t.message?.contains("Auth fail", true) == true || t.message?.contains("auth cancel", true) == true -> FailureKind.AUTH
+        t.message?.contains("channel is not opened", true) == true ||
+            t.message?.contains("failed to send channel request", true) == true -> FailureKind.BRIDGE
+        t.message?.contains("reject HostKey", true) == true -> FailureKind.KEY
+        else -> FailureKind.NETWORK
+    }
+    is java.net.SocketTimeoutException, is kotlinx.coroutines.TimeoutCancellationException -> FailureKind.NETWORK
+    else -> FailureKind.OTHER
 }
 
 fun humanize(t: Throwable): String = when (t) {

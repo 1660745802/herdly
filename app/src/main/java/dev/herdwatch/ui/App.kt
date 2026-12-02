@@ -297,19 +297,39 @@ fun HerdwatchRoot(vm: AppViewModel) {
                                 { vm.openStartAgent(pane.hostId, pane.paneId) }
                             },
                         )
-                        is Screen.Terminal -> TerminalScreen(
-                            state = terminal,
-                            onBack = vm::back,
-                            onReconnect = vm::terminalReconnect,
-                            onInput = vm::terminalInput,
-                            onKey = vm::terminalKey,
-                            onResize = vm::terminalResize,
-                            onFontSize = vm::terminalFontSize,
-                            onFollow = vm::terminalFollow,
-                            onTrustFingerprint = vm::terminalTrustFingerprint,
-                            onCloseSession = vm::closeTerminal,
-                            onEditHost = vm::editTerminalHost,
-                        )
+                        is Screen.Terminal -> {
+                            // Only panes we can see right now: a stale snapshot would offer doors to
+                                // terminals that no longer exist.
+                            val paneShortcuts = remember(ui.repo) {
+                                val host = ui.repo.hosts.firstOrNull { it.host.id == terminal.hostId }
+                                host?.structure?.panes.orEmpty().map { pane ->
+                                    val agent = ui.repo.agents.firstOrNull {
+                                        it.hostId == host?.host?.id && it.paneId == pane.id
+                                    }
+                                    PaneShortcut(
+                                        paneId = pane.id,
+                                        label = pane.title.ifBlank { pane.id },
+                                        statusRes = agent?.status?.labelRes,
+                                        attention = agent != null && isAttention(agent),
+                                    )
+                                }
+                            }
+                            TerminalScreen(
+                                state = terminal,
+                                onBack = vm::back,
+                                onReconnect = vm::terminalReconnect,
+                                onInput = vm::terminalInput,
+                                onKey = vm::terminalKey,
+                                onResize = vm::terminalResize,
+                                onFontSize = vm::terminalFontSize,
+                                onFollow = vm::terminalFollow,
+                                onTrustFingerprint = vm::terminalTrustFingerprint,
+                                onCloseSession = vm::closeTerminal,
+                                onEditHost = vm::editTerminalHost,
+                                panes = paneShortcuts,
+                                onOpenPane = { paneId -> vm.openPane(terminal.hostId.orEmpty(), paneId) },
+                            )
+                        }
                     }
                 }
                 }

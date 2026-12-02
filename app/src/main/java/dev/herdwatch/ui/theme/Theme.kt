@@ -296,7 +296,9 @@ fun connStatusColor(state: ConnState): Color {
     return when (state) {
         is ConnState.Connected -> p.review
         ConnState.Connecting -> p.working
-        is ConnState.Failed -> d.danger
+        // A missing bridge leaves the SSH terminal usable, so it is a warning about one feature,
+        // not a broken machine.
+        is ConnState.Failed -> if (state.kind == dev.herdwatch.model.FailureKind.BRIDGE) d.warn else d.danger
         ConnState.Idle -> d.textFaint
     }
 }

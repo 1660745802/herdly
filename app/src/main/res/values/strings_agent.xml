@@ -88,7 +88,7 @@
     <!-- Agent 详情：回到底部 -->
     <string name="agent_back_to_bottom_new">有新内容 · 回到底部</string>
     <string name="agent_back_to_bottom">回到底部</string>
-    <string name="agent_input_placeholder">输入命令，回车执行</string>
+    <string name="agent_input_placeholder">输入命令</string>
     <string name="agent_run">执行</string>
     <!-- Terminal layout on an agent pane: the text goes into the agent's own input box, so it is
          not a shell command and not a prompt either. -->

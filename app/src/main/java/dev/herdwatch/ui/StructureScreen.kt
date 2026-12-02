@@ -1265,7 +1265,14 @@ private fun SessionPanel(
         session.problem == TerminalProblem.EXITED -> stringResource(R.string.hosts_session_ended)
         else -> stringResource(R.string.hosts_session_failed)
     }
-    NeoCard(Modifier.fillMaxWidth(), fill = if (alive) colors.base else colors.wellDeep) {
+    // Empty is not "a lit panel with nothing on it": it is a recessed slot, so it stops competing
+    // with the live card and with the tree below (in dark a raised wellDeep slab read *lighter*
+    // than the base cards next to it, i.e. the opposite of quiet).
+    NeoCard(
+        Modifier.fillMaxWidth(),
+        fill = if (alive) colors.base else colors.well,
+        depth = if (alive) DsElev.rest else DsElev.flat,
+    ) {
         Column(Modifier.padding(DsSpace.l)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DsSpace.s)) {
                 NeoLamp(color = lamp, size = 7.dp, modifier = Modifier.clearAndSetSemantics { })

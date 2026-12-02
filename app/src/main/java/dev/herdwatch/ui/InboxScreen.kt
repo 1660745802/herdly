@@ -82,6 +82,7 @@ import dev.herdwatch.model.Agent
 import dev.herdwatch.model.HerdPane
 import dev.herdwatch.model.AgentStatus
 import dev.herdwatch.model.ConnState
+import dev.herdwatch.model.FailureKind
 import dev.herdwatch.model.HostRuntime
 import dev.herdwatch.ui.design.DsElev
 import dev.herdwatch.ui.design.DsRadius
@@ -1292,7 +1293,8 @@ private fun HostStrip(
                 waiting > 0 -> pluralStringResource(R.plurals.inbox_host_waiting, waiting, waiting)
                 host.conn is ConnState.Connected -> stringResource(R.string.inbox_host_online)
                 host.conn is ConnState.Connecting -> stringResource(R.string.inbox_host_connecting)
-                host.conn is ConnState.Failed -> stringResource(R.string.inbox_host_offline)
+                host.conn is ConnState.Failed && host.conn.kind != FailureKind.BRIDGE ->
+                    stringResource(R.string.inbox_host_offline)
                 else -> stringResource(R.string.inbox_host_disconnected)
             }
             val dot = if (waiting > 0) agentStatusColor(AgentStatus.WAITING) else connStatusColor(host.conn)
