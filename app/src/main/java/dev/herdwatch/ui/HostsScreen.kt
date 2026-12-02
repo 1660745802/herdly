@@ -693,8 +693,9 @@ private fun SessionList(
 ) {
     val colors = ds()
     NeoCard(modifier.fillMaxWidth()) {
-        // NeoCard's content scope is a Box, so the parts need an explicit column or they stack.
-        Column {
+        // NeoCard's content scope is a Box and carries no padding of its own, so the parts need an
+        // explicit column and the column needs the inset — otherwise the lamp clips the corner.
+        Column(Modifier.padding(DsSpace.l)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 stringResource(R.string.hosts_sessions_title),

@@ -11,7 +11,6 @@
     <string name="structure_add_workspace">New workspace</string>
     <!-- First sentence moved up to the summary card (structure_summary_hint); the how-to stays here -->
     <string name="structure_summary_hint">This structure is read straight from Herdr.</string>
-    <string name="structure_footer_hint">Creating tabs, splitting panes and starting agents here updates the TUI on the host.</string>
 
     <!-- %1$s: type name of a workspace / tab / pane -->
     <string name="structure_rename_title">Rename %1$s</string>
@@ -60,7 +59,6 @@
     <string name="structure_no_available_shells">No verified idle shell pane. Create a tab and retry; existing agents are never touched.</string>
     <!-- %1$s: relative time (just now / Ns ago / clock time) -->
     <string name="structure_last_sync">Last successful sync: %1$s</string>
-    <string name="structure_last_sync_offline">Last successful sync: %1$s · currently disconnected</string>
 
     <string name="structure_restore_failed">restore failed</string>
     <!-- Inline micro caption while a close/split is accepted and awaiting its snapshot receipt -->

@@ -11,7 +11,6 @@
     <string name="structure_add_workspace">新建工作区</string>
     <!-- 首句已上移到摘要卡（structure_summary_hint），这里保留操作说明 -->
     <string name="structure_summary_hint">结构直接读自 Herdr。</string>
-    <string name="structure_footer_hint">在这里建 tab、拆 pane、启动 agent，主机上的 TUI 会同步变化。</string>
 
     <!-- %1$s：workspace / tab / pane 的类型名 -->
     <string name="structure_rename_title">重命名 %1$s</string>
@@ -60,7 +59,6 @@
     <string name="structure_no_available_shells">没有已核实的空 shell 分屏。新建标签页后再试；不会动已有 agent。</string>
     <!-- %1$s：相对时间（刚刚 / Ns 前 / 时间） -->
     <string name="structure_last_sync">最后成功同步：%1$s</string>
-    <string name="structure_last_sync_offline">最后成功同步：%1$s · 当前未连接</string>
 
     <string name="structure_restore_failed">恢复失败</string>
     <!-- 关闭/拆分已受理、等待快照回执期间的行内微标注 -->

@@ -307,14 +307,6 @@ fun StructureScreen(
                     onRequestRename = requestRename,
                 )
             }
-            item {
-                Text(
-                    stringResource(R.string.structure_footer_hint),
-                    style = DsTypography.caption,
-                    color = colors.textFaint,
-                    modifier = Modifier.padding(top = DsSpace.xs),
-                )
-            }
         }
     }
 
@@ -532,7 +524,9 @@ private fun SummaryCard(
                     modifier = Modifier.padding(top = DsSpace.s),
                 )
             }
-            if (availableShellCount == 0) {
+            // Only while connected: offline, "no verified idle shell pane" is a consequence of the
+            // first caveat, and three captions saying the same thing read as three problems.
+            if (runtime.conn is ConnState.Connected && availableShellCount == 0) {
                 Text(
                     if (!occupancyAvailable) stringResource(R.string.structure_occupancy_unverified)
                     else stringResource(R.string.structure_no_available_shells),
@@ -543,11 +537,7 @@ private fun SummaryCard(
             }
             val lastSync = formatAgo(runtime.lastSyncAt, System.currentTimeMillis())
             Text(
-                if (runtime.conn !is ConnState.Connected) {
-                    stringResource(R.string.structure_last_sync_offline, lastSync)
-                } else {
-                    stringResource(R.string.structure_last_sync, lastSync)
-                },
+                stringResource(R.string.structure_last_sync, lastSync),
                 style = DsTypography.caption,
                 color = colors.textSoft,
                 modifier = Modifier.padding(top = DsSpace.s),
@@ -1276,7 +1266,7 @@ private fun SessionPanel(
         else -> stringResource(R.string.hosts_session_failed)
     }
     NeoCard(Modifier.fillMaxWidth(), fill = if (alive) colors.base else colors.wellDeep) {
-        Column {
+        Column(Modifier.padding(DsSpace.l)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DsSpace.s)) {
                 NeoLamp(color = lamp, size = 7.dp, modifier = Modifier.clearAndSetSemantics { })
                 Text(
