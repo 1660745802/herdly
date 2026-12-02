@@ -62,9 +62,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.herdwatch.R
-import dev.herdwatch.domain.AgentTranscript
-import dev.herdwatch.domain.TranscriptBlock
-import dev.herdwatch.domain.TranscriptRole
 import dev.herdwatch.domain.requiresStandingConfirmation
 import dev.herdwatch.domain.AgentCli
 import dev.herdwatch.domain.AgentCommand
@@ -180,7 +177,6 @@ fun AgentScreen(
     // pane's own screen, typed into directly. 对话 is the reading aid you switch ON, never the thing
     // you have to switch off to get a terminal — an agent page that behaved like a chat window first
     // and a shell second was not an SSH client with extras, it was a different product.
-    var chatLayout by rememberSaveable(agent.key) { mutableStateOf(false) }
     var commandsOpen by rememberSaveable(agent.key) { mutableStateOf(false) }
     val paneOnly = !agent.hasAgent
     val initialPosition = remember(agent.key) { detail.readingPosition }
@@ -244,29 +240,6 @@ fun AgentScreen(
     val currentSending by rememberUpdatedState(detail.sending)
     val currentLoading by rememberUpdatedState(detail.loading)
     val currentPaused by rememberUpdatedState(pauseUpdates || selecting || optionsOpen)
-    val transcript = remember(detail.text) { AgentTranscript.parse(detail.text) }
-    // A snapshot we cannot cut into turns is still readable as one turn: the agent's current
-    // screen, shown as a single message. Refusing to open the chat was the wrong answer — the
-    // reader came here to read the agent, not to be told the parser gave up.
-    val chatBlocks = remember(transcript, detail.text) {
-        if (transcript.reliable) {
-            transcript.blocks
-        } else {
-            listOf(
-                TranscriptBlock(
-                    role = TranscriptRole.ASSISTANT,
-                    // Same furniture filter the turn parser uses: a banner is not a message.
-                    text = AgentTranscript.readable(detail.text),
-                    raw = detail.text,
-                    truncatedHead = false,
-                ),
-            )
-        }
-    }
-    // Any pane can be read either way. A shell has no turns to cut into, so its chat view is the
-    // whole screen as one block — still useful for reading a long build log with wrapping, and far
-    // better than a layout the reader cannot leave without hunting through a menu.
-    val showChat = chatLayout
     // The terminal view is the raw screen. Condensing it deleted every `────` and `----` row, so
     // ASCII tables lost their separators in the one view that promises to show what the pane shows.
     val visibleText = remember(detail.text) { trimTrailingSpaces(detail.text) }
@@ -365,15 +338,6 @@ fun AgentScreen(
     // terminal inside an overflow menu meant a reader who went to the grid had no visible exit;
     // and the old segmented row only existed while the chat layout was on, so it could switch one
     // way and never the other.
-    val layoutToggle: @Composable () -> Unit = {
-        NeoIconButton(
-            glyph = if (showChat) NeoGlyph.Terminal else NeoGlyph.Tray,
-            onClick = { chatLayout = !chatLayout },
-            contentDescription = stringResource(
-                if (showChat) R.string.agent_cd_switch_terminal else R.string.agent_cd_switch_chat,
-            ),
-        )
-    }
     // The overflow stays reachable even in the minimal landscape header; only the status
     // chrome is allowed to collapse.
     val overflowMenu: @Composable () -> Unit = {
@@ -389,9 +353,7 @@ fun AgentScreen(
                     onClick = { menu = false; renaming = true },
                     enabled = !detail.sending,
                 )
-                // Wrapping is a question only for the terminal layout; the chat layout wraps by
-                // definition, so offering it there was a switch that visibly did nothing.
-                if (!showChat) {
+                run {
                     NeoMenuItem(
                         label = stringResource(
                             if (wrapOutput) R.string.agent_menu_wrap_off else R.string.agent_menu_wrap_on,
@@ -489,7 +451,6 @@ fun AgentScreen(
             Text(agent.name, style = DsTypography.headline, color = colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f).semantics { heading() })
             NeoModeTag(stringResource(if (paneOnly) R.string.mode_shell_tag else R.string.mode_agent_tag))
-            layoutToggle()
             overflowMenu()
         } else Row(
             Modifier.fillMaxWidth()
@@ -548,7 +509,6 @@ fun AgentScreen(
                     )
                 }
             }
-            layoutToggle()
             NeoIconButton(
                 glyph = NeoGlyph.Refresh,
                 onClick = onRefresh,
@@ -592,9 +552,9 @@ fun AgentScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = if (showChat) DsSpace.m else 0.dp),
-            corner = if (showChat) DsRadius.well else 0.dp,
-            fill = if (showChat) colors.baseRaised else TerminalBackground,
+                .padding(horizontal = 0.dp),
+            corner = 0.dp,
+            fill = TerminalBackground,
         ) {
             // fillMaxHeight, not fillMaxSize: the well is already width-constrained by its parent,
             // and asking for max size here re-measured it at the column's full width, which pushed
@@ -604,7 +564,7 @@ fun AgentScreen(
                 // Only states that need a word appear here. "Load older" also lives in the
                 // overflow menu: a permanent 40dp band above every terminal is a band the shell
                 // does not get, and the grid is what this page is for.
-                if (!showChat) {
+                run {
                     TerminalHistoryBar(
                         loading = detail.loading && detail.text.isNotBlank(),
                         failed = detail.historyFailed,
@@ -618,22 +578,6 @@ fun AgentScreen(
                                 NeoSpinner(Modifier.size(20.dp), color = TerminalMuted)
                                 Text(stringResource(R.string.agent_reading_screen), color = TerminalMuted)
                             }
-                        } else if (showChat) {
-                            TranscriptView(
-                                modifier = Modifier.padding(bottom = chipLane),
-                                onLongPress = { selecting = true },
-                                blocks = chatBlocks,
-                                sent = detail.sent.filterNot { it.echoed },
-                                scroll = paneScroll,
-                                loadingOlder = detail.loading && detail.text.isNotBlank(),
-                                historyEnded = detail.historyEnded,
-                                historyFailed = detail.historyFailed,
-                                onLoadOlder = onLoadOlder,
-                                askPending = detail.ask != null,
-                                working = agent.status == AgentStatus.WORKING,
-                                changedAt = detail.textChangedAt,
-                                aliveAt = detail.revisionChangedAt,
-                            )
                         } else {
                             // A pane is a terminal, so it is drawn as one: fixed cells, no re-flow,
                             // the same ink as the SSH page. The old wrapped Text inside a padded
@@ -704,14 +648,14 @@ fun AgentScreen(
                         else -> null
                     },
                     onChoose = onChoose,
-                    onVerifyScreen = { chatLayout = false },
+                    onVerifyScreen = {},
                     modifier = Modifier.padding(top = DsSpace.s),
                 )
             }
             // The key bar is part of the terminal mode, not a switch: in 终端 you are driving a
             // shell, and the keys a shell needs are always the same. In 对话 there is nothing to
             // send keys to, so the bar is simply absent.
-            AnimatedVisibility(!showChat) {
+            AnimatedVisibility(true) {
                 Column {
                     // Same key material as the terminal key bar: NeoKey, not an outlined Material
                     // button, so a thumb learns one key shape across both pages. Two fixed rows
@@ -845,12 +789,11 @@ fun AgentScreen(
                         // composer to one visible line. The terminal layout stays one line because
                         // there the field is a command line, not a message.
                         minLines = 1,
-                        maxLines = if (showChat) 4 else 1,
+                        maxLines = 1,
                         decorationBox = { inner ->
                             if (detail.draft.isEmpty()) Text(
                                 stringResource(
                                     when {
-                                        showChat -> R.string.agent_reply_placeholder
                                         // A shell pane takes a command; an agent pane takes text
                                         // for whatever prompt box its TUI is drawing.
                                         paneOnly -> R.string.agent_input_placeholder
@@ -893,12 +836,11 @@ fun AgentScreen(
                     NeoButton(
                         label = stringResource(
                             when {
-                                showChat -> R.string.agent_send_reply
                                 paneOnly -> R.string.agent_run
                                 else -> R.string.agent_pane_send
                             },
                         ),
-                        onClick = { if (showChat) onSendPrompt(detail.draft) else onSendInput(detail.draft) },
+                        onClick = { onSendInput(detail.draft) },
                         tone = NeoButtonTone.Primary,
                         enabled = detail.draft.isNotBlank() && detail.canSend,
                         compact = true,
@@ -1477,129 +1419,6 @@ private fun BackToBottomChip(visible: Boolean, unseen: Boolean, onClick: () -> U
 }
 
 /**
- * Chat layout: the same snapshot, shaped as turns.
- *
- * Chat is a reading surface, so it uses the page material and bubbles; the terminal keeps the dark
- * grid. Mixing the two into one skin was what made the two modes look like the same page with a
- * different filter.
- */
-@Composable
-private fun TranscriptView(
-    modifier: Modifier = Modifier,
-    onLongPress: () -> Unit = {},
-    blocks: List<TranscriptBlock>,
-    sent: List<SentMessage>,
-    scroll: androidx.compose.foundation.ScrollState,
-    loadingOlder: Boolean = false,
-    historyEnded: Boolean = false,
-    historyFailed: Boolean = false,
-    onLoadOlder: () -> Unit = {},
-    askPending: Boolean = false,
-    working: Boolean = false,
-    changedAt: Long = 0L,
-    aliveAt: Long = 0L,
-) {
-    val colors = ds()
-    val haptics = LocalHapticFeedback.current
-    // A turn keeps its identity while its text grows, and keeps it when older turns are prepended.
-    // Position alone handed an open card's state to whatever slid into its slot, and the text alone
-    // reset it on every poll — worse, this page reads a viewport: the block's FIRST line scrolls out
-    // of the pane buffer as the turn grows, so a key built from it changed every few seconds and
-    // every card the reader had opened snapped shut again. Order from the end plus role survives
-    // appends, prepends and rewrites.
-    val blockKeys = remember(blocks.size) {
-        blocks.indices.map { index -> "${blocks[index].role}:${blocks.lastIndex - index}" }
-    }
-    Column(
-        modifier.fillMaxWidth().fillMaxHeight().verticalScroll(scroll)
-            // Selection inside a scrolling column of bubbles never reliably started on device (the
-            // same failure the terminal grid had), so a long press opens the transcript as text.
-            .pointerInput(Unit) {
-                detectTapGestures(onLongPress = {
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onLongPress()
-                })
-            }
-            .padding(DsSpace.m),
-        verticalArrangement = Arrangement.spacedBy(DsSpace.m),
-    ) {
-        // Reading further back is silent: a request goes out when the reader hits the top and this
-        // line is the only trace. Without it a slow host looked like a page that simply refused to
-        // scroll, which is exactly what "can't get the history" felt like.
-        if (loadingOlder) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                NeoSpinner(Modifier.size(14.dp), color = colors.textFaint, strokeWidth = 1.6.dp)
-                Spacer(Modifier.width(DsSpace.xs))
-                Text(
-                    stringResource(R.string.agent_reading_older),
-                    style = DsTypography.caption,
-                    color = colors.textFaint,
-                )
-            }
-        }
-        // A failed wider read is different from an exhausted buffer: the first one is worth another
-        // tap, and without a visible door the reader concluded the page had no history. This is a
-        // 40dp row, not an error banner — the text above is still readable while it shows.
-        if (historyFailed && !loadingOlder) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 40.dp)
-                    .clip(RoundedCornerShape(DsRadius.control))
-                    .clickable(role = Role.Button, onClick = onLoadOlder)
-                    .padding(horizontal = DsSpace.s),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    stringResource(R.string.agent_history_retry),
-                    style = DsTypography.caption,
-                    color = colors.accent,
-                )
-            }
-        }
-        // The bridge has no cursor, so history can only be a bigger tail. When even the biggest
-        // tail the host will serve fails, the reader deserves one plain sentence instead of an
-        // error strip that looks like the machine dropped.
-        if (historyEnded && !loadingOlder) {
-            Text(
-                stringResource(R.string.agent_history_end),
-                style = DsTypography.caption,
-                color = colors.textFaint,
-                modifier = Modifier.fillMaxWidth(),
-                textAlign = TextAlign.Center,
-            )
-        }
-        blocks.forEachIndexed { index, block ->
-            // Only the newest turn animates, and only when a turn actually arrives. Keying the rise
-            // on the text made the last card fade in again on every three-second poll while the
-            // agent was still typing — a pulse that reads as a glitch, not as news.
-            val newest = index == blocks.lastIndex
-            val stateKey = blockKeys.getOrElse(index) { block.text }
-            key(stateKey) {
-                if (newest && index > 0) {
-                    NewestTurn(blocks.size.toString()) { TranscriptBlockView(block, askPending, newest, stateKey) }
-                } else {
-                    TranscriptBlockView(block, askPending, newest, stateKey)
-                }
-            }
-        }
-        // Our own sends appear immediately, even before the agent echoes them on the screen.
-        // They disappear from here once the snapshot carries them, so nothing is shown twice.
-        sent.forEach { message ->
-            TranscriptBlockView(TranscriptBlock(TranscriptRole.USER, message.text, message.text, false), false)
-        }
-        if (working) WorkingHint(changedAt, aliveAt)
-        // No "看原文" button here: the header toggle is that action, and a second door to the same
-        // room was pure noise at the bottom of every conversation.
-    }
-}
-
-/**
  * The elapsed clock on the status line.
  *
  * It ticks inside this one label: reading a clock at page level would recompose the whole detail
@@ -1619,255 +1438,10 @@ private fun ElapsedLabel(since: Long) {
     Text(formatElapsed(since, now), style = DsTypography.mono, color = colors.textFaint, maxLines = 1)
 }
 
-/**
- * The one live line in a conversation.
- *
- * Silence while an agent works reads as "nothing is happening"; a spinner reads as "the app is
- * busy", which is a different claim. This says how long the screen has been still, and stops
- * pretending after a minute — an agent that has printed nothing for a minute may simply be stuck.
- */
-@Composable
-private fun WorkingHint(changedAt: Long, aliveAt: Long) {
-    val colors = ds()
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(changedAt, aliveAt) {
-        while (true) {
-            now = System.currentTimeMillis()
-            delay(1_000)
-        }
-    }
-    val quietFor = if (changedAt <= 0L) 0L else (now - changedAt).coerceAtLeast(0L)
-    // A spinner keeps repainting, so "no new text" alone is not evidence of a stall. Only when
-    // nothing at all has changed on the far end is this worth calling out, and even then it is a
-    // fact about the screen, not a diagnosis.
-    val repainting = aliveAt > 0L && (now - aliveAt).coerceAtLeast(0L) < 15_000L
-    val label = when {
-        quietFor < 8_000L -> stringResource(R.string.agent_working_fresh, relativeSeconds(quietFor))
-        quietFor < 60_000L -> stringResource(R.string.agent_working_quiet, relativeSeconds(quietFor))
-        repainting -> stringResource(R.string.agent_working_repainting, relativeSeconds(quietFor))
-        else -> stringResource(R.string.agent_working_stalled, relativeSeconds(quietFor))
-    }
-    val alarming = quietFor >= 60_000L && !repainting
-    Row(
-        Modifier.fillMaxWidth().padding(top = DsSpace.xs),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(DsSpace.xs),
-    ) {
-        NeoLamp(color = if (alarming) colors.warn else colors.accent, size = 6.dp)
-        Text(
-            label,
-            style = DsTypography.caption,
-            color = if (alarming) colors.warn else colors.textSoft,
-        )
-    }
-}
-
 /** Coarse, human durations: "3 秒", "2 分钟". Nobody wants 137 秒. */
 internal fun relativeSeconds(millis: Long): String = when {
     millis < 60_000L -> (millis / 1_000L).toString()
     else -> (millis / 60_000L).toString()
-}
-
-/** A short, small rise for the turn that just changed. Off when the user asked for less motion. */
-@Composable
-private fun NewestTurn(key: String, content: @Composable () -> Unit) {
-    val reduced = LocalReducedMotion.current
-    val duration = motionMillis(DsMotion.base)
-    val progress = remember { Animatable(if (reduced) 1f else 0f) }
-    LaunchedEffect(key, reduced, duration) {
-        if (reduced) {
-            progress.snapTo(1f)
-        } else {
-            progress.snapTo(0f)
-            progress.animateTo(1f, tween(duration))
-        }
-    }
-    val rise = with(LocalDensity.current) { 10.dp.toPx() }
-    Box(
-        Modifier.graphicsLayer {
-            alpha = 0.35f + 0.65f * progress.value
-            translationY = (1f - progress.value) * rise
-        },
-    ) {
-        content()
-    }
-}
-
-/** One turn. My words sit right in an accent wash; the agent's sit left on a raised card. */
-@Composable
-private fun TranscriptBlockView(
-    block: TranscriptBlock,
-    askPending: Boolean = false,
-    newest: Boolean = false,
-    stateKey: String = block.text,
-) {
-    val colors = ds()
-    val roleLabel = stringResource(
-        when (block.role) {
-            TranscriptRole.USER -> R.string.agent_role_user
-            TranscriptRole.ASSISTANT -> R.string.agent_role_assistant
-            TranscriptRole.THINKING -> R.string.agent_role_thinking
-            TranscriptRole.TOOL -> R.string.agent_role_tool
-            TranscriptRole.APPROVAL -> R.string.agent_role_approval
-            TranscriptRole.SYSTEM -> R.string.agent_role_system
-        },
-    )
-    val prose = DsTypography.body.copy(lineHeight = 22.sp)
-    when (block.role) {
-        TranscriptRole.USER -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            Box(
-                Modifier
-                    .widthIn(max = 320.dp)
-                    .clip(RoundedCornerShape(16.dp, 16.dp, 4.dp, 16.dp))
-                    .background(colors.accentWash)
-                    .padding(horizontal = DsSpace.m, vertical = DsSpace.s),
-            ) {
-                // The prompt echo arrives with its `>` marker; inside a bubble that marker is
-                // punctuation the reader did not type, so it goes.
-                Text(quoteWithoutMarker(block.text), style = prose, color = colors.text)
-            }
-        }
-
-        TranscriptRole.THINKING -> ThinkingBlock(block, roleLabel, stateKey)
-
-        TranscriptRole.TOOL -> ToolBlock(block, roleLabel, stateKey)
-
-        TranscriptRole.SYSTEM -> Text(
-            block.text,
-            style = DsTypography.caption,
-            color = colors.textFaint,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
-        )
-
-        TranscriptRole.APPROVAL -> Column(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(DsRadius.control))
-                .background(colors.accentWash)
-                .padding(DsSpace.m),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DsSpace.xs)) {
-                NeoIcon(NeoGlyph.AlertTriangle, modifier = Modifier.size(14.dp), tint = colors.warn)
-                Text(roleLabel, style = DsTypography.caption, color = colors.warn, maxLines = 1)
-            }
-            Spacer(Modifier.height(DsSpace.xxs))
-            // While the decision panel is open the options belong to the panel: the same three
-            // choices used to appear twice within one thumb's reach, and the copy in the flow was
-            // the one that looked tappable but was not.
-            Text(
-                if (askPending) approvalQuestionOnly(block.text) else block.text,
-                style = prose,
-                color = colors.text,
-            )
-            // No "choose below" hint: the options are the next thing on screen, and a sentence
-            // pointing at them is one more line between the question and the answer.
-        }
-
-        else -> Column(Modifier.fillMaxWidth()) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DsSpace.xs)) {
-                NeoLamp(color = colors.accent, size = 6.dp)
-                Text(roleLabel, style = DsTypography.caption, color = colors.textSoft, maxLines = 1)
-                if (block.truncatedHead) {
-                    Text(stringResource(R.string.agent_block_cut), style = DsTypography.caption, color = colors.textFaint, maxLines = 1)
-                }
-            }
-            Spacer(Modifier.height(DsSpace.xxs))
-            // Selectable: an agent's answer is the thing people copy out of this page — a command,
-            // a path, a paragraph for a report. Plain Text could only be read, never taken.
-            SelectionContainer {
-            NeoCard(Modifier.fillMaxWidth(), depth = DsElev.soft) {
-                // A turn is not always one paragraph. Screen-scraped output arrives as a block of
-                // dozens of lines, and painting it as a single run made every long answer look like
-                // one uninterrupted wall — the reader lost the sentence they came for.
-                val paragraphs = remember(block.text) { paragraphsOf(block.text) }
-                // Budget in rendered columns, not characters: 700 Chinese characters is thirty
-                // lines on a phone, which is the same wall the fold was supposed to remove.
-                val total = remember(block.text) { visualWidth(block.text) }
-                val long = total > COLLAPSED_COLUMNS
-                // The turn that just finished opens whole. Folding it meant the page answered
-                // "what did it say?" with twelve lines and a tap, which is the "there is too
-                // little to read here" complaint this page keeps earning. Older turns still fold
-                // so a long session stays scannable.
-                // Keyed on the text alone: a block that stops being the newest must not snap shut
-                // under the reader's eyes, which is what re-keying on [newest] would do.
-                // Keyed on the turn's identity, not its text: a streaming turn changes text every
-                // poll, and re-keying on that snapped the reader's open card shut again.
-                var expanded by remember(stateKey) { mutableStateOf(!long || newest) }
-                Column(
-                    Modifier.fillMaxWidth().padding(DsSpace.m),
-                    verticalArrangement = Arrangement.spacedBy(DsSpace.s),
-                ) {
-                    // Collapsed, keep whole paragraphs up to the budget instead of cutting the first
-                    // one mid-sentence: a half sentence reads as data loss.
-                    val (shown, cut) = if (expanded) {
-                        paragraphs to false
-                    } else {
-                        foldToBudget(paragraphs, COLLAPSED_COLUMNS)
-                    }
-                    // Truthful count: what the reader cannot see, in lines, never a guess.
-                    val hiddenLines = (
-                        (total - shown.sumOf { visualWidth(it) }) / COLUMNS_PER_LINE
-                        ).coerceAtLeast(if (cut) 1 else 0)
-                    val codeStyle = SpanStyle(
-                        fontFamily = prose.fontFamily,
-                        fontSize = prose.fontSize * 0.94f,
-                        background = colors.well,
-                    )
-                    val strongStyle = SpanStyle(fontWeight = FontWeight.SemiBold, color = colors.text)
-                    shown.forEach { paragraph ->
-                        Text(
-                            text = emphasized(paragraph, code = codeStyle, strong = strongStyle),
-                            style = prose,
-                            color = colors.textSoft,
-                        )
-                    }
-                    if (long) {
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 48.dp)
-                                .clickable(role = Role.Button) { expanded = !expanded }
-                                .padding(top = DsSpace.s),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(DsSpace.xs),
-                        ) {
-                            NeoIcon(
-                                if (expanded) NeoGlyph.ChevronUp else NeoGlyph.ChevronDown,
-                                modifier = Modifier.size(14.dp),
-                                tint = colors.accent,
-                            )
-                            Text(
-                                if (expanded) {
-                                    stringResource(R.string.agent_collapse_block)
-                                } else {
-                                    // "Show all" without a number is a leap of faith; the count is
-                                    // what makes folding acceptable rather than lossy.
-                                    pluralStringResource(R.plurals.agent_expand_block_lines, hiddenLines, hiddenLines)
-                                },
-                                style = DsTypography.caption,
-                                color = colors.accent,
-                            )
-                        }
-                    }
-                }
-            }
-            }
-        }
-    }
-}
-
-/**
- * The approval question without its numbered options.
- *
- * The transcript block and the decision panel read the same screen text, so the panel's three
- * choices used to appear a second time just above it — with the copy in the flow looking tappable
- * while only the panel actually worked. While the panel is open it owns the options; the flow keeps
- * the question so the conversation still reads in order.
- */
-internal fun approvalQuestionOnly(text: String): String {
-    val kept = text.lines().filterNot { OPTION_LINE.matches(it.trim()) }.joinToString("\n").trim()
-    return kept.ifBlank { text.trim() }
 }
 
 private val OPTION_LINE = Regex("^[^\\p{L}\\p{N}]*\\d+[.)]\\s+\\S.*$")
@@ -1880,237 +1454,6 @@ private val OPTION_LINE = Regex("^[^\\p{L}\\p{N}]*\\d+[.)]\\s+\\S.*$")
  */
 private const val COLUMNS_PER_LINE = 30
 private const val COLLAPSED_COLUMNS = COLUMNS_PER_LINE * 18
-
-/**
- * Keeps whole paragraphs while they fit, and only cuts inside a paragraph when a single one is
- * longer than the whole budget — at a sentence boundary, never mid-clause.
- */
-internal fun foldToBudget(paragraphs: List<String>, budget: Int): Pair<List<String>, Boolean> {
-    val kept = mutableListOf<String>()
-    var used = 0
-    for (paragraph in paragraphs) {
-        val width = visualWidth(paragraph)
-        if (kept.isEmpty()) {
-            if (width <= budget) {
-                kept += paragraph
-                used += width
-                continue
-            }
-            // One paragraph longer than the whole budget: cut where a reader would stop.
-            var acc = 0
-            var cutAt = -1
-            for ((index, ch) in paragraph.withIndex()) {
-                acc += visualWidth(ch.toString())
-                val boundary = ch == ' ' || ch.code == 10 || ch in "。！？!?；;."
-                if (boundary && acc >= budget * 6 / 10) {
-                    cutAt = index + 1
-                    break
-                }
-                if (acc > budget) break
-            }
-            if (cutAt <= 0) cutAt = paragraph.length.coerceAtMost(budget)
-            kept += paragraph.take(cutAt) + "…"
-            return kept to true
-        }
-        if (used + width > budget) return kept to true
-        kept += paragraph
-        used += width
-    }
-    return kept to false
-}
-
-/** Drops the `>` quote markers a TUI puts in front of an echoed prompt. */
-internal fun quoteWithoutMarker(text: String): String =
-    text.lines().joinToString("\n") { line ->
-        val t = line.trimStart()
-        if (t.startsWith("> ") || t == ">") line.trimStart().removePrefix(">").trimStart() else line
-    }.trim()
-
-internal fun visualWidth(text: String): Int {
-    var width = 0
-    for (ch in text) {
-        width += when {
-            ch == '\n' -> COLUMNS_PER_LINE
-            ch.code in 0x1100..0x115F || ch.code in 0x2E80..0xA4CF ||
-                ch.code in 0xAC00..0xD7A3 || ch.code in 0xF900..0xFAFF ||
-                ch.code in 0xFE30..0xFE4F || ch.code in 0xFF00..0xFF60 ||
-                ch.code in 0xFFE0..0xFFE6 -> 2
-            else -> 1
-        }
-    }
-    return width
-}
-
-/**
- * Split a turn into readable paragraphs.
- *
- * Blank lines separate paragraphs; when a dump has no blank lines but many short lines (command
- * output, lists), each line is its own paragraph so the rhythm is visible again.
- */
-internal fun paragraphsOf(text: String): List<String> {
-    val trimmed = text.trim()
-    if (trimmed.isEmpty()) return emptyList()
-    val parts = trimmed.split(Regex("\n\\s*\n")).map { it.trim() }.filter { it.isNotEmpty() }
-    if (parts.size > 1) return collapseRepeats(parts)
-    val lines = trimmed.lines().map { it.trimEnd() }
-    return if (lines.size >= 4 && lines.count { it.isBlank() } == 0) {
-        collapseRepeats(lines.filter { it.isNotBlank() })
-    } else {
-        listOf(trimmed)
-    }
-}
-
-/**
- * A TUI repaints its own message, so a snapshot can hold the same paragraph three or four times in
- * a row. Printing it verbatim buries the answer; dropping it silently lies about the screen. Keep
- * one copy and say how many there were.
- */
-internal fun collapseRepeats(parts: List<String>): List<String> {
-    if (parts.size < 2) return parts
-    val out = ArrayList<String>(parts.size)
-    var index = 0
-    while (index < parts.size) {
-        val current = parts[index]
-        var repeat = 1
-        while (index + repeat < parts.size && parts[index + repeat] == current) repeat++
-        if (repeat >= 2 && current.length >= 20) {
-            out.add(collapseRepeatedBlock(current) + "  " + '×' + repeat)
-        } else {
-            var n = 0
-            while (n < repeat) { out.add(current); n++ }
-        }
-        index += repeat
-    }
-    return out
-}
-
-/**
- * The same repaint can repeat a block of prose inside a single paragraph ("...escape.The literal
- * newline ... broke it. Use an escape.The literal ..."), which no paragraph split can see. If the
- * text is a block repeated two or more times, keep one copy and say how many there were.
- */
-internal fun collapseRepeatedBlock(text: String): String {
-    if (text.length < 40) return text
-    val limit = text.length / 2
-    var size = 1
-    while (size <= limit) {
-        if (text.length >= size * 2 && text.regionMatches(0, text, size, size)) {
-            var copies = 1
-            while ((copies + 1) * size <= text.length &&
-                text.regionMatches(0, text, copies * size, size)
-            ) {
-                copies++
-            }
-            if (copies >= 2) {
-                val block = text.substring(0, size)
-                val rest = text.substring(copies * size).trim()
-                val marker = " " + '×' + copies
-                return if (rest.isEmpty()) block + marker else block + marker + " " + rest
-            }
-        }
-        size++
-    }
-    return text
-}
-
-/**
- * Reasoning, folded by default.
- *
- * It is context, not the answer: a footnote above the reply that opens on demand. Rendering it as
- * body text doubled the length of every turn and buried the sentence the user came to read.
- */
-@Composable
-private fun ThinkingBlock(block: TranscriptBlock, roleLabel: String, stateKey: String = block.text) {
-    val colors = ds()
-    var expanded by remember(stateKey) { mutableStateOf(false) }
-    Column(
-        Modifier
-            .fillMaxWidth()
-            // Same 48dp floor as every other tappable row; a 30dp disclosure is not a thumb target.
-            .defaultMinSize(minHeight = 48.dp)
-            .clickable(role = Role.Button) { expanded = !expanded }
-            .padding(vertical = DsSpace.xxs),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DsSpace.xs)) {
-            NeoIcon(NeoGlyph.Sparkle, modifier = Modifier.size(13.dp), tint = colors.textFaint)
-            Text(
-                pluralStringResource(
-                    R.plurals.agent_thinking_lines,
-                    block.text.lineSequence().count(),
-                    roleLabel,
-                    block.text.lineSequence().count(),
-                ),
-                style = DsTypography.caption,
-                color = colors.textFaint,
-                maxLines = 1,
-                modifier = Modifier.weight(1f),
-            )
-            NeoIcon(
-                if (expanded) NeoGlyph.ChevronUp else NeoGlyph.ChevronDown,
-                modifier = Modifier.size(14.dp),
-                tint = colors.textFaint,
-            )
-        }
-        ExpandableSection(expanded) {
-            Text(
-                block.text,
-                style = DsTypography.caption.copy(lineHeight = 20.sp),
-                color = colors.textSoft,
-                modifier = Modifier.padding(start = DsSpace.l, top = DsSpace.xxs),
-            )
-        }
-    }
-}
-
-/** Tool output is evidence, not conversation: it collapses to one quiet line until asked for. */
-@Composable
-private fun ToolBlock(block: TranscriptBlock, roleLabel: String, stateKey: String = block.text) {
-    val colors = ds()
-    var expanded by remember(stateKey) { mutableStateOf(false) }
-    NeoWell(Modifier.fillMaxWidth(), corner = DsRadius.control) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 48.dp)
-                .clickable(role = Role.Button) { expanded = !expanded }
-                .padding(horizontal = DsSpace.m, vertical = DsSpace.s),
-        ) {
-            val preview = remember(block.text) { toolPreview(block.text) }
-            val count = block.text.lineSequence().count()
-            val label = pluralStringResource(R.plurals.agent_tool_lines, count, roleLabel, count)
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(DsSpace.xs),
-            ) {
-                NeoIcon(NeoGlyph.Command, modifier = Modifier.size(14.dp), tint = colors.textSoft)
-                // Count and first line in ONE text: as two weighted children the preview used to run
-                // under the chevron and out of the card, and a wrapped title made the row two lines
-                // tall for a tool call nobody asked to read.
-                Text(
-                    if (preview != null && !expanded) "$label  $preview" else label,
-                    style = DsTypography.micro.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace),
-                    color = if (preview != null && !expanded) colors.textFaint else colors.textSoft,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                NeoIcon(
-                    if (expanded) NeoGlyph.ChevronUp else NeoGlyph.ChevronDown,
-                    modifier = Modifier.size(16.dp),
-                    tint = colors.textFaint,
-                )
-            }
-            ExpandableSection(expanded) {
-                Spacer(Modifier.height(DsSpace.xs))
-                // Fences stay in the parsed text so a re-parse still sees a closed block, but they
-                // are markdown punctuation and have no business in the reader.
-                Text(stripFence(block.text), style = MonoStyle, color = colors.text)
-            }
-        }
-    }
-}
 
 
 /**
@@ -2386,59 +1729,4 @@ private fun CommandGroup(
         }
     }
 }
-
-
-internal fun stripFence(text: String): String {
-    val lines = text.lines()
-    if (!lines.first().trimStart().startsWith("```")) return text
-    val body = if (lines.size > 1 && lines.last().trimStart().startsWith("```")) {
-        lines.subList(1, lines.size - 1)
-    } else {
-        lines.subList(1, lines.size)
-    }
-    return body.joinToString("\n")
-}
-
-/**
- * The first meaningful line of a tool block, or null if there is nothing worth showing.
- *
- * Tool blocks are what make a conversation long; a column of identical "tools · 3 lines" pills makes
- * it unreadable instead of shorter. The first line is the command in the CLI conventions this app
- * sees (`$ rg …`, `⌘ read file`, plain argv), so it is a reliable one-line summary.
- */
-internal fun toolPreview(text: String): String? =
-    text.lineSequence()
-        .map { it.trim() }
-        .filterNot { it.startsWith("```") }
-        .firstOrNull { it.isNotEmpty() && it.any { ch -> ch.isLetterOrDigit() } }
-        ?.take(48)
-
-/**
- * Emphasis for a paragraph of agent prose: `code` becomes mono, **strong** becomes semibold.
- *
- * Chat text arrives as a wall where a path, a command and the sentence around them all weigh the
- * same. The terminal beside it separates those by colour, so the chat view does too - without
- * pretending to parse Markdown.
- */
-internal fun emphasized(text: String, code: SpanStyle, strong: SpanStyle): AnnotatedString =
-    buildAnnotatedString {
-        var at = 0
-        while (at < text.length) {
-            val tick = text.indexOf('`', at)
-            val star = text.indexOf("**", at)
-            val next = listOf(tick, star).filter { it >= 0 }.minOrNull()
-            if (next == null) {
-                append(text.substring(at)); break
-            }
-            val closing = if (next == tick) text.indexOf('`', next + 1) else text.indexOf("**", next + 2)
-            if (next > at) append(text.substring(at, next))
-            if (closing < 0) {
-                // Unpaired marker: it is punctuation, not formatting.
-                append(text.substring(next)); break
-            }
-            val body = if (next == tick) text.substring(next + 1, closing) else text.substring(next + 2, closing)
-            withStyle(if (next == tick) code else strong) { append(body) }
-            at = closing + if (next == tick) 1 else 2
-        }
-    }
 

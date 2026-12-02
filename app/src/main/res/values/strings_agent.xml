@@ -51,9 +51,7 @@
     <string name="agent_cd_arrow_left">方向键左</string>
     <string name="agent_cd_arrow_right">方向键右</string>
     <string name="agent_cd_reply_to">回复 %1$s</string>
-    <string name="agent_reply_placeholder">回复 Agent…</string>
     <string name="agent_cd_send_to">发送到 %1$s</string>
-    <string name="agent_send_reply">发送</string>
 
     <!-- Agent 详情：审批面板 -->
     <string name="agent_verify_screen_source">核对屏幕原文</string>
@@ -90,12 +88,6 @@
     <!-- Agent 详情：回到底部 -->
     <string name="agent_back_to_bottom_new">有新内容 · 回到底部</string>
     <string name="agent_back_to_bottom">回到底部</string>
-    <string name="agent_role_user">你</string>
-    <string name="agent_role_assistant">Agent</string>
-    <string name="agent_role_tool">工具</string>
-    <string name="agent_role_approval">待决定</string>
-    <string name="agent_role_system">提示</string>
-    <string name="agent_block_cut">开头被截断</string>
     <string name="agent_input_placeholder">输入命令，回车执行</string>
     <string name="agent_run">执行</string>
     <!-- Terminal layout on an agent pane: the text goes into the agent's own input box, so it is
@@ -109,7 +101,6 @@
         <item quantity="one">%1$s · %2$d 行</item>
         <item quantity="other">%1$s · %2$d 行</item>
     </plurals>
-    <string name="agent_role_thinking">思考</string>
     <plurals name="agent_thinking_lines">
         <item quantity="one">%1$s · %2$d 行</item>
         <item quantity="other">%1$s · %2$d 行</item>
@@ -122,10 +113,6 @@
     <string name="agent_history_more">读取更早内容</string>
     <string name="agent_history_retry">读取失败，点一下重试</string>
     <string name="agent_history_end">这块分屏只保留最近的屏幕内容，更早的已经滚出缓冲区</string>
-    <string name="agent_working_fresh">正在输出 · %1$s 秒前有更新</string>
-    <string name="agent_working_quiet">仍在执行 · 已 %1$s 秒没有新输出</string>
-    <string name="agent_working_stalled">已 %1$s 分钟没有任何变化</string>
-    <string name="agent_working_repainting">仍在执行 · 界面在重绘，但没有新内容</string>
     <string name="agent_commands">指令</string>
     <string name="agent_commands_title">这个 agent 的指令</string>
     <string name="agent_commands_body">每种 agent 的指令不一样，这里是它当前版本自己给的。点一下写进输入框，发不发由你决定。</string>
@@ -136,8 +123,6 @@
     <string name="agent_scope_once">只此一次</string>
     <string name="agent_scope_session">本会话</string>
     <string name="agent_scope_standing">长期</string>
-    <string name="agent_cd_switch_terminal">切换到终端</string>
-    <string name="agent_cd_switch_chat">切换到对话</string>
     <string name="agent_menu_options">交互选项</string>
     <string name="agent_options_title">这个提示在等一个选择</string>
     <string name="agent_options_body">列表来自终端当前画面。先点一项选中，再按发送；发送的是方向键和回车，不会输入文字。</string>

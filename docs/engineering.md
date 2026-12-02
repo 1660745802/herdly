@@ -34,7 +34,7 @@ Compose Screen → AppViewModel → HerdRepository
                                ├─ HerdrClient → Herdr bridge
                                ├─ BridgeCodec
                                └─ HostStore → Keystore
-AppViewModel → AskParser / ApprovalPolicy / OperationState / AgentTranscript
+AppViewModel → AskParser / ApprovalPolicy / OperationState / AgentCommandCatalog
 ```
 
 - `gate` 只保护短内存状态转换，不跨网络调用持有；`configGate` 串行化配置持久化事务；每主机独立 Mutex。
@@ -88,53 +88,17 @@ AskParser 去 ANSI / 控制字符后只解析末尾的连续编号菜单、y/n�
 
 发送结果区分 RPC 已接受、屏幕变化、未变化、后续读取失败。屏幕未变化不能证明没送到，变化也不能证明任务成功。同一份审批证据禁止重复辅助提交；结果不确定时阻止继续写入，需要刷新、阅读并显式核对后解除。长期授权二次确认，中断始终确认 Ctrl-C。回复草稿只在 RPC 接受后清除同一版本，失败或用户已编辑新草稿时保留。三个发送入口（prompt / keys / input）都过同一个 `canSend` 闸门。
 
-### 对话拆分的诚实边界
+### 为什么没有"对话视图"
 
-`domain/AgentTranscript.kt` 把一屏快照拆成 user / assistant / tool / system / approval 块，是**启发式**，宁可拒绝也不猜：
+屏幕快照里没有角色标签、没有工具调用边界，只有像素排出来的行。照着它重建消息流，只能靠启发式猜轮次，而 pane 读的是视口：一轮回答变长时首行会滚出缓冲区，猜出来的块身份随之漂移，读者刚展开的卡片会自己合上。做过一版（`59cd68d` 之前），真机上既不像终端也不像聊天，已删除。
 
-- `>` 开头的行只有在整行没有制表符（│ ┃ ├ ┼ 等）、长度 ≤160、不是 `$ ` 命令、也不含 `405 ~ 105` 这类区间时才认作用户发言，引用的表格行因此不会被标成「你」。
-- ``` 围栏内是字面代码，不再做角色识别。
-- 只有 `coverage ≥ 0.6 && 块数 ≥ 2 && 至少一个 user 或 assistant 块` 才置 `reliable`；不可信时退化成一整块正文（去装饰行），不弹「无法识别」。
-- 我发的消息只来自本地发送记录，绝不从屏幕猜。
-- 审批、复制、核对永远用原始证据。
+现在的答案：**分屏详情就是终端本身**（保留颜色、等宽、可横向平移、按键直接写进 PTY），阅读辅助只有折叠装饰线、全屏读屏、读取更早内容。想要结构化事件，得有 agent 侧的 hook 或 attach 流，这两样都不在本项目的能力范围内（见 §6 协议边界）。
 
-**剩余限制**：读屏与发送是两次 RPC，无法消除中间的远端状态变化窗口；严格原子审批需要 Herdr 提供带 expected revision / evidence 的条件写入。解析器无法识别时提供原文、手动按键与回复。
-
-界面材质由 `ui/design` 的 `DsTokens` + `neoRaised` / `neoInset` / `neoState` 实现：单一光源的同心圆角矩形合成阴影，兼容 API 26，不用系统 backdrop blur。终端表面共用 `LocalTerminalTokens`，保持不透明与高对比。
-
-## 7. 结构与任务
-
-结构按 workspace / tab / pane 展示，机器页与会话页点同一行都走 `push(Screen.Detail)`，`openPane` 先解析目标再入栈（消失的 pane 不该多花一次返回）。新建工作区 / 标签页带用户填写的起始目录（`createWorkspace(hostId, label, cwd)`），标签页先选工作区，不静默落到"第一个工作区"。新建工作区、标签页、`agent.start`、分屏、聚焦、重命名、关闭都对应 Herdr API，关闭先确认。启动或恢复只提供已连接主机中可保守判定为空 shell 的 pane，并结合当前 agents 排除占用；模型不能证明时不给危险默认值。名称做基本冲突检查，额外参数每行一个并保留行内空格。
-
-resume 参数集中在 `domain/AgentKinds.kt`：claude/pi/opencode 用 `--continue`，codex 用 `resume --last`，gemini 用 `--resume latest`。指令面板的候选由 `domain/AgentCommandCatalog.kt` 按 agent 类型给出，优先采用当前屏幕真实画出的 `/xxx`。
-
-## 8. 信任、认证与存储
-
-- 连接地址：`HostConfig.endpoints` 给出主地址与可选备用地址（备用端口 0 时复用主端口）。桥与终端同一策略：只有异常链里出现 `ConnectException` / `NoRouteToHostException` / `UnknownHostException` / `SocketTimeoutException` / `PortUnreachableException`（`isUnreachableAddress()`）才换下一个地址；认证失败与指纹不符立即上报。成功后 `activeAddress` 记录实际路由，卡片显示「经主地址 / 经备用地址」。
-- 密码登录同时支持 `password` 与 `keyboard-interactive`：`keyboardInteractiveAnswers` 只用存储的密码回答**隐藏**字段；`keyboardInteractiveRefusal` 区分「要动态口令」与「要的不是密码」两种拒绝，文案不同。一次性口令提示按整词匹配（`pin` 不能命中 `pinning`）。错答一次会消耗尝试机会并看起来像密码错了，所以宁可拒绝。
-- 认证失败按传输报文分类（`isAuthRejection()` 走 cause 链找 `auth fail` / `auth cancel` / `userauth`），不比对给用户看的译文——改一句文案不该把错密码变成可重试失败。
-- 首次连接不静默 TOFU：没有已保存指纹时握手阶段中止并抛 `UnknownHostKeyException`（带 SHA-256 指纹与算法名），凭证不发给未确认的主机。终端页弹确认框，确认后以 `allowUnknownKey=true` 重连；桥连接把待确认指纹放进 `HostRuntime.pendingKey`，卡片显示「确认主机密钥」，`trustNewFingerprint` 先落盘再重连。已有指纹在握手阶段校验（`StrictHostKeyChecking=yes`），JSch 认证与校验配置按 session 设置。session 只在握手成功后发布，握手中途退出不留孤儿 socket。
-- 交互选项（模型列表、权限确认、diff 审阅、会话选择）由远端 TUI 自己画，应用只解析不发明：`ui/ModelMenu.kt` 的 `parseScreenMenu(screen)` 返回 `ScreenMenu(rows, cursor)`。只看屏幕末尾 30 行非空行（`MENU_WINDOW_LINES`），必须找到指针行（`❯ › > »`），从指针向上下收拢同一个块：允许 2 行非选项间隔（`MENU_GAP_LINES`，高亮项下的说明行），最多 20 行（`MAX_MENU_ROWS`），标签超过 80 字符的行不算选项。不足两行或没有指针都返回 null——编号输出到处都是（构建日志、`git log`），只有编号不算菜单；解析的目标是屏幕上真实存在的选项，散文与 shell 提示符要被拒绝，发送前复核屏幕。重绘可能留下多个指针字形，只有最靠下的一个是活的：`cursor` 取最后一个选中行，否则方向键会从错误的位置起步。`AgentScreen` 解析出菜单时在输入框旁显示「交互选项」入口（chevron，槽位常驻以免发送按钮横移），打开 `ScreenMenuSheet`：点一项只是选中，再按确认才发送；圆点标出分屏指针当前所在行，与读者选中的行不一定是同一行。`AppViewModel.chooseScreenRow` 把选择换算成 |目标行 − cursor| 个 up/down 加一个 enter，走 `sendManual` → `pane.send_input`，与手动发送共用连接检查与操作锁，接受后自动再读一次屏幕；应用从不输入自己的答案。
-- 备用地址不是"两个主机"：`HostConfig.endpoints` 先给主地址，再给备用地址（端口 0 表示沿用主端口），两者共用凭证与指纹。只有地址本身没应答（`ConnectException` / `NoRouteToHostException` / `UnknownHostException` / `SocketTimeoutException` / `PortUnreachableException`，沿异常 cause 链识别，因为 JSch 会把 socket 异常包进 `JSchException`）才换下一条；认证失败、指纹不符立刻停，换地址重试只会把一次错密码变成两次并掩盖原因。成功连接后把实际路由写进 `HostRuntime.activeAddress`（卡片显示「经主地址 / 经备用地址」），并用 `HostConfig.lastGoodEndpoint` 记住它：下次连接把这个地址排在第一位，否则回到前台时总要先等主地址超时——移动网络下这就是"回首页要等很久"。`lastGoodEndpoint` 用 `store.save` 单独落盘，不递增 `versions[hostId]`，因为它不是用户配置。单条地址握手超时 8 秒（`HerdrClient.HANDSHAKE_TIMEOUT_MS` / `ShellSession.CONNECT_TIMEOUT_MS`），够局域网握手、也够一条死地址及早让位。
-- 主机密钥算法固定 `ssh-ed25519, rsa-sha2-512/256, ecdsa-sha2-nistp256/384/521`（`HostKeyPolicy`），与 OpenSSH 默认顺序一致，用户核对的指纹能和 `ssh-keygen -lf` 对上；不提供 SHA-1 的 `ssh-rsa`/`ssh-dss`。
-- 首次指纹必须同步持久化成功再发布就绪；保存失败暴露错误，不能只在内存里信任。指纹落盘在 IO 线程，失败有自己的文案，不伪装成连接失败。
-- 密钥变化展示保存值与本次观察值，显式确认后更新；认证错误不伪装成密钥变化。
-- 主机列表、密码 / 私钥 / passphrase 加密保存，配置用 `commit()`；主副恢复副本保存同一代信任状态，防止回退旧副本复活已删凭据或旧 pin；两副本都无法解密时拒绝覆盖；删除主机与清理缓存同一事务完成。
-- 缓存按主机单独加密；屏幕文本只在内存，复制由用户触发；云备份与设备迁移显式排除应用数据。
-- 无账号、遥测、中继。非 SSH 网络请求只有用户手动触发的更新：`data/UpdateChecker.kt` 读 GitHub Release（12 秒超时），`data/UpdateInstaller.kt` 下载 APK 并校验包名与 versionCode，经 `FileProvider` 交系统安装器；需要 `REQUEST_INSTALL_PACKAGES`，未授权时下载不浪费。两者都不上传数据。未做生物识别、截图保护、证书、跳板机。
-
-Repository 通过 `HostConnection` 接口与 internal 构造函数注入传输、协程 scope / dispatcher 与时间参数。同步配置保存 / 加解密的主线程耗时仍需测量。
-
-## 9. 后台与进程生命周期
-
-- **SSH 会话属于进程，不属于页面**：`HerdwatchApp.terminalSessions` 持有一个 application 作用域的 `TerminalController`。切后台、转屏、Activity 被回收都会销毁 `AppViewModel`，把会话放在 ViewModel 里等于让每一次后台都变成一次重连。JVM 测试没有 Application，此时 ViewModel 自建一个并在 `onCleared` 释放。
-- **前台服务类型是 `connectedDevice`，不是 `dataSync`**：API 34 给 `dataSync` 累计六小时预算，用光后调用 `onTimeout`；终端是到一台机器的长连接，`connectedDevice` 才描述它，也没有时间预算。清单里同时声明 `FOREGROUND_SERVICE_CONNECTED_DEVICE` 与前置的 `CHANGE_NETWORK_STATE`。
-- 回到前台不重建连接：`onForeground()` 只做 `connectAll()`（静默刷新 + 确保轮询），`setForeground(false)` 从未在 `ON_STOP` 调用——那才是过去「每次回来都重连」的来源。
 - 进程真的被杀时，不存在能活下来的 socket：重新进入终端会走一次正常建连，而不是展示一个已经死掉的会话。
 
 ## 10. 验证
 
-JVM 单元测试 351 个，覆盖 AskParser、BridgeCodec、ApprovalPolicy、ApprovalCopy、OperationState、OperationRpc、HostStore、HostEndpoint、HerdRepository、HerdrClientTransport、ConnectionSummary、KeyboardInteractive、ReadingPause、ReadingFold、HistoryLoad、SentMessage、PageStack、PaneInput、DesignTokens、NeoGlyph、ContrastColor、TextLinks、TerminalDump、TerminalInputView、TerminalRetryPolicy、TerminalScreen、DailyWorkflow、AgentTranscript、AgentCommandCatalog、ModelMenu、MenuAnswer、TerminalProblem、InboxPreview、StructureHelpers、VtScreen、UpdateChecker、AttentionAlerts、SeenMarks。
+JVM 单元测试 298 个，覆盖 AskParser、BridgeCodec、ApprovalPolicy、ApprovalCopy、OperationState、OperationRpc、HostStore、HostEndpoint、HerdRepository、HerdrClientTransport、ConnectionSummary、KeyboardInteractive、ReadingPause、HistoryLoad、SentMessage、PageStack、PaneInput、DesignTokens、NeoGlyph、ContrastColor、TextLinks、TerminalDump、TerminalInputView、TerminalRetryPolicy、TerminalScreen、DailyWorkflow、AgentCommandCatalog、ModelMenu、MenuAnswer、TerminalProblem、InboxPreview、StructureHelpers、VtScreen、UpdateChecker、AttentionAlerts、SeenMarks。
 
 - DailyWorkflow：队列顺序与 pane ID 搜索、收起搜索保留查询、结构返回来源页（含重复打开）、阅读位置离开后重进保留、连接挂起期间重复重连合并。
 - Repository：编辑后迟到连接、后台迟到快照、回前台立即刷新、取消清理、慢 / 故障主机隔离、主机锁等待超时、同代刷新合并、离线缓存、已接受写入后的刷新失败、首次 pin 保存失败、密钥变化与逐台信任；用虚拟时间与 `runTest` 的 `backgroundScope`。

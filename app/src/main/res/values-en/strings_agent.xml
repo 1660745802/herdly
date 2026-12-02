@@ -51,9 +51,7 @@
     <string name="agent_cd_arrow_left">Arrow left</string>
     <string name="agent_cd_arrow_right">Arrow right</string>
     <string name="agent_cd_reply_to">Reply to %1$s</string>
-    <string name="agent_reply_placeholder">Reply to agent…</string>
     <string name="agent_cd_send_to">Send to %1$s</string>
-    <string name="agent_send_reply">Send</string>
 
     <!-- Agent detail: approval sheet -->
     <string name="agent_verify_screen_source">Check the screen source</string>
@@ -90,12 +88,6 @@
     <!-- Agent detail: back to bottom -->
     <string name="agent_back_to_bottom_new">New output · Back to bottom</string>
     <string name="agent_back_to_bottom">Back to bottom</string>
-    <string name="agent_role_user">You</string>
-    <string name="agent_role_assistant">Agent</string>
-    <string name="agent_role_tool">Tool</string>
-    <string name="agent_role_approval">Decision</string>
-    <string name="agent_role_system">Notice</string>
-    <string name="agent_block_cut">start cut off</string>
     <string name="agent_input_placeholder">Type a command, Enter to run</string>
     <string name="agent_run">Run</string>
     <string name="agent_pane_placeholder">Type into the terminal…</string>
@@ -107,7 +99,6 @@
         <item quantity="one">%1$s · %2$d line</item>
         <item quantity="other">%1$s · %2$d lines</item>
     </plurals>
-    <string name="agent_role_thinking">Thinking</string>
     <plurals name="agent_thinking_lines">
         <item quantity="one">%1$s · %2$d line</item>
         <item quantity="other">%1$s · %2$d lines</item>
@@ -121,10 +112,6 @@
     <string name="agent_history_more">Load older content</string>
     <string name="agent_history_retry">Could not load more — tap to retry</string>
     <string name="agent_history_end">This pane keeps only its recent screen content; older lines have scrolled out of its buffer</string>
-    <string name="agent_working_fresh">Working · updated %1$s s ago</string>
-    <string name="agent_working_quiet">Still running · no output for %1$s s</string>
-    <string name="agent_working_stalled">Nothing has changed for %1$s min</string>
-    <string name="agent_working_repainting">Still running · the screen redraws, no new lines</string>
     <string name="agent_commands">Commands</string>
     <string name="agent_commands_title">Commands this agent offers</string>
     <string name="agent_commands_body">Each agent has its own set. These come from the version running in this pane. Tap to put one in the composer — sending is still your call.</string>
@@ -135,8 +122,6 @@
     <string name="agent_scope_once">Once</string>
     <string name="agent_scope_session">This session</string>
     <string name="agent_scope_standing">Standing</string>
-    <string name="agent_cd_switch_terminal">Switch to terminal</string>
-    <string name="agent_cd_switch_chat">Switch to chat</string>
     <string name="agent_menu_options">Interactive options</string>
     <string name="agent_options_title">This prompt is waiting for a choice</string>
     <string name="agent_options_body">The list is read from the terminal as it is now. Pick a row, then send — it presses arrow keys and Enter, never text.</string>
