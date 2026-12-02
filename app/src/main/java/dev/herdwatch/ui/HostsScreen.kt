@@ -81,6 +81,9 @@ fun HostsScreen(
     onTerminal: (String) -> Unit,
     onManage: (String) -> Unit,
     onOpenHelp: () -> Unit,
+    // Host whose SSH session is still alive in this process. Sessions outlive the page now, so the
+    // card can say 「回到终端」 instead of pretending nothing is running.
+    sessionHostId: String? = null,
     // hostId to displayed fingerprint: the dialog's decision is only valid for the key it showed.
     onTrustNewKey: (String, String) -> Unit,
     // Every agent the fleet knows, already passed through the seen rule, so a machine's header can
@@ -136,6 +139,7 @@ fun HostsScreen(
                         .minByOrNull { urgencyOf(it.status) }
                         ?.status,
                     modifier = animateItemMotion(),
+                    liveSession = sessionHostId == runtime.host.id,
                     onTerminal = { onTerminal(runtime.host.id) },
                     onManage = { onManage(runtime.host.id) },
                     onReconnect = { onReconnect(runtime.host.id) },
@@ -300,6 +304,7 @@ private fun KeyFingerprint(caption: String, value: String) {
 private fun HostCard(
     runtime: HostRuntime,
     mostUrgent: AgentStatus? = null,
+    liveSession: Boolean = false,
     modifier: Modifier = Modifier,
     onTerminal: () -> Unit,
     onManage: () -> Unit,
@@ -509,7 +514,9 @@ private fun HostCard(
                     )
                 } else {
                     NeoButton(
-                        label = stringResource(R.string.hosts_open_terminal),
+                        label = stringResource(
+                            if (liveSession) R.string.hosts_resume_terminal else R.string.hosts_open_terminal,
+                        ),
                         onClick = onTerminal,
                         tone = NeoButtonTone.Primary,
                         icon = NeoGlyph.Terminal,

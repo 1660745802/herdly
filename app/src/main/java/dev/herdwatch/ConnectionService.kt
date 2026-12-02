@@ -255,7 +255,14 @@ class ConnectionService : Service() {
             .build()
     }
 
-    private fun summaryOf(state: RepoState): String = connectionSummary(state, SeenMarks.marks.value)
+    private fun summaryOf(state: RepoState): String = connectionSummary(
+        state = state,
+        seen = SeenMarks.marks.value,
+        // Sessions outlive the page now, so the notification is the only place a background
+        // terminal is visible at all. A session that died says nothing here.
+        sessions = (application as? HerdwatchApp)?.terminalSessions?.state?.value
+            ?.let { if (it.connected) 1 else 0 } ?: 0,
+    )
 
     companion object {
         private const val CHANNEL_ID = "connection"
@@ -285,7 +292,11 @@ class ConnectionService : Service() {
  * What the keep-alive notification says. Pure so the three branches can be tested without a Service:
  * a notification that claims a connection while every host is offline is worse than none.
  */
-internal fun connectionSummary(state: RepoState, seen: Map<String, Long> = emptyMap()): String {
+internal fun connectionSummary(
+    state: RepoState,
+    seen: Map<String, Long> = emptyMap(),
+    sessions: Int = 0,
+): String {
     val connected = state.hosts.count { it.conn is ConnState.Connected }
     // A finished agent whose result has been read is idle, so the notification stops claiming work
     // that is already done and seen.
@@ -294,13 +305,15 @@ internal fun connectionSummary(state: RepoState, seen: Map<String, Long> = empty
     }
     return when {
         connected == 0 -> Str.get(R.string.service_summary_offline)
-        waiting > 0 -> listOf(
+        waiting > 0 -> listOfNotNull(
             Str.quantity(R.plurals.service_summary_hosts, connected, connected),
             Str.quantity(R.plurals.service_summary_waiting, waiting, waiting),
+            sessions.takeIf { it > 0 }?.let { Str.quantity(R.plurals.service_summary_sessions, it, it) },
         ).joinToString(" · ")
-        else -> listOf(
+        else -> listOfNotNull(
             Str.quantity(R.plurals.service_summary_hosts, connected, connected),
             Str.get(R.string.service_summary_idle),
+            sessions.takeIf { it > 0 }?.let { Str.quantity(R.plurals.service_summary_sessions, it, it) },
         ).joinToString(" · ")
     }
 }

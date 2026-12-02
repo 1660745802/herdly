@@ -214,6 +214,7 @@ fun HerdwatchRoot(vm: AppViewModel) {
                             onOpenHelp = { vm.navigate(Screen.Settings) },
                             onTrustNewKey = vm::trustNewFingerprint,
                             agents = withSeen(ui.repo.agents, seen),
+                            sessionHostId = terminal.hostId?.takeIf { terminal.connected },
                         )
                         is Screen.Structure -> {
                             val runtime = ui.repo.hosts.firstOrNull { it.host.id == screen.hostId }
