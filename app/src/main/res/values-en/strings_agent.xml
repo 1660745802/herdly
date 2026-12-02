@@ -129,4 +129,8 @@
     <string name="agent_options_close">Got it</string>
     <string name="agent_options_confirm">Send this choice</string>
     <string name="agent_next_attention">Next needs you · %1$s</string>
+    <string name="agent_menu_read_only_on">Watch only (no input)</string>
+    <string name="agent_menu_read_only_off">Allow input</string>
+    <string name="agent_read_only_banner">Watching only — keys and input are hidden so nothing is sent by accident</string>
+    <string name="agent_read_only_resume">Allow input</string>
 </resources>

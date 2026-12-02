@@ -130,4 +130,8 @@
     <string name="agent_options_close">知道了</string>
     <string name="agent_options_confirm">发送这一项</string>
     <string name="agent_next_attention">下一个待处理 · %1$s</string>
+    <string name="agent_menu_read_only_on">只读旁观</string>
+    <string name="agent_menu_read_only_off">恢复输入</string>
+    <string name="agent_read_only_banner">旁观中：按键与输入已隐藏，避免误触打进这台机器</string>
+    <string name="agent_read_only_resume">恢复输入</string>
 </resources>

@@ -199,6 +199,9 @@ fun AgentScreen(
         accessibility.addTouchExplorationStateChangeListener(listener)
         onDispose { accessibility.removeTouchExplorationStateChangeListener(listener) }
     }
+    // Watching without touching. A pane you are reading may be somebody else's work — a hostile-key
+    // press sent by accident is not recoverable, so the whole writing surface has one switch.
+    var readOnly by rememberSaveable(agent.key) { mutableStateOf(false) }
     // Scrolling up IS the pause. A separate "pause updates" switch made the user manage a mode
     // before they could read; now leaving the bottom holds the text and returning resumes it.
     val readingAway = !stickToBottom
@@ -383,6 +386,13 @@ fun AgentScreen(
                         enabled = detail.canSend,
                     )
                 }
+                NeoMenuItem(
+                    label = stringResource(
+                        if (readOnly) R.string.agent_menu_read_only_off else R.string.agent_menu_read_only_on,
+                    ),
+                    icon = if (readOnly) NeoGlyph.Keyboard else NeoGlyph.Eye,
+                    onClick = { menu = false; readOnly = !readOnly },
+                )
                 NeoMenuItem(
                     label = stringResource(R.string.agent_menu_copy_screen),
                     onClick = {
@@ -640,7 +650,7 @@ fun AgentScreen(
                 DecisionCard(
                     ask = ask,
                     sending = detail.sending,
-                    enabled = detail.canChoose,
+                    enabled = detail.canChoose && !readOnly,
                     blockedReason = detail.error ?: detail.operationNotice ?: when {
                         detail.truncated -> stringResource(R.string.agent_blocked_truncated)
                         detail.operationUncertain -> stringResource(R.string.agent_blocked_unverified)
@@ -655,7 +665,7 @@ fun AgentScreen(
             // The key bar is part of the terminal mode, not a switch: in 终端 you are driving a
             // shell, and the keys a shell needs are always the same. In 对话 there is nothing to
             // send keys to, so the bar is simply absent.
-            AnimatedVisibility(true) {
+            AnimatedVisibility(!readOnly) {
                 Column {
                     // Same key material as the terminal key bar: NeoKey, not an outlined Material
                     // button, so a thumb learns one key shape across both pages. Two fixed rows
@@ -747,7 +757,29 @@ fun AgentScreen(
                 detail.canVerifyOperation -> R.string.agent_send_blocked_verify
                 else -> R.string.agent_send_blocked_busy
             }
-            Column(Modifier.fillMaxWidth()) {
+            if (readOnly) {
+                // Silent watcher: the composer and the keys are gone, and one bar says why so the
+                // page never looks broken and the way back is a tap away.
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = DsSpace.s, vertical = DsSpace.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(DsSpace.s),
+                ) {
+                    NeoIcon(glyph = NeoGlyph.Eye, tint = colors.textSoft)
+                    Text(
+                        stringResource(R.string.agent_read_only_banner),
+                        style = DsTypography.caption,
+                        color = colors.textSoft,
+                        modifier = Modifier.weight(1f),
+                    )
+                    NeoButton(
+                        label = stringResource(R.string.agent_read_only_resume),
+                        onClick = { readOnly = false },
+                        tone = NeoButtonTone.Quiet,
+                        compact = true,
+                    )
+                }
+            } else Column(Modifier.fillMaxWidth()) {
             // Answering a queue used to mean back -> scroll -> hunt -> open, once per agent. The
             // page already knows who else is waiting; offer that one and nothing when nobody is.
             detail.nextAttention?.let { next ->
@@ -842,7 +874,7 @@ fun AgentScreen(
                         ),
                         onClick = { onSendInput(detail.draft) },
                         tone = NeoButtonTone.Primary,
-                        enabled = detail.draft.isNotBlank() && detail.canSend,
+                        enabled = !readOnly && detail.draft.isNotBlank() && detail.canSend,
                         compact = true,
                         modifier = Modifier
                             .padding(vertical = DsSpace.xs)
