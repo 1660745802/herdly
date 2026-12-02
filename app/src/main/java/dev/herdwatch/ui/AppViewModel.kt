@@ -225,6 +225,9 @@ class AppViewModel(
     /** Hosts holding a session worth returning to, for machine cards and the notification. */
     val liveSessionHostIds: StateFlow<Set<String>> = sessions.liveHostIds
 
+    /** Sessions held by the process, for the list on the machines page. */
+    val heldSessions: StateFlow<List<TerminalUiState>> = sessions.held
+
     val terminalState: StateFlow<TerminalUiState> = terminalHostId
         .flatMapLatest { id -> if (id == null) flowOf(TerminalUiState()) else sessions.stateFor(id) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, TerminalUiState())
@@ -556,6 +559,15 @@ class AppViewModel(
         // Returning to the foreground reloads the page we are already on; pushing it again made the
         // first Back re-open the same terminal instead of leaving it.
         openTerminal(hostId, pushPage = false)
+    }
+
+    /** Leave the terminal page without ending anything behind it. */
+    fun leaveTerminal() = back()
+
+    /** End one session by host, from the session list. */
+    fun endSession(hostId: String) {
+        sessions.close(hostId)
+        if (terminalHostId.value == hostId) terminalHostId.value = null
     }
 
     fun closeTerminal() {

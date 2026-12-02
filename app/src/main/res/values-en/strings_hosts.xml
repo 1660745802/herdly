@@ -14,6 +14,14 @@
     <string name="hosts_empty_body">All it needs is SSH. The terminal always works; live sessions are an extra that needs herdr remote-api-bridge on the host.</string>
     <string name="hosts_empty_action">Add a machine</string>
     <string name="hosts_footer">After you add a machine, Herdly keeps its SSH connection open with an ongoing notification. Return here to manage connections.</string>
+    <string name="hosts_sessions_title">Terminal sessions</string>
+    <string name="hosts_session_connected">Connected</string>
+    <string name="hosts_session_connecting">Connecting</string>
+    <string name="hosts_session_retrying">Reconnecting (%1$d)</string>
+    <string name="hosts_session_ended">Ended</string>
+    <string name="hosts_session_exit">Ended · exit %1$d</string>
+    <string name="hosts_session_failed">Failed</string>
+    <string name="hosts_sessions_hint">These sessions are alive in the process; leaving the page does not end them. Tap a row to go back to its terminal.</string>
     <string name="hosts_resume_terminal">Back to terminal</string>
     <string name="hosts_open_terminal">Open terminal</string>
     <string name="hosts_details">Details</string>

@@ -5,6 +5,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,10 +36,13 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.dp
 import dev.herdwatch.R
 import dev.herdwatch.i18n.Str
@@ -85,6 +89,11 @@ fun HostsScreen(
     // Host whose SSH session is still alive in this process. Sessions outlive the page now, so the
     // card can say 「回到终端」 instead of pretending nothing is running.
     liveSessions: Set<String> = emptySet(),
+    // Every session the process holds, ended ones included: a shell that exited is still holding
+    // its scrollback, and the only way to end one used to be the app's own overflow menu.
+    sessions: List<TerminalUiState> = emptyList(),
+    onResumeSession: (String) -> Unit = {},
+    onEndSession: (String) -> Unit = {},
     // hostId to displayed fingerprint: the dialog's decision is only valid for the key it showed.
     onTrustNewKey: (String, String) -> Unit,
     // Every agent the fleet knows, already passed through the seen rule, so a machine's header can
@@ -119,6 +128,17 @@ fun HostsScreen(
                 )
             },
         )
+
+        // Outside the list on purpose: sessions are the thing you come back for, and a row that
+        // gets inserted above a preserved scroll offset is a row nobody ever sees.
+        if (sessions.isNotEmpty()) {
+            SessionList(
+                sessions = sessions,
+                onResume = onResumeSession,
+                onEnd = onEndSession,
+                modifier = Modifier.padding(start = spacing().gutter, end = spacing().gutter, top = DsSpace.m),
+            )
+        }
 
         LazyColumn(
             Modifier.weight(1f),
@@ -654,5 +674,101 @@ private fun HostCard(
                 }
             }
         }
+    }
+}
+
+/**
+ * The sessions this process is holding, in the order they were opened.
+ *
+ * A host card can only say "you have a session here". This list is where a person sees how many
+ * sessions exist, which one ended with a non-zero code, and which one to close — all facts that had
+ * no home before, because the terminal page could only talk about the one it was showing.
+ */
+@Composable
+private fun SessionList(
+    sessions: List<TerminalUiState>,
+    onResume: (String) -> Unit,
+    onEnd: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = ds()
+    NeoCard(modifier.fillMaxWidth()) {
+        // NeoCard's content scope is a Box, so the parts need an explicit column or they stack.
+        Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                stringResource(R.string.hosts_sessions_title),
+                style = DsTypography.bodyStrong,
+                color = colors.text,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                sessions.size.toString(),
+                style = DsTypography.caption,
+                color = colors.textFaint,
+            )
+        }
+        Text(
+            stringResource(R.string.hosts_sessions_hint),
+            style = DsTypography.micro,
+            color = colors.textFaint,
+        )
+        sessions.forEachIndexed { index, session ->
+            if (index > 0) NeoDivider(inset = DsSpace.l)
+            SessionRow(session, onResume = { onResume(session.hostId.orEmpty()) }, onEnd = { onEnd(session.hostId.orEmpty()) })
+        }
+        }
+    }
+}
+
+@Composable
+private fun SessionRow(session: TerminalUiState, onResume: () -> Unit, onEnd: () -> Unit) {
+    val colors = ds()
+    val aimed = session.connected || session.connecting
+    val lamp = when {
+        session.connected -> colors.ok
+        session.connecting || session.retrying -> colors.warn
+        session.exitStatus != null || session.problem == TerminalProblem.EXITED -> colors.textFaint
+        else -> colors.danger
+    }
+    val word = when {
+        session.connected -> stringResource(R.string.hosts_session_connected)
+        session.retrying && session.retryAttempt > 0 ->
+            stringResource(R.string.hosts_session_retrying, session.retryAttempt)
+        session.connecting -> stringResource(R.string.hosts_session_connecting)
+        session.exitStatus != null -> stringResource(R.string.hosts_session_exit, session.exitStatus)
+        session.problem == TerminalProblem.EXITED -> stringResource(R.string.hosts_session_ended)
+        else -> stringResource(R.string.hosts_session_failed)
+    }
+    Row(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(DsRadius.control))
+            .clickable(enabled = aimed, onClick = onResume)
+            .padding(vertical = DsSpace.s),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(DsSpace.s),
+    ) {
+        NeoLamp(color = lamp, size = 7.dp, modifier = Modifier.clearAndSetSemantics { })
+        Column(Modifier.weight(1f)) {
+            Text(
+                session.hostLabel.ifBlank { session.target },
+                style = DsTypography.body,
+                color = colors.text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                listOf(session.target, word).filter { it.isNotBlank() }.joinToString(" · "),
+                style = DsTypography.micro,
+                color = if (session.connected) colors.textSoft else colors.textFaint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        NeoIconButton(
+            glyph = NeoGlyph.Close,
+            onClick = onEnd,
+            contentDescription = stringResource(R.string.terminal_close_session),
+        )
     }
 }

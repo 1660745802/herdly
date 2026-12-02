@@ -106,6 +106,7 @@ AskParser 去 ANSI / 控制字符后只解析末尾的连续编号菜单、y/n�
 
 - **离开页面 ≠ 关会话**：`navigate`/`push`/`back` 只把 `terminalHostId` 置空，socket 继续跑；机器卡片随之变成「回到终端」，点进去是原会话、原屏幕。
 - **结束会话是显式动作**：终端右上角菜单最后一项「结束这个会话」（`closeTerminal` → `sessions.close(hostId)`）。没有这一项时，离开页面的唯一结果就是会话永远活着，只剩杀进程一条路。
+- **会话列表属于进程状态，不是页面状态**：`TerminalSessions.held` 与 `liveHostIds` 在同一次 `publishLive()` 里更新，所以"能不能回到终端"和"列表里有没有它"永远一致。已结束的会话仍留在列表里（它的回滚还在），直到用户点结束——这也是唯一能单独结束某个会话的地方。
 - **通知里的会话数优先于「所有机器离线」**：Herdr 桥全部断开而两个 shell 连着是常见状态（普通 shell 主机本来就没有桥），此时写「所有机器离线」是假话。
 - **会话结束要说清是怎么结束的**：`ShellSession.pump` 在流结束时读 `Channel.exitStatus`，抛出 `ShellExitedException(status)`（服务端没给就是 `-1`），与断网产生的 `ShellConnectException` 分开。前者不自动重连（重连等于重建用户刚 `exit` 掉的进程），页面写「会话已结束，退出码 N」；后者才走退避重连。JSch 有些关闭路径只抛 `IOException`，所以判据是「通道已关 + 传输还活着」也算结束。
 

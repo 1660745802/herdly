@@ -13,6 +13,14 @@
     <string name="hosts_empty_body">只需要 SSH 可达。终端随时可用；连接会话只是额外能力，需要主机上能运行 herdr remote-api-bridge。</string>
     <string name="hosts_empty_action">添加机器</string>
     <string name="hosts_footer">添加机器后，Herdly 会通过常驻通知保持 SSH 连接；你可以随时回到这里管理连接。</string>
+    <string name="hosts_sessions_title">终端会话</string>
+    <string name="hosts_session_connected">已连接</string>
+    <string name="hosts_session_connecting">连接中</string>
+    <string name="hosts_session_retrying">正在重连（第 %1$d 次）</string>
+    <string name="hosts_session_ended">已结束</string>
+    <string name="hosts_session_exit">已结束 · 退出码 %1$d</string>
+    <string name="hosts_session_failed">连接失败</string>
+    <string name="hosts_sessions_hint">这些会话在进程里活着，离开页面不会断开；点一行回到原终端。</string>
     <string name="hosts_resume_terminal">回到终端</string>
     <string name="hosts_open_terminal">打开终端</string>
     <string name="hosts_details">详情</string>

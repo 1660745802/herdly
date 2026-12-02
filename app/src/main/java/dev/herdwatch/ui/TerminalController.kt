@@ -66,6 +66,13 @@ data class TerminalUiState(
     val retryAttempt: Int = 0,
     /** True while an automatic reconnect is scheduled or running. */
     val retrying: Boolean = false,
+    /**
+     * The exit code the server reported for a shell that ended on its own.
+     *
+     * Null while the session is alive, or when the end carried no code. Kept as a field rather than
+     * only inside [error] so the session list can say "exit 7" without parsing our own copy.
+     */
+    val exitStatus: Int? = null,
 ) {
     companion object {
         const val DEFAULT_FONT_SIZE = 13f
@@ -419,6 +426,7 @@ class TerminalController(
                         connected = true,
                         error = null,
                         problem = null,
+                        exitStatus = null,
                         fingerprint = observed ?: it.fingerprint,
                         retryAttempt = 0,
                         retrying = false,
@@ -493,7 +501,16 @@ class TerminalController(
             retryAttempt = 0
             retryJob?.cancel()
             _state.update {
-                it.copy(connecting = false, connected = false, error = message, problem = problem, retrying = false, retryAttempt = 0)
+                it.copy(
+                    connecting = false,
+                    connected = false,
+                    error = message,
+                    problem = problem,
+                    retrying = false,
+                    retryAttempt = 0,
+                    exitStatus = (error as? dev.herdwatch.ssh.ShellExitedException)
+                        ?.status?.takeIf { status -> status >= 0 },
+                )
             }
             return
         }

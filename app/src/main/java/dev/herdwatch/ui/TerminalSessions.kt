@@ -38,6 +38,17 @@ class TerminalSessions(
      */
     val liveHostIds: StateFlow<Set<String>> = _liveHostIds.asStateFlow()
 
+    private val _held = MutableStateFlow<List<TerminalUiState>>(emptyList())
+
+    /**
+     * Every session this process still holds, oldest first, with ended ones included.
+     *
+     * The machine card only needs to know whether a session is live; the session list needs to say
+     * how a session ended. A shell that exited on its own is still holding its scrollback, so it
+     * belongs in the list until the person closes it.
+     */
+    val held: StateFlow<List<TerminalUiState>> = _held.asStateFlow()
+
     /** The controller for [hostId], alive or not; null when this host has never been opened. */
     fun controller(hostId: String): TerminalController? = controllers[hostId]
 
@@ -99,6 +110,8 @@ class TerminalSessions(
             state.connected || state.connecting
         }.keys
         _liveHostIds.value = live
+        // Same pass, so the list and the "can I go back to it" flag can never disagree.
+        _held.value = controllers.values.map { it.state.value }
     }
 
     companion object {
