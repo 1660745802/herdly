@@ -176,7 +176,11 @@ fun AgentScreen(
     // Chat is the default reading layout for an agent pane; the terminal layout stays one tap away
     // and is forced whenever the snapshot cannot be segmented honestly.
     // A pane without an agent opens straight into the terminal: there is no turn to read yet.
-    var chatLayout by rememberSaveable(agent.key) { mutableStateOf(agent.hasAgent) }
+    // The page a user enters from a list of agents is a session, so it opens as the session: the
+    // pane's own screen, typed into directly. 对话 is the reading aid you switch ON, never the thing
+    // you have to switch off to get a terminal — an agent page that behaved like a chat window first
+    // and a shell second was not an SSH client with extras, it was a different product.
+    var chatLayout by rememberSaveable(agent.key) { mutableStateOf(false) }
     var commandsOpen by rememberSaveable(agent.key) { mutableStateOf(false) }
     val paneOnly = !agent.hasAgent
     val initialPosition = remember(agent.key) { detail.readingPosition }
@@ -323,9 +327,13 @@ fun AgentScreen(
             } else if (changed) unseenOutput = true
         }
     }
+    // A working agent is the one case where a three-second gap is visible: the pane is scrolling
+    // and the page looks stuck. An idle pane does not deserve a round trip a second, so the cadence
+    // follows the status instead of being one compromise number.
+    val workingNow by rememberUpdatedState(agent.status == AgentStatus.WORKING)
     LaunchedEffect(agent.key) {
         while (true) {
-            delay(3000)
+            delay(if (workingNow) 1_000L else 3_000L)
             if (!currentSending && !currentLoading && !currentPaused) latestRefresh()
         }
     }

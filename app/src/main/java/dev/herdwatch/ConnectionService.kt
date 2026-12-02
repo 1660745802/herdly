@@ -71,7 +71,10 @@ class ConnectionService : Service() {
             NOTIFICATION_ID,
             build(summaryOf(repository.state.value).also { lastSummary = it }),
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                // `connectedDevice` describes what this is — a live connection to a machine — and
+                // unlike `dataSync` it has no cumulative time budget, so a session can stay up for
+                // as long as the user keeps the terminal open.
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
             } else {
                 0
             },
@@ -129,10 +132,10 @@ class ConnectionService : Service() {
     }
 
     /**
-     * Android 14+ budgets `dataSync` foreground services (~6 h cumulative) and calls this when the
-     * budget runs out. The default implementation throws, which would crash the app in exactly the
-     * long-session case this service exists for. Give up the foreground slot politely instead: the
-     * repository drops to its normal background behaviour and the user sees no failure.
+     * The platform may still end the foreground slot (an OEM killing the service, a revoked
+     * notification channel, a type not granted). The default implementation throws, which would
+     * crash the app in exactly the long-session case this service exists for: give the slot up
+     * politely and let the repository fall back to its normal background behaviour.
      */
     override fun onTimeout(startId: Int) {
         stopKeepAlive()

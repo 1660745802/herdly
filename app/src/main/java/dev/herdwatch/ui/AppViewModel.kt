@@ -202,11 +202,18 @@ class AppViewModel(
      */
     val seenMarks: StateFlow<Map<String, Long>> = SeenMarks.marks
 
-    private val terminal = TerminalController(
-        scope = viewModelScope,
-        onFingerprintTrusted = { hostId, fingerprint -> repository.updateFingerprint(hostId, fingerprint) },
-        applicationContext = appContext,
-    )
+    /**
+     * The SSH session is application-scoped, so backgrounding, rotating or having this ViewModel
+     * thrown away does not close the socket. In JVM tests there is no Application, so the same
+     * object is created against the test scope and disposed with the ViewModel.
+     */
+    private val ownsTerminal = (appContext as? dev.herdwatch.HerdwatchApp)?.terminalSessions == null
+    private val terminal = (appContext as? dev.herdwatch.HerdwatchApp)?.terminalSessions
+        ?: TerminalController(
+            scope = viewModelScope,
+            onFingerprintTrusted = { hostId, fingerprint -> repository.updateFingerprint(hostId, fingerprint) },
+            applicationContext = appContext,
+        )
     val terminalState: StateFlow<TerminalUiState> = terminal.state
 
     private var loadJob: Job? = null
@@ -397,9 +404,9 @@ class AppViewModel(
     }
 
     override fun onCleared() {
-        // The network callback lives on the application context; without this every finished
-        // Activity kept its view model alive through it.
-        terminal.dispose()
+        // Only a locally-created controller belongs to this ViewModel. The application-scoped one
+        // must survive: closing it here is what made every return from another app a reconnect.
+        if (ownsTerminal) terminal.dispose()
         super.onCleared()
     }
 

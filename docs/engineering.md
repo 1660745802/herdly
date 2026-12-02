@@ -125,9 +125,16 @@ resume 参数集中在 `domain/AgentKinds.kt`：claude/pi/opencode 用 `--contin
 
 Repository 通过 `HostConnection` 接口与 internal 构造函数注入传输、协程 scope / dispatcher 与时间参数。同步配置保存 / 加解密的主线程耗时仍需测量。
 
-## 9. 验证
+## 9. 后台与进程生命周期
 
-JVM 单元测试 347 个，覆盖 AskParser、BridgeCodec、ApprovalPolicy、ApprovalCopy、OperationState、OperationRpc、HostStore、HostEndpoint、HerdRepository、HerdrClientTransport、ConnectionSummary、KeyboardInteractive、ReadingPause、ReadingFold、HistoryLoad、SentMessage、PageStack、PaneInput、DesignTokens、NeoGlyph、ContrastColor、TextLinks、TerminalDump、TerminalInputView、TerminalRetryPolicy、TerminalScreen、DailyWorkflow、AgentTranscript、AgentCommandCatalog、ModelMenu、MenuAnswer、TerminalProblem、InboxPreview、StructureHelpers、VtScreen、UpdateChecker、AttentionAlerts、SeenMarks。
+- **SSH 会话属于进程，不属于页面**：`HerdwatchApp.terminalSessions` 持有一个 application 作用域的 `TerminalController`。切后台、转屏、Activity 被回收都会销毁 `AppViewModel`，把会话放在 ViewModel 里等于让每一次后台都变成一次重连。JVM 测试没有 Application，此时 ViewModel 自建一个并在 `onCleared` 释放。
+- **前台服务类型是 `connectedDevice`，不是 `dataSync`**：API 34 给 `dataSync` 累计六小时预算，用光后调用 `onTimeout`；终端是到一台机器的长连接，`connectedDevice` 才描述它，也没有时间预算。清单里同时声明 `FOREGROUND_SERVICE_CONNECTED_DEVICE` 与前置的 `CHANGE_NETWORK_STATE`。
+- 回到前台不重建连接：`onForeground()` 只做 `connectAll()`（静默刷新 + 确保轮询），`setForeground(false)` 从未在 `ON_STOP` 调用——那才是过去「每次回来都重连」的来源。
+- 进程真的被杀时，不存在能活下来的 socket：重新进入终端会走一次正常建连，而不是展示一个已经死掉的会话。
+
+## 10. 验证
+
+JVM 单元测试 351 个，覆盖 AskParser、BridgeCodec、ApprovalPolicy、ApprovalCopy、OperationState、OperationRpc、HostStore、HostEndpoint、HerdRepository、HerdrClientTransport、ConnectionSummary、KeyboardInteractive、ReadingPause、ReadingFold、HistoryLoad、SentMessage、PageStack、PaneInput、DesignTokens、NeoGlyph、ContrastColor、TextLinks、TerminalDump、TerminalInputView、TerminalRetryPolicy、TerminalScreen、DailyWorkflow、AgentTranscript、AgentCommandCatalog、ModelMenu、MenuAnswer、TerminalProblem、InboxPreview、StructureHelpers、VtScreen、UpdateChecker、AttentionAlerts、SeenMarks。
 
 - DailyWorkflow：队列顺序与 pane ID 搜索、收起搜索保留查询、结构返回来源页（含重复打开）、阅读位置离开后重进保留、连接挂起期间重复重连合并。
 - Repository：编辑后迟到连接、后台迟到快照、回前台立即刷新、取消清理、慢 / 故障主机隔离、主机锁等待超时、同代刷新合并、离线缓存、已接受写入后的刷新失败、首次 pin 保存失败、密钥变化与逐台信任；用虚拟时间与 `runTest` 的 `backgroundScope`。
@@ -143,7 +150,7 @@ Python 模拟桥接测试覆盖状态转换、并发 mutation、故障原子性�
 
 尚未覆盖：真实审批端到端、多主机复杂网络竞争、完整 TalkBack、平板 / 横屏、API 26 设备运行、弱网耗电。Lint 检查 minSdk 兼容性，不能替代旧系统运行测试。
 
-## 10. 国际化与偏好
+## 11. 国际化与偏好
 
 - 简体中文（`res/values/`）与英文（`res/values-en/`），`res/xml/locales_config.xml` 声明支持语言。Android 13+ 用 `LocaleManager` 应用级语言，切换靠 `configChanges=locale|layoutDirection` + `key(localeRevision)` 原地重组，不重建 Activity（避免黑屏闪烁）；Android 12 及以下提示跟随系统。
 - 非界面层（Repository、SSH、解析器、ViewModel）用 `dev.herdwatch.i18n.Str.get(R.string.x, args)`，provider 在 `HerdwatchApp.onCreate` 安装一次；单元测试用 `TestStrings.install()`。资源与文案规则见 [development.md](development.md)。
