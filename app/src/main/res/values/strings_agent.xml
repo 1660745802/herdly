@@ -134,4 +134,5 @@
     <string name="agent_menu_read_only_off">恢复输入</string>
     <string name="agent_read_only_banner">旁观中：按键与输入已隐藏，避免误触打进这台机器</string>
     <string name="agent_read_only_resume">恢复输入</string>
+    <string name="agent_replies_title">常用回复（只填进输入框，不发送）</string>
 </resources>

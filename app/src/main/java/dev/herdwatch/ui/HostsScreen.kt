@@ -59,6 +59,7 @@ import dev.herdwatch.ui.design.NeoEmptyState
 import dev.herdwatch.ui.design.NeoDialog
 import dev.herdwatch.ui.design.NeoDivider
 import dev.herdwatch.ui.design.NeoGlyph
+import dev.herdwatch.ui.design.NeoIcon
 import dev.herdwatch.ui.design.NeoIconButton
 import dev.herdwatch.ui.design.NeoPageHeader
 import dev.herdwatch.ui.design.NeoLamp
@@ -628,6 +629,27 @@ private fun HostCard(
                             icon = NeoGlyph.Refresh,
                             compact = true,
                         )
+                    // What actually keeps work alive: a process on the host, not our socket.
+                    // Kept last and visually quiet because it is advice, not a fact about this
+                    // connection — next to the diagnostics it read like another error line.
+                    if (conn is ConnState.Connected) {
+                        NeoDivider()
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(DsSpace.s),
+                        ) {
+                            NeoIcon(
+                                glyph = NeoGlyph.Info,
+                                tint = colors.textFaint,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                stringResource(R.string.hosts_tmux_hint),
+                                style = DsTypography.caption,
+                                color = colors.textSoft,
+                            )
+                        }
+                    }
                     }
                 }
             }

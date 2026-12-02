@@ -58,4 +58,5 @@
     <string name="hosts_route_primary">经主地址 %1$s</string>
     <string name="hosts_route_fallback">经备用地址 %1$s</string>
     <string name="hosts_bridge_check_hint">在主机上确认：herdr remote-api-bridge --check</string>
+    <string name="hosts_tmux_hint">想让它活过系统回收后台：在主机上开 tmux，把 agent 跑在里面；重连后 tmux attach 就能接回原来的屏幕。</string>
 </resources>

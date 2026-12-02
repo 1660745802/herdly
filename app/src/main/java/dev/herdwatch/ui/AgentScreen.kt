@@ -71,6 +71,7 @@ import dev.herdwatch.domain.approvalScopeOf
 import dev.herdwatch.domain.cliOf
 import dev.herdwatch.domain.curatedCommands
 import dev.herdwatch.domain.discoverCommands
+import dev.herdwatch.domain.replySnippets
 import dev.herdwatch.model.Agent
 import dev.herdwatch.model.AgentStatus
 import dev.herdwatch.ui.SentMessage
@@ -927,6 +928,7 @@ fun AgentScreen(
             cli = cli,
             discovered = discovered,
             curated = curatedCommands(cli),
+            replies = if (paneOnly) emptyList() else replySnippets(),
             onPick = { text ->
                 commandsOpen = false
                 onDraftChange(if (detail.draft.isBlank()) text else detail.draft.trimEnd() + " " + text)
@@ -1675,6 +1677,7 @@ private fun CommandSheet(
     cli: AgentCli,
     discovered: List<AgentCommand>,
     curated: List<AgentCommand>,
+    replies: List<AgentCommand>,
     onPick: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1693,6 +1696,13 @@ private fun CommandSheet(
                 style = DsTypography.body,
                 color = colors.textSoft,
             )
+            if (replies.isNotEmpty()) {
+                CommandGroup(
+                    title = stringResource(R.string.agent_replies_title),
+                    commands = replies,
+                    onPick = onPick,
+                )
+            }
             if (discovered.isNotEmpty()) {
                 CommandGroup(
                     title = stringResource(R.string.agent_commands_on_screen),

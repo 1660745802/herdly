@@ -70,4 +70,13 @@ class AgentCommandCatalogTest {
         assertTrue(curatedCommands(AgentCli.CLAUDE).any { it.text == "/model" })
         assertTrue(curatedCommands(AgentCli.GEMINI).any { it.text == "/model" })
     }
+
+    @Test
+    fun `reply snippets are text a person still has to send`() {
+        val replies = replySnippets()
+        // No control characters and no trailing newline: a snippet that carried Enter would submit
+        // itself, which is the one thing these are written not to do.
+        assertTrue(replies.none { it.text.any { c -> c == '\n' || c == '\r' || c.code < 0x20 } })
+        assertEquals(listOf("继续", "y", "n", "1", "2"), replies.map { it.text })
+    }
 }

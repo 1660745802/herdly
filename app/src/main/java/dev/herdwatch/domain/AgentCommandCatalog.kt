@@ -101,6 +101,25 @@ internal fun discoverCommands(snapshot: String, limit: Int = 40): List<AgentComm
  * suggestion costs the same as a wrong keystroke, and an exhaustive list that is 20% stale teaches
  * people to stop trusting it.
  */
+/**
+ * Short answers a blocked agent is usually waiting for.
+ *
+ * Every one of these goes into the composer, never down the wire: an answer pressed blind can land
+ * in the wrong prompt, and the four pixels that carry `1` and `y` are next to each other. The
+ * reader still presses send — that is the whole difference between a snippet and a macro.
+ *
+ * Deliberately tiny and un-numbered by agent: the CLIs differ in wording, but the shapes they wait
+ * for (yes/no, an option number, "keep going") have been stable for years, and a wrong snippet is
+ * visible in the composer before anything happens.
+ */
+internal fun replySnippets(): List<AgentCommand> = listOf(
+    AgentCommand("继续", "让它接着说下去"),
+    AgentCommand("y", "同意"),
+    AgentCommand("n", "拒绝"),
+    AgentCommand("1", "选第一个选项"),
+    AgentCommand("2", "选第二个选项"),
+)
+
 internal fun curatedCommands(cli: AgentCli): List<AgentCommand> = when (cli) {
     AgentCli.CLAUDE -> listOf(
         AgentCommand("/help", "列出这个版本支持的命令"),
