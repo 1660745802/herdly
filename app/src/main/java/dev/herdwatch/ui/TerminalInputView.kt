@@ -82,6 +82,12 @@ internal class TerminalInputView(context: Context) : View(context) {
         importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
     }
 
+    /**
+     * Live [InputConnection]s. While one exists the IME is the one delivering text, and a key event
+     * that also reaches this view must not be sent a second time.
+     */
+    private var connections = 0
+
     override fun onCheckIsTextEditor(): Boolean = true
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
@@ -100,6 +106,7 @@ internal class TerminalInputView(context: Context) : View(context) {
             EditorInfo.IME_FLAG_NO_EXTRACT_UI or
             EditorInfo.IME_FLAG_NO_FULLSCREEN or
             EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        connections += 1
         return TerminalInputConnection(this)
     }
 
@@ -122,12 +129,35 @@ internal class TerminalInputView(context: Context) : View(context) {
             }
             return true
         }
+        // A printable key that did not map to an escape sequence is still text. With no input
+        // connection there is nobody else to deliver it — a hardware keyboard on a device with the
+        // soft keyboard closed — so it is sent here. With a live connection the IME forwards the
+        // key as a commit instead, and sending it from both places typed every letter twice
+        // (`echo` arrived as `echocho`). Ctrl/Alt combinations are left alone: those are commands
+        // (^C, Alt+b), and terminalKeySequence already handled the ones it knows.
+        val mods = event.metaState and (KeyEvent.META_CTRL_ON or KeyEvent.META_ALT_ON)
+        if (connections == 0 && mods == 0 &&
+            keyCode != KeyEvent.KEYCODE_DEL && keyCode != KeyEvent.KEYCODE_FORWARD_DEL
+        ) {
+            val unicode = event.unicodeChar
+            if (unicode != 0) {
+                val text = unicode.toChar().toString()
+                if (!text[0].isISOControl()) {
+                    onBytes(text)
+                    markCommitted(text)
+                    return true
+                }
+            }
+        }
         return super.onKeyDown(keyCode, event)
     }
 
     private inner class TerminalInputConnection(target: View) : BaseInputConnection(target, false) {
         /** Unfinished IME composition (pinyin, kana, handwriting). Not yet sent anywhere. */
         private val composing = StringBuilder()
+
+        /** Latin composition already streamed to the PTY, so its later commit is not resent. */
+        private var streamedComposition = ""
         private var composingCursor = 0
 
         /** Deduplicates the finalize-then-commit pattern some IMEs use. See [CompositionCommitGate]. */
@@ -138,6 +168,11 @@ internal class TerminalInputView(context: Context) : View(context) {
 
         private val isCurrent: Boolean get() = generation == this@TerminalInputView.generation
 
+        override fun closeConnection() {
+            connections = (connections - 1).coerceAtLeast(0)
+            super.closeConnection()
+        }
+
         private fun emit(bytes: String) {
             // A commit queued by the keyboard can arrive after the SSH session was replaced. Sending
             // it would type into a different machine's shell.
@@ -147,6 +182,15 @@ internal class TerminalInputView(context: Context) : View(context) {
 
         override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
             val value = text?.toString().orEmpty()
+            // Latin text we already streamed while it was being composed (see setComposingText).
+            // The keyboard now reports it as a commit; sending it again would double every letter.
+            if (value.isNotEmpty() && value == streamedComposition) {
+                streamedComposition = ""
+                composing.setLength(0)
+                composingCursor = 0
+                return true
+            }
+            streamedComposition = ""
             if (commitGate.commit(value)) return true
             composing.setLength(0)
             composingCursor = 0
@@ -171,6 +215,23 @@ internal class TerminalInputView(context: Context) : View(context) {
             composing.setLength(0)
             composing.append(value)
             composingCursor = cursorFor(value, newCursorPosition)
+            // A Chinese IME composes ASCII too: with it active, `echo hi` became a pinyin strip and
+            // not one byte reached the shell, so the terminal looked dead while the user typed.
+            // Latin composition is therefore streamed as it is typed — that is what the user sees
+            // on screen — and the commit of the same text is swallowed above. Composition that
+            // contains non-ASCII still waits: there the IME is choosing a character, not spelling
+            // one out.
+            streamedComposition = ""
+            if (value.isNotEmpty() && value.all { it.code < 0x80 }) {
+                val fresh = if (value.startsWith(streamedComposition)) value.substring(streamedComposition.length) else null
+                if (fresh != null) {
+                    if (fresh.isNotEmpty()) {
+                        onBytes(fresh)
+                        markCommitted(fresh)
+                    }
+                    streamedComposition = value
+                }
+            }
             return true
         }
 
@@ -182,9 +243,13 @@ internal class TerminalInputView(context: Context) : View(context) {
                 val value = composing.toString()
                 composing.setLength(0)
                 composingCursor = 0
-                commitGate.finalized(value)
-                emit(terminalInputPayload(value))
-                markCommitted(value)
+                // Already streamed character by character while composing.
+                if (value != streamedComposition) {
+                    commitGate.finalized(value)
+                    emit(terminalInputPayload(value))
+                    markCommitted(value)
+                }
+                streamedComposition = ""
             }
             return true
         }
