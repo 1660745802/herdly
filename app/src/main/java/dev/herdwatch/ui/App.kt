@@ -246,6 +246,9 @@ fun HerdwatchRoot(vm: AppViewModel) {
                                     onRenamePane = { id, name -> vm.renamePane(runtime.host.id, id, name) },
                                     onOpenAgent = { agent -> vm.openAgent(agent) },
                                     onOpenPane = vm::openPane,
+                                    session = heldSessions.firstOrNull { it.hostId == runtime.host.id },
+                                    onOpenSession = { vm.openTerminal(runtime.host.id) },
+                                    onEndSession = { vm.endSession(runtime.host.id) },
                                 )
                             }
                         }

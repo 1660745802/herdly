@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Host structure page (workspaces / tabs / panes) -->
+    <string name="structure_session_none">No shell session on this machine yet</string>
+    <string name="structure_session_hint">Herdr panes are above; your own shell lives here — they are different processes.</string>
     <string name="structure_header_breadcrumb">Workspaces / tabs / panes</string>
     <string name="structure_empty_title">No workspaces yet</string>
     <string name="structure_empty_body">In Herdr each project is usually one workspace, grouped by tabs and split into panes. You can create one right here.</string>

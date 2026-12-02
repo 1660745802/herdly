@@ -33,6 +33,7 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.contentDescription
@@ -135,6 +136,11 @@ fun StructureScreen(
     currentAgents: List<Agent>? = null,
     onOpenAgent: ((Agent) -> Unit)? = null,
     onOpenPane: (hostId: String, paneId: String) -> Unit = { _, _ -> },
+    // This machine's own SSH shell, if the process is holding one. It is a different process from
+    // every Herdr pane in the tree below, and the page is where people look for both.
+    session: TerminalUiState? = null,
+    onOpenSession: () -> Unit = {},
+    onEndSession: () -> Unit = {},
 ) {
     val structure = runtime.structure
     val colors = ds()
@@ -241,6 +247,13 @@ fun StructureScreen(
         ) {
             item {
                 SummaryCard(runtime, availablePaneIds.size, occupancyAvailable, onCreateWorkspace, onStartAgent)
+            }
+            item(key = "shell-session") {
+                SessionPanel(
+                    session = session,
+                    onOpen = onOpenSession,
+                    onEnd = onEndSession,
+                )
             }
             if (structure.workspaces.isEmpty()) {
                 item {
@@ -1225,6 +1238,97 @@ fun StartAgentSheet(
                 enabled = selectedPane != null && name.isNotBlank() && !duplicateName,
                 modifier = Modifier.fillMaxWidth(),
             )
+        }
+    }
+}
+
+/**
+ * This machine's own interactive shell, as a peer of the Herdr panes rather than a hidden second
+ * concept. Without it the page answered "what is running here" with a tree that silently omitted
+ * the one process the person started from this app.
+ *
+ * The words are the same ones the machines page uses for a session, so one session cannot be
+ * "已连接" in one place and something else in another.
+ */
+@Composable
+private fun SessionPanel(
+    session: TerminalUiState?,
+    onOpen: () -> Unit,
+    onEnd: () -> Unit,
+) {
+    val colors = ds()
+    val alive = session != null && (session.connected || session.connecting)
+    val lamp = when {
+        session == null -> colors.textFaint
+        session.connected -> colors.ok
+        session.connecting || session.retrying -> colors.warn
+        session.exitStatus != null || session.problem == TerminalProblem.EXITED -> colors.textFaint
+        else -> colors.danger
+    }
+    val word = when {
+        session == null -> stringResource(R.string.structure_session_none)
+        session.connected -> stringResource(R.string.hosts_session_connected)
+        session.retrying && session.retryAttempt > 0 ->
+            stringResource(R.string.hosts_session_retrying, session.retryAttempt)
+        session.connecting -> stringResource(R.string.hosts_session_connecting)
+        session.exitStatus != null -> stringResource(R.string.hosts_session_exit, session.exitStatus)
+        session.problem == TerminalProblem.EXITED -> stringResource(R.string.hosts_session_ended)
+        else -> stringResource(R.string.hosts_session_failed)
+    }
+    NeoCard(Modifier.fillMaxWidth(), fill = if (alive) colors.base else colors.wellDeep) {
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DsSpace.s)) {
+                NeoLamp(color = lamp, size = 7.dp, modifier = Modifier.clearAndSetSemantics { })
+                Text(
+                    stringResource(R.string.hosts_sessions_title),
+                    style = DsTypography.bodyStrong,
+                    color = colors.text,
+                    modifier = Modifier.weight(1f),
+                )
+                if (session != null) {
+                    NeoIconButton(
+                        glyph = NeoGlyph.Close,
+                        onClick = onEnd,
+                        contentDescription = stringResource(R.string.terminal_close_session),
+                    )
+                }
+            }
+            Text(
+                if (session == null) word else listOf(word, session.target).joinToString(" · "),
+                style = DsTypography.caption,
+                color = if (alive) colors.textSoft else colors.textFaint,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            // Only while there is nothing to show: with a live session the row already says
+            // everything, and a three-line card that mostly repeats itself is noise.
+            if (session == null) {
+                Text(
+                    stringResource(R.string.structure_session_hint),
+                    style = DsTypography.micro,
+                    color = colors.textFaint,
+                    maxLines = 2,
+                )
+            }
+            if (session == null || !session.connected) {
+                NeoButton(
+                    label = stringResource(R.string.hosts_open_terminal),
+                    onClick = onOpen,
+                    tone = if (session == null) NeoButtonTone.Quiet else NeoButtonTone.Primary,
+                    icon = NeoGlyph.Terminal,
+                    compact = true,
+                    modifier = Modifier.padding(top = DsSpace.s),
+                )
+            } else {
+                NeoButton(
+                    label = stringResource(R.string.hosts_resume_terminal),
+                    onClick = onOpen,
+                    tone = NeoButtonTone.Primary,
+                    icon = NeoGlyph.Terminal,
+                    compact = true,
+                    modifier = Modifier.padding(top = DsSpace.s),
+                )
+            }
         }
     }
 }

@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- 主机结构页（workspace / tab / pane） -->
+    <string name="structure_session_none">这台机器上还没有开终端会话</string>
+    <string name="structure_session_hint">Herdr 的分屏在上面，你自己开的 shell 在这里；两者是不同的进程。</string>
     <string name="structure_header_breadcrumb">工作区 / 标签页 / 分屏</string>
     <string name="structure_empty_title">还没有 workspace</string>
     <string name="structure_empty_body">Herdr 里每个项目通常是一个 workspace，里面按 tab 分组、再拆 pane。手机端可以直接建。</string>
