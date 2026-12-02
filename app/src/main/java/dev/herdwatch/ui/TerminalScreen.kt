@@ -150,6 +150,8 @@ fun TerminalScreen(
     onFontSize: (Float) -> Unit,
     onFollow: () -> Unit,
     onTrustFingerprint: () -> Unit,
+    /** Ends this session for real; leaving the page only detaches. */
+    onCloseSession: () -> Unit = onBack,
     /** Opens the host editor. Default no-op so existing call sites compile; App.kt must wire it. */
     onEditHost: () -> Unit = {},
 ) {
@@ -247,6 +249,7 @@ fun TerminalScreen(
             onFind = { findOpen = true },
             onKey = { seq -> onKey(seq); onFollow() },
             onFollow = onFollow,
+            onClose = { onCloseSession() },
         )
         // A tap opens the keyboard; a double tap sends Tab, the key a shell needs most and the one
         // no phone keyboard offers by default. Termius and Blink both teach this pair.
@@ -513,6 +516,7 @@ private fun TerminalBar(
     onFind: () -> Unit,
     onKey: (String) -> Unit,
     onFollow: () -> Unit,
+    onClose: () -> Unit,
 ) {
     val term = LocalTerminalTokens.current
     val shareContext = LocalContext.current
@@ -661,6 +665,13 @@ private fun TerminalBar(
                             )
                         }
                     },
+                )
+                // Leaving the page keeps the session alive now, so ending one needs its own,
+                // deliberate item — otherwise the only way to free a phone's slot is to kill the app.
+                NeoMenuItem(
+                    label = stringResource(R.string.terminal_close_session),
+                    onClick = { menu = false; onClose() },
+                    danger = true,
                 )
             }
         }

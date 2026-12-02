@@ -260,8 +260,7 @@ class ConnectionService : Service() {
         seen = SeenMarks.marks.value,
         // Sessions outlive the page now, so the notification is the only place a background
         // terminal is visible at all. A session that died says nothing here.
-        sessions = (application as? HerdwatchApp)?.terminalSessions?.state?.value
-            ?.let { if (it.connected) 1 else 0 } ?: 0,
+        sessions = (application as? HerdwatchApp)?.terminalSessions?.liveHostIds?.value?.size ?: 0,
     )
 
     companion object {
@@ -303,17 +302,22 @@ internal fun connectionSummary(
     val waiting = state.agents.markSeen(seen).count {
         it.status == AgentStatus.WAITING || it.status == AgentStatus.REVIEW || it.status == AgentStatus.UNKNOWN
     }
+    val sessionText = Str.quantity(R.plurals.service_summary_sessions, sessions, sessions)
     return when {
+        // A live shell is the most concrete thing this notification can report: the bridge can be
+        // offline on every host while two terminals are happily connected, and saying "all machines
+        // offline" next to them is simply false.
+        connected == 0 && sessions > 0 -> sessionText
         connected == 0 -> Str.get(R.string.service_summary_offline)
         waiting > 0 -> listOfNotNull(
             Str.quantity(R.plurals.service_summary_hosts, connected, connected),
             Str.quantity(R.plurals.service_summary_waiting, waiting, waiting),
-            sessions.takeIf { it > 0 }?.let { Str.quantity(R.plurals.service_summary_sessions, it, it) },
+            sessions.takeIf { it > 0 }?.let { sessionText },
         ).joinToString(" · ")
         else -> listOfNotNull(
             Str.quantity(R.plurals.service_summary_hosts, connected, connected),
             Str.get(R.string.service_summary_idle),
-            sessions.takeIf { it > 0 }?.let { Str.quantity(R.plurals.service_summary_sessions, it, it) },
+            sessions.takeIf { it > 0 }?.let { sessionText },
         ).joinToString(" · ")
     }
 }

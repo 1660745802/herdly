@@ -62,4 +62,21 @@ class ConnectionSummaryTest {
         assertTrue(summary, summary.contains("2"))
         assertTrue(summary, !summary.contains(TestStrings.text("service_summary_idle")))
     }
+
+    @Test
+    fun liveShellsOutrankTheOfflineBridge() {
+        // Two terminals can be connected while every Herdr bridge is down (a plain shell host has
+        // no bridge at all). Claiming "all machines offline" next to two live shells is a lie the
+        // notification used to tell.
+        val state = RepoState(hosts = listOf(host("h", ConnState.Idle)))
+        val summary = connectionSummary(state, sessions = 2)
+        assertTrue(summary, summary.contains("2"))
+        assertTrue(summary, summary != TestStrings.text("service_summary_offline"))
+    }
+
+    @Test
+    fun oneSessionIsReportedAsSingular() {
+        val summary = connectionSummary(RepoState(), sessions = 1)
+        assertTrue(summary, summary.contains("1"))
+    }
 }

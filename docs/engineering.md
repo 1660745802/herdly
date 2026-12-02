@@ -96,9 +96,17 @@ AskParser 去 ANSI / 控制字符后只解析末尾的连续编号菜单、y/n�
 
 - 进程真的被杀时，不存在能活下来的 socket：重新进入终端会走一次正常建连，而不是展示一个已经死掉的会话。
 
+### 会话属于进程，最多三个
+
+`TerminalSessions`（`app/src/main/java/dev/herdwatch/ui/TerminalSessions.kt`）按 `hostId` 持有会话，进程级单例挂在 `HerdwatchApp` 上，上限 `MAX_SESSIONS = 3`。每个会话是一个真 socket + 一块 VT 屏幕 + 一条回滚缓冲；超出上限时关闭最久没打开的那个。
+
+- **离开页面 ≠ 关会话**：`navigate`/`push`/`back` 只把 `terminalHostId` 置空，socket 继续跑；机器卡片随之变成「回到终端」，点进去是原会话、原屏幕。
+- **结束会话是显式动作**：终端右上角菜单最后一项「结束这个会话」（`closeTerminal` → `sessions.close(hostId)`）。没有这一项时，离开页面的唯一结果就是会话永远活着，只剩杀进程一条路。
+- **通知里的会话数优先于「所有机器离线」**：Herdr 桥全部断开而两个 shell 连着是常见状态（普通 shell 主机本来就没有桥），此时写「所有机器离线」是假话。
+
 ## 10. 验证
 
-JVM 单元测试 303 个，覆盖 AskParser、BridgeCodec、ApprovalPolicy、ApprovalCopy、OperationState、OperationRpc、HostStore、HostEndpoint、HerdRepository、HerdrClientTransport、ConnectionSummary、KeyboardInteractive、ReadingPause、HistoryLoad、SentMessage、PageStack、PaneInput、DesignTokens、NeoGlyph、ContrastColor、TextLinks、TerminalDump、TerminalInputView、TerminalRetryPolicy、TerminalScreen、DailyWorkflow、AgentCommandCatalog、ModelMenu、MenuAnswer、TerminalProblem、InboxPreview、StructureHelpers、VtScreen、UpdateChecker、AttentionAlerts、SeenMarks。
+JVM 单元测试 306 个，覆盖 AskParser、BridgeCodec、ApprovalPolicy、ApprovalCopy、OperationState、OperationRpc、HostStore、HostEndpoint、HerdRepository、HerdrClientTransport、ConnectionSummary、KeyboardInteractive、ReadingPause、HistoryLoad、SentMessage、PageStack、PaneInput、DesignTokens、NeoGlyph、ContrastColor、TextLinks、TerminalDump、TerminalInputView、TerminalRetryPolicy、TerminalScreen、DailyWorkflow、AgentCommandCatalog、ModelMenu、MenuAnswer、TerminalProblem、InboxPreview、StructureHelpers、VtScreen、UpdateChecker、AttentionAlerts、SeenMarks。
 
 - DailyWorkflow：队列顺序与 pane ID 搜索、收起搜索保留查询、结构返回来源页（含重复打开）、阅读位置离开后重进保留、连接挂起期间重复重连合并。
 - Repository：编辑后迟到连接、后台迟到快照、回前台立即刷新、取消清理、慢 / 故障主机隔离、主机锁等待超时、同代刷新合并、离线缓存、已接受写入后的刷新失败、首次 pin 保存失败、密钥变化与逐台信任；用虚拟时间与 `runTest` 的 `backgroundScope`。

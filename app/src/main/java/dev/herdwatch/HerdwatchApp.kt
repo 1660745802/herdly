@@ -5,7 +5,7 @@ import dev.herdwatch.data.HostStore
 import dev.herdwatch.data.HerdRepository
 import dev.herdwatch.data.PreferencesStore
 import dev.herdwatch.i18n.Str
-import dev.herdwatch.ui.TerminalController
+import dev.herdwatch.ui.TerminalSessions
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -26,8 +26,8 @@ class HerdwatchApp : Application() {
      * kind of thing that happens while the user is in another app. The process is held by
      * [ConnectionService]; this scope outlives every window.
      */
-    val terminalSessions: TerminalController by lazy {
-        TerminalController(
+    val terminalSessions: TerminalSessions by lazy {
+        TerminalSessions(
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
             onFingerprintTrusted = { hostId, fingerprint -> repository.updateFingerprint(hostId, fingerprint) },
             applicationContext = this,

@@ -41,6 +41,10 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -208,13 +212,25 @@ class AppViewModel(
      * object is created against the test scope and disposed with the ViewModel.
      */
     private val ownsTerminal = (appContext as? dev.herdwatch.HerdwatchApp)?.terminalSessions == null
-    private val terminal = (appContext as? dev.herdwatch.HerdwatchApp)?.terminalSessions
-        ?: TerminalController(
+    private val sessions = (appContext as? dev.herdwatch.HerdwatchApp)?.terminalSessions
+        ?: TerminalSessions(
             scope = viewModelScope,
             onFingerprintTrusted = { hostId, fingerprint -> repository.updateFingerprint(hostId, fingerprint) },
             applicationContext = appContext,
         )
-    val terminalState: StateFlow<TerminalUiState> = terminal.state
+
+    /** Which host the terminal page is showing. The sessions themselves outlive this. */
+    private val terminalHostId = MutableStateFlow<String?>(null)
+
+    /** Hosts holding a session worth returning to, for machine cards and the notification. */
+    val liveSessionHostIds: StateFlow<Set<String>> = sessions.liveHostIds
+
+    val terminalState: StateFlow<TerminalUiState> = terminalHostId
+        .flatMapLatest { id -> if (id == null) flowOf(TerminalUiState()) else sessions.stateFor(id) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, TerminalUiState())
+
+    /** The session this page is driving, if there is one. */
+    private fun terminalController(): TerminalController? = terminalHostId.value?.let { sessions.controller(it) }
 
     private var loadJob: Job? = null
     private var pageGeneration = 0L
@@ -406,7 +422,7 @@ class AppViewModel(
     override fun onCleared() {
         // Only a locally-created controller belongs to this ViewModel. The application-scoped one
         // must survive: closing it here is what made every return from another app a reconnect.
-        if (ownsTerminal) terminal.dispose()
+        if (ownsTerminal) sessions.closeAll()
         super.onCleared()
     }
 
@@ -431,7 +447,7 @@ class AppViewModel(
      * instead, which needs the saved config for the session it is showing.
      */
     fun editTerminalHost() {
-        val id = terminalState.value.hostId ?: return
+        val id = terminalHostId.value ?: return
         val host = _ui.value.repo.hosts.firstOrNull { it.host.id == id }?.host
             ?: repository.state.value.hosts.firstOrNull { it.host.id == id }?.host
             ?: return
@@ -463,7 +479,9 @@ class AppViewModel(
             }
             pageStack.clear()
             trailRoot = screen
-            if (_ui.value.screen is Screen.Terminal) terminal.close()
+            // Switching tabs only detaches the page: the session keeps running so coming back
+            // resumes it instead of redialling, and a second machine can be opened meanwhile.
+            if (_ui.value.screen is Screen.Terminal) terminalHostId.value = null
             leavePage()
             _ui.update { it.copy(screen = screen, detail = DetailState()) }
             return
@@ -479,7 +497,7 @@ class AppViewModel(
         val current = _ui.value.screen
         if (current == screen) return
         rememberPage()
-        if (current is Screen.Terminal) terminal.close()
+        if (current is Screen.Terminal) terminalHostId.value = null
         leavePage()
         _ui.update { it.copy(screen = screen, detail = DetailState()) }
     }
@@ -492,7 +510,7 @@ class AppViewModel(
 
     fun back() {
         leavePage()
-        if (_ui.value.screen is Screen.Terminal) terminal.close()
+        if (_ui.value.screen is Screen.Terminal) terminalHostId.value = null
         val destination = if (pageStack.isNotEmpty()) pageStack.removeAt(pageStack.lastIndex) else tabRoot()
         when (destination) {
             is Screen.Detail -> {
@@ -529,7 +547,8 @@ class AppViewModel(
         if (pushPage) rememberPage()
         leavePage()
         _ui.update { it.copy(screen = Screen.Terminal(hostId), detail = DetailState()) }
-        terminal.open(runtime.host, preferencesStore.state.value.terminalFontSize)
+        terminalHostId.value = hostId
+        sessions.open(runtime.host, preferencesStore.state.value.terminalFontSize)
     }
 
     private fun reopenTerminal() {
@@ -540,23 +559,24 @@ class AppViewModel(
     }
 
     fun closeTerminal() {
-        terminal.close()
+        // Closing is the explicit "end this session" action; leaving the page is not.
+        terminalHostId.value?.let { sessions.close(it) }
         back()
     }
 
-    fun terminalInput(text: String, submit: Boolean = false) = terminal.write(text, submit)
+    fun terminalInput(text: String, submit: Boolean = false) = terminalController()?.write(text, submit)
 
-    fun terminalKey(sequence: String) = terminal.key(sequence)
+    fun terminalKey(sequence: String) = terminalController()?.key(sequence)
 
-    fun terminalResize(cols: Int, rows: Int) = terminal.resize(cols, rows)
+    fun terminalResize(cols: Int, rows: Int) = terminalController()?.resize(cols, rows)
 
     fun terminalFontSize(size: Float) {
         preferencesStore.setTerminalFontSize(size)
-        terminal.setFontSize(size)
+        terminalController()?.setFontSize(size)
     }
 
     /** The user confirmed the fingerprint shown for this first connection. */
-    fun terminalTrustFingerprint() = terminal.trustFingerprint()
+    fun terminalTrustFingerprint() = terminalController()?.trustFingerprint()
 
     /**
      * Language is applied by the Activity through the platform locale service; the ViewModel only
@@ -701,9 +721,9 @@ class AppViewModel(
         viewModelScope.launch { repository.resetFingerprints() }
     }
 
-    fun terminalReconnect() = terminal.reconnect()
+    fun terminalReconnect() = terminalController()?.reconnect()
 
-    fun terminalFollow() = terminal.follow()
+    fun terminalFollow() = terminalController()?.follow()
 
     fun openStartAgent(hostId: String, paneId: String? = null) = _ui.update {
         it.copy(

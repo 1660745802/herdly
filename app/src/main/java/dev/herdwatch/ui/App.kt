@@ -44,6 +44,7 @@ fun HerdwatchRoot(vm: AppViewModel) {
     val prefs by vm.preferences.collectAsStateWithLifecycle()
     val seen by vm.seenMarks.collectAsStateWithLifecycle()
     val terminal by vm.terminalState.collectAsStateWithLifecycle()
+    val liveSessions by vm.liveSessionHostIds.collectAsStateWithLifecycle()
     val update by vm.update.collectAsStateWithLifecycle()
     val version = vm.version
     val snackbar = remember { SnackbarHostState() }
@@ -214,7 +215,7 @@ fun HerdwatchRoot(vm: AppViewModel) {
                             onOpenHelp = { vm.navigate(Screen.Settings) },
                             onTrustNewKey = vm::trustNewFingerprint,
                             agents = withSeen(ui.repo.agents, seen),
-                            sessionHostId = terminal.hostId?.takeIf { terminal.connected },
+                            liveSessions = liveSessions,
                         )
                         is Screen.Structure -> {
                             val runtime = ui.repo.hosts.firstOrNull { it.host.id == screen.hostId }
@@ -299,6 +300,7 @@ fun HerdwatchRoot(vm: AppViewModel) {
                             onFontSize = vm::terminalFontSize,
                             onFollow = vm::terminalFollow,
                             onTrustFingerprint = vm::terminalTrustFingerprint,
+                            onCloseSession = vm::closeTerminal,
                             onEditHost = vm::editTerminalHost,
                         )
                     }

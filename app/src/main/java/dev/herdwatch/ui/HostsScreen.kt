@@ -84,7 +84,7 @@ fun HostsScreen(
     onOpenHelp: () -> Unit,
     // Host whose SSH session is still alive in this process. Sessions outlive the page now, so the
     // card can say 「回到终端」 instead of pretending nothing is running.
-    sessionHostId: String? = null,
+    liveSessions: Set<String> = emptySet(),
     // hostId to displayed fingerprint: the dialog's decision is only valid for the key it showed.
     onTrustNewKey: (String, String) -> Unit,
     // Every agent the fleet knows, already passed through the seen rule, so a machine's header can
@@ -140,7 +140,7 @@ fun HostsScreen(
                         .minByOrNull { urgencyOf(it.status) }
                         ?.status,
                     modifier = animateItemMotion(),
-                    liveSession = sessionHostId == runtime.host.id,
+                    liveSession = runtime.host.id in liveSessions,
                     onTerminal = { onTerminal(runtime.host.id) },
                     onManage = { onManage(runtime.host.id) },
                     onReconnect = { onReconnect(runtime.host.id) },

@@ -80,4 +80,5 @@
     <!-- %1$d: progress 0..100 as reported by the program -->
     <string name="terminal_program_status_progress">%1$d%%</string>
     <string name="terminal_problem_shell_refused_hint">Check whether this account is allowed an interactive shell, or use one that is.</string>
+    <string name="terminal_close_session">End this session</string>
 </resources>
