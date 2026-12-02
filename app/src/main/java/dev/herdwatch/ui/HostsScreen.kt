@@ -542,7 +542,10 @@ private fun HostCard(
                 } else {
                     NeoButton(
                         label = stringResource(
-                            if (liveSession) R.string.hosts_resume_terminal else R.string.hosts_open_terminal,
+                            // The card row also carries 会话 and a chevron; "Open terminal" ellipsised
+                            // to "Open t…" in English, so this slot uses the short label while the
+                            // structure panel keeps the full sentence.
+                            if (liveSession) R.string.hosts_resume_terminal else R.string.hosts_open_terminal_card,
                         ),
                         onClick = onTerminal,
                         tone = NeoButtonTone.Primary,

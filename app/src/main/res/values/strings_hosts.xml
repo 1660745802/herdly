@@ -23,6 +23,7 @@
     <string name="hosts_sessions_hint">这些会话在进程里活着，离开页面不会断开；点一行回到原终端。</string>
     <string name="hosts_resume_terminal">回到终端</string>
     <string name="hosts_open_terminal">打开终端</string>
+    <string name="hosts_open_terminal_card">打开终端</string>
     <string name="hosts_details">详情</string>
     <string name="hosts_state_connected">已连接</string>
     <string name="hosts_state_connecting">连接中</string>

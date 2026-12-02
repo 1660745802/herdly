@@ -24,6 +24,7 @@
     <string name="hosts_sessions_hint">These sessions are alive in the process; leaving the page does not end them. Tap a row to go back to its terminal.</string>
     <string name="hosts_resume_terminal">Back to terminal</string>
     <string name="hosts_open_terminal">Open terminal</string>
+    <string name="hosts_open_terminal_card">Terminal</string>
     <string name="hosts_details">Details</string>
     <string name="hosts_state_connected">Connected</string>
     <string name="hosts_state_connecting">Connecting</string>

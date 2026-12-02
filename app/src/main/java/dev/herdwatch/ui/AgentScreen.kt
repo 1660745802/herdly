@@ -599,10 +599,13 @@ fun AgentScreen(
                 // overflow menu: a permanent 40dp band above every terminal is a band the shell
                 // does not get, and the grid is what this page is for.
                 run {
+                    // "This is the earliest the pane has" only earns a band once the reader is
+                    // actually at the top looking for more. On a short snapshot the whole content
+                    // fits, so a permanent claim of"ended" just consumed a row and read as an error.
                     TerminalHistoryBar(
                         loading = detail.loading && detail.text.isNotBlank(),
                         failed = detail.historyFailed,
-                        ended = detail.historyEnded,
+                        ended = detail.historyEnded && !stickToBottom,
                         onLoad = onLoadOlder,
                     )
                 }
