@@ -603,6 +603,13 @@ fun AgentScreen(
                                     if (following) unseenOutput = false
                                 },
                                 onReachedTop = onLoadMoreHistory,
+                                // Two gestures the grid can carry without a single extra key row:
+                                // double tap for Tab (completion), long press + drag for the arrows.
+                                // Releasing a long press without moving opens the selection sheet,
+                                // which is where copying lived before the grid took the gesture.
+                                onDoubleTap = if (readOnly) null else ({ onSendKeys(listOf("tab")) }),
+                                onArrow = if (readOnly) null else ({ arrow -> onSendKeys(listOf(arrow)) }),
+                                onLongPress = { selecting = true },
                             )
                         }
                         if (detail.loading && detail.text.isNotBlank()) {

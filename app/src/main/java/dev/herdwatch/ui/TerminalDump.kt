@@ -51,6 +51,12 @@ internal fun TerminalDump(
     followTick: Long = 0,
     onStickToBottom: (Boolean) -> Unit = {},
     onReachedTop: () -> Unit = {},
+    /** Double tap on the grid: Tab, the key a phone keyboard never has. */
+    onDoubleTap: (() -> Unit)? = null,
+    /** Long press then drag: one arrow key per step of travel. */
+    onArrow: ((String) -> Unit)? = null,
+    /** Long press released without moving: the reader wants to select something. */
+    onLongPress: (() -> Unit)? = null,
 ) {
     val term = LocalTerminalTokens.current
     val density = androidx.compose.ui.platform.LocalDensity.current
@@ -86,7 +92,20 @@ internal fun TerminalDump(
     val widest = remember(lines) { lines.maxOfOrNull { ansiCells(it) } ?: 0 }
     val charWidth = with(density) { charWidthPx.toDp() }
 
-    BoxWithConstraints(modifier.fillMaxSize().padding(horizontal = 6.dp)) {
+    // `step` is one cell of travel: the grid is the unit of movement, so a drag across three cells
+    // sends three arrows and never a fraction of one.
+    val gestureStep = with(density) { (charWidthPx * 2).toDp() }
+    val gestures = if (onDoubleTap != null || onArrow != null) {
+        Modifier.gridGestures(
+            stepPx = with(density) { gestureStep.toPx() },
+            onDoubleTap = onDoubleTap,
+            onArrow = onArrow,
+            onLongPress = onLongPress,
+        )
+    } else {
+        Modifier
+    }
+    BoxWithConstraints(modifier.fillMaxSize().padding(horizontal = 6.dp).then(gestures)) {
         // The grid is never narrower than the viewport: a short dump should still fill the well, and
         // a narrow one should not leave a hairline of chassis ink at the right edge.
         val cols = maxOf(widest, (maxWidth / charWidth).toInt() + 1)
