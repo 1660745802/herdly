@@ -81,4 +81,8 @@
     <string name="terminal_program_status_progress">%1$d%%</string>
     <string name="terminal_problem_shell_refused_hint">检查这台机器的账号是否允许交互式 shell，或改用允许 shell 的账号。</string>
     <string name="terminal_close_session">结束这个会话</string>
+    <string name="terminal_exited_title">会话已结束</string>
+    <string name="terminal_exited_body">远端 shell 已退出，退出码 %1$d。</string>
+    <string name="terminal_exited_body_unknown">远端关闭了会话，没有给出退出码。</string>
+    <string name="terminal_problem_exit_hint">非零退出码通常是最后一条命令失败。重连会开一个新的 shell；上面的输出会留在回滚里。</string>
 </resources>

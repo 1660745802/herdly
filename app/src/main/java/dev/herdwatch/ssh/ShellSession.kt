@@ -33,9 +33,21 @@ import kotlin.coroutines.resumeWithException
 open class ShellConnectException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 /**
+ * The remote shell ended on its own terms rather than the link dying.
+ *
+ * [status] is the exit code the server reported, or -1 when it closed without one. A session that
+ * ends this way must not be retried automatically: the process is gone, and reconnecting on a loop
+ * would recreate the thing the person just exited.
+ */
+class ShellExitedException(val status: Int) :
+    Exception(if (status >= 0) "remote shell exited with $status" else "remote shell exited")
+
+/**
  * The server rejected the credentials. Retrying cannot help, so it is its own type: the terminal
  * controller uses it to stop the automatic reconnect instead of hammering a wrong password.
  */
+class ShellAuthException(message: String, cause: Throwable? = null) : ShellConnectException(message, cause)
+
 /**
  * The server refused the shell channel itself. That is an answer about what the account is allowed
  * to do (command-only keys, a forced command, a bridge-only appliance), not a dropped packet, so
@@ -55,8 +67,6 @@ internal fun shellOpenFailure(e: Exception, detail: String): Exception =
     } else {
         ShellConnectException(Str.get(R.string.ssh_open_shell_failed, detail), e)
     }
-
-class ShellAuthException(message: String, cause: Throwable? = null) : ShellConnectException(message, cause)
 
 /**
  * The host asked a question we cannot answer with what it stored, e.g. a one-time code.
@@ -208,14 +218,36 @@ class ShellSession(
             while (true) {
                 currentCoroutineContext().ensureActive()
                 val read = ch.inputStream.read(buffer)
-                if (read < 0) return
+                if (read < 0) {
+                    // EOF is the remote shell ending, which is a different fact from a dead link:
+                    // the server's exit code is worth showing, and the session must not be redialled.
+                    throw ShellExitedException(endedExitStatus(ch) ?: -1)
+                }
                 if (read == 0) continue
                 onBytes(buffer, read)
             }
         } catch (e: IOException) {
             currentCoroutineContext().ensureActive() // cancellation is not a transport failure
+            // JSch raises an IOException on some close paths, so the channel's own state decides:
+            // a closed channel on a live transport is a shell that ended, not a broken link.
+            endedExitStatus(ch)?.let { throw ShellExitedException(it) }
             throw ShellConnectException(Str.get(R.string.ssh_read_failed, detail(e)), e)
         }
+    }
+
+    /**
+     * The exit code of a shell that has ended, or null when the link itself is what failed.
+     *
+     * A reported code is decisive. Without one, only a closed channel on a still-open transport
+     * counts as an ending: that is what a remote shell does when it exits, while a dropped link
+     * takes the transport down with it and must keep its automatic reconnect.
+     */
+    private fun endedExitStatus(ch: ChannelShell): Int? {
+        val status = runCatching { ch.exitStatus }.getOrDefault(-1)
+        if (status >= 0) return status
+        val closedChannel = runCatching { ch.isClosed }.getOrDefault(false)
+        val transportUp = runCatching { ch.session?.isConnected == true }.getOrDefault(false)
+        return if (closedChannel && transportUp) -1 else null
     }
 
     private fun openSessionAndShell() {

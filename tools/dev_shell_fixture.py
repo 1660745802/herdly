@@ -12,7 +12,7 @@ line editor, so it is safe to run anywhere and fully deterministic.
 
 Behaviour worth testing:
   * banner with ANSI 16 / 256 / truecolour samples
-  * ``ls``, ``color``, ``wrap``, ``alt``, ``clear``, ``help``, ``exit``
+  * ``ls``, ``color``, ``wrap``, ``alt``, ``clear``, ``help``, ``exit [code]``
   * backspace, Ctrl-C, Ctrl-D, arrow keys (history up/down)
   * window size reports after a resize
 """
@@ -60,6 +60,7 @@ class ShellState:
         self.history_pos = 0
         self.size = (80, 24)
         self.alternate = False
+        self.exit_status = 0
 
 
 def _erase_line(width: int, prompt: str) -> str:
@@ -107,9 +108,28 @@ def _run_command(state: ShellState, command: str, cols: int) -> str:
         if arg == "idle":
             return "\x1b]7501;state=idle:app=fixture\x07"
         return "\x1b]7501;state=blocked:kind=permission:app=fixture\x07"
-    if word == "exit":
+    bare_exit = re.fullmatch(r"exit(\d+)", word)  # `exit7` — some keyboards never deliver a space
+    if word == "exit" or word.startswith("exit ") or bare_exit:
+        # ``exit <code>`` lets a test prove that the client reports the server's exit status
+        # instead of calling every session end a dropped connection.
+        code = bare_exit.group(1) if bare_exit else word[len("exit"):].strip()
+        try:
+            state.exit_status = int(code) if code else 0
+        except ValueError:
+            state.exit_status = 0
         return None  # sentinel: close the channel
     return f"bash: {word}: canned fixture has no such command\r\n"
+
+
+def _close_with_status(channel, state) -> None:
+    """Tell the client the exit code before closing."""
+    # A client can then tell "the shell ended with 7" from "the link dropped";
+    # they mean different things to the person holding the phone.
+    try:
+        channel.send_exit_status(state.exit_status)
+    except Exception:
+        pass
+    channel.close()
 
 
 CSI = re.compile(r"\x1b\[([0-9;]*)([A-Za-z])")
@@ -187,7 +207,7 @@ def serve_shell(channel) -> None:
                 result = _run_command(state, command, cols)
                 if result is None:
                     channel.send("logout\r\n".encode())
-                    channel.close()
+                    _close_with_status(channel, state)
                     return
                 if command.strip():
                     state.history.append(command)
@@ -204,7 +224,7 @@ def serve_shell(channel) -> None:
             elif ch == "\x04":
                 if not state.buffer:
                     channel.send("logout\r\n".encode())
-                    channel.close()
+                    _close_with_status(channel, state)
                     return
             elif ch >= " ":
                 state.buffer += ch

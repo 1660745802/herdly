@@ -4,6 +4,7 @@ import dev.herdwatch.ssh.HostKeyMismatchException
 import dev.herdwatch.ssh.ShellAuthException
 import dev.herdwatch.ssh.ShellChallengeUnsupportedException
 import dev.herdwatch.ssh.ShellConnectException
+import dev.herdwatch.ssh.ShellExitedException
 import dev.herdwatch.ssh.UnknownHostKeyException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -29,6 +30,23 @@ class TerminalRetryPolicyTest {
         assertFalse(isRetryableFailure(HostKeyMismatchException("SHA256:a", "SHA256:b")))
         assertFalse(isRetryableFailure(UnknownHostKeyException("SHA256:a", "ED25519")))
         assertFalse(isRetryableFailure(ShellChallengeUnsupportedException("one-time code")))
+    }
+
+    @Test
+    fun anEndedShellIsNotRedialled() {
+        // The person typed exit (or the agent finished): dialling again would recreate exactly
+        // the thing they left, and would overwrite the exit code they can still read.
+        assertFalse(isRetryableFailure(ShellExitedException(0)))
+        assertFalse(isRetryableFailure(ShellExitedException(7)))
+        assertFalse(isRetryableFailure(ShellExitedException(-1)))
+    }
+
+    @Test
+    fun anEndedShellHasItsOwnProblemClass() {
+        assertEquals(
+            TerminalProblem.EXITED,
+            classifyTerminalFailure(ShellExitedException(7)),
+        )
     }
 
     @Test

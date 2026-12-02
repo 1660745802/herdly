@@ -129,6 +129,21 @@ class ShellFixtureTest(unittest.TestCase):
             channel.close()
             client.close()
 
+    def test_exit_code_reaches_the_client(self) -> None:
+        """``exit 7`` must arrive as an exit status, not as a dead socket."""
+        client, channel = self._shell()
+        try:
+            self._read(channel, b"$ ")
+            channel.send("exit 7" + chr(13))
+            deadline = time.time() + 5
+            while time.time() < deadline and not channel.exit_status_ready():
+                time.sleep(0.05)
+            self.assertTrue(channel.exit_status_ready())
+            self.assertEqual(7, channel.recv_exit_status())
+        finally:
+            channel.close()
+            client.close()
+
     def test_alternate_screen_round_trip(self) -> None:
         client, channel = self._shell()
         try:

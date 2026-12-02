@@ -32,7 +32,7 @@ import kotlinx.coroutines.channels.Channel
  * [BRIDGE] exists for the app's shared failure vocabulary but is never produced here: the
  * terminal is a raw SSH shell and does not talk to the Herdr bridge.
  */
-enum class TerminalProblem { AUTH, KEY_FIRST, KEY_CHANGE, CHALLENGE, NETWORK, BRIDGE, SHELL_REFUSED, OTHER }
+enum class TerminalProblem { AUTH, KEY_FIRST, KEY_CHANGE, CHALLENGE, NETWORK, BRIDGE, SHELL_REFUSED, EXITED, OTHER }
 
 /** What the error card's primary button does for a failure class. */
 internal enum class TerminalErrorAction { RECONNECT, EDIT_HOST }
@@ -484,6 +484,9 @@ class TerminalController(
         }
         val message = when (error) {
             is HostKeyMismatchException -> error.message
+            is dev.herdwatch.ssh.ShellExitedException ->
+                if (error.status >= 0) Str.get(R.string.terminal_exited_body, error.status)
+                else Str.get(R.string.terminal_exited_body_unknown)
             else -> error.message?.takeIf { it.isNotBlank() } ?: Str.get(R.string.term_connection_lost)
         }
         if (!isRetryableFailure(error)) {
@@ -545,6 +548,7 @@ internal fun classifyTerminalFailure(error: Throwable): TerminalProblem {
             is ShellChallengeUnsupportedException -> return TerminalProblem.CHALLENGE
             is ShellAuthException -> return TerminalProblem.AUTH
             is dev.herdwatch.ssh.ShellRefusedException -> return TerminalProblem.SHELL_REFUSED
+            is dev.herdwatch.ssh.ShellExitedException -> return TerminalProblem.EXITED
         }
     }
     generateSequence(error) { it.cause }.forEach { cause ->
@@ -586,6 +590,9 @@ internal fun terminalErrorAction(problem: TerminalProblem?): TerminalErrorAction
 
 /** "Connection failed" for failures that need the user; "Connection lost" for a dropped link. */
 internal fun terminalErrorTitleRes(problem: TerminalProblem?): Int = when (problem) {
+    // A shell that ended is not a broken connection: nothing is wrong with the network or the
+    // credentials, the process simply finished. Saying "连接中断" here sent people hunting a bug.
+    TerminalProblem.EXITED -> R.string.terminal_exited_title
     TerminalProblem.AUTH, TerminalProblem.KEY_FIRST, TerminalProblem.KEY_CHANGE, TerminalProblem.CHALLENGE,
     TerminalProblem.SHELL_REFUSED -> R.string.terminal_connection_failed
     else -> R.string.terminal_connection_lost
@@ -593,6 +600,7 @@ internal fun terminalErrorTitleRes(problem: TerminalProblem?): Int = when (probl
 
 /** A one-line next step under the error text, or null when the message already says it. */
 internal fun terminalErrorHintRes(problem: TerminalProblem?): Int? = when (problem) {
+    TerminalProblem.EXITED -> R.string.terminal_problem_exit_hint
     TerminalProblem.AUTH -> R.string.terminal_problem_auth_hint
     TerminalProblem.KEY_CHANGE -> R.string.terminal_problem_key_change_hint
     TerminalProblem.CHALLENGE -> R.string.terminal_problem_challenge_hint
@@ -672,6 +680,8 @@ internal fun retryDelayMs(attempt: Int, error: Throwable): Long? {
 internal fun isRetryableFailure(error: Throwable): Boolean =
     // A refused shell channel is the server's answer about this account, not a lost packet.
     error !is dev.herdwatch.ssh.ShellRefusedException &&
+    // A shell that ended is gone: redialling would recreate what the person just exited.
+    error !is dev.herdwatch.ssh.ShellExitedException &&
     error !is HostKeyMismatchException &&
         error !is UnknownHostKeyException &&
         error !is dev.herdwatch.ssh.ShellAuthException &&

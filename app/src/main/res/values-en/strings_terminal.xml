@@ -81,4 +81,8 @@
     <string name="terminal_program_status_progress">%1$d%%</string>
     <string name="terminal_problem_shell_refused_hint">Check whether this account is allowed an interactive shell, or use one that is.</string>
     <string name="terminal_close_session">End this session</string>
+    <string name="terminal_exited_title">Session ended</string>
+    <string name="terminal_exited_body">The remote shell exited with code %1$d.</string>
+    <string name="terminal_exited_body_unknown">The remote closed the session without reporting an exit code.</string>
+    <string name="terminal_problem_exit_hint">A non-zero code usually means the last command failed. Reconnecting starts a new shell; the output above stays in the scrollback.</string>
 </resources>
