@@ -55,7 +55,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -359,6 +358,30 @@ fun AgentScreen(
                 contentDescription = stringResource(R.string.agent_cd_more_actions),
             )
             NeoMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                // Where this pane lives. It used to sit in the header next to the status word, which
+                // at phone width in English pushed the tab into an ellipsis; here it has a full line
+                // and it is still one tap away.
+                val location = listOfNotNull(
+                    agent.hostLabel.takeIf { it.isNotBlank() },
+                    (agent.workspaceLabel ?: agent.repo).takeIf { it.isNotBlank() },
+                    agent.tabLabel?.takeIf { it.isNotBlank() },
+                    agent.paneId,
+                ).distinct().joinToString(" · ")
+                if (location.isNotBlank()) {
+                    Text(
+                        location,
+                        style = DsTypography.micro,
+                        color = colors.textFaint,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(
+                            start = DsSpace.l,
+                            end = DsSpace.l,
+                            top = DsSpace.m,
+                            bottom = DsSpace.s,
+                        ),
+                    )
+                }
                 NeoMenuItem(
                     label = stringResource(R.string.agent_rename),
                     onClick = { menu = false; renaming = true },
@@ -513,24 +536,11 @@ fun AgentScreen(
                     if (agentMode != null) {
                         ModeChip(agentMode)
                     }
-                    // Where this pane lives, on the same line as the status. Two panes with the same
-                    // agent name used to be the same page to the reader, but a dedicated row for it
-                    // cost a band of height above the terminal for something read once per visit.
-                    // The pane id is left out: the page IS that pane, and the extra "· p2" was what
-                    // turned the trailing workspace into an ellipsis on a phone-width header.
-                    Text(
-                        listOfNotNull(
-                            agent.hostLabel.takeIf { it.isNotBlank() },
-                            agent.workspaceLabel ?: agent.repo,
-                            agent.tabLabel,
-                        ).distinct().joinToString(" · "),
-                        style = DsTypography.micro,
-                        color = colors.textFaint,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.End,
-                        modifier = Modifier.weight(1f),
-                    )
+                    // No location here. `status · age · host/workspace/tab` does not fit one line at
+                    // phone width in English — the tab was ellipsised away, so the line was paying a
+                    // column for a fact nobody could read. The location is one gesture away (back to
+                    // the inbox, the panes sheet, or the structure tree, all of which name it), so
+                    // this line keeps only what changes: the status word, its age, and the mode.
                 }
             }
             NeoIconButton(
@@ -1155,27 +1165,24 @@ private fun DecisionCard(
         ) {
             DecisionPrompt(ask)
             ApprovalActions(ask, sending, enabled, blockedReason, onChoose)
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    stringResource(
-                        if (ask.confidence == AskConfidence.HIGH) R.string.agent_decision_from_screen
-                        else R.string.agent_decision_check_screen,
-                    ),
-                    style = DsTypography.micro,
-                    color = colors.textFaint,
-                    modifier = Modifier.weight(1f),
-                )
-                NeoButton(
-                    label = stringResource(R.string.agent_verify_screen_source),
-                    onClick = onVerifyScreen,
-                    tone = NeoButtonTone.Ghost,
-                    compact = true,
-                )
-            }
+            // Footnote first, action second, on its own line: side by side, the Ghost button had no
+            // plate and read as another label ("check the screen source" as if it were a caption).
+            Text(
+                stringResource(
+                    if (ask.confidence == AskConfidence.HIGH) R.string.agent_decision_from_screen
+                    else R.string.agent_decision_check_screen,
+                ),
+                style = DsTypography.micro,
+                color = colors.textFaint,
+            )
+            NeoButton(
+                label = stringResource(R.string.agent_verify_screen_source),
+                onClick = onVerifyScreen,
+                tone = NeoButtonTone.Quiet,
+                icon = NeoGlyph.Eye,
+                compact = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }
