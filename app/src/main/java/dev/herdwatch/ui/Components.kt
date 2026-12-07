@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import dev.herdwatch.R
 import dev.herdwatch.i18n.Str
 import dev.herdwatch.model.ConnState
+import dev.herdwatch.ui.design.DsMotion
 import dev.herdwatch.ui.design.NeoGlyph
 import dev.herdwatch.ui.design.NeoIcon
 import dev.herdwatch.ui.design.ds
@@ -58,10 +59,12 @@ fun ExpandableSection(
     AnimatedVisibility(
         visible = expanded,
         modifier = modifier,
-        enter = expandVertically(animationSpec = tween(motionMillis(220), easing = FastOutSlowInEasing)) +
-            fadeIn(animationSpec = tween(motionMillis(160))),
-        exit = shrinkVertically(animationSpec = tween(motionMillis(180), easing = FastOutSlowInEasing)) +
-            fadeOut(animationSpec = tween(motionMillis(120))),
+        // One duration for every disclosure in the app (DsMotion.base): four hand-picked numbers
+        // made the same gesture feel different on different pages.
+        enter = expandVertically(animationSpec = tween(motionMillis(DsMotion.base), easing = FastOutSlowInEasing)) +
+            fadeIn(animationSpec = tween(motionMillis(DsMotion.base))),
+        exit = shrinkVertically(animationSpec = tween(motionMillis(DsMotion.base), easing = FastOutSlowInEasing)) +
+            fadeOut(animationSpec = tween(motionMillis(DsMotion.quick))),
     ) {
         Column { content() }
     }

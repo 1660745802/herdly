@@ -1,7 +1,11 @@
 package dev.herdwatch.ui
 
 import android.os.Build
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -10,7 +14,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
-import dev.herdwatch.ui.design.NeoShadowBleed
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,9 +33,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -43,6 +48,7 @@ import dev.herdwatch.data.ThemeMode
 import dev.herdwatch.data.UpdateChecker
 import dev.herdwatch.model.HostRuntime
 import dev.herdwatch.ui.design.DsElev
+import dev.herdwatch.ui.design.DsMotion
 import dev.herdwatch.ui.design.DsRadius
 import dev.herdwatch.ui.design.DsSpace
 import dev.herdwatch.ui.design.DsTypography
@@ -169,7 +175,9 @@ fun SettingsScreen(
             stringResource(R.string.settings_version_footnote, version),
             style = DsTypography.micro,
             color = colors.textFaint,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = DsSpace.xl, vertical = DsSpace.l),
+            // Same gutter as every other block: 24dp here aligned the footnote with neither the
+            // card edge (16) nor the card content (32), so it read as a stray indent.
+            modifier = Modifier.fillMaxWidth().padding(horizontal = spacing().gutter, vertical = DsSpace.l),
         )
         Spacer(Modifier.height(DsSpace.xxl))
     }
@@ -222,7 +230,8 @@ private fun SettingRow(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).then(clickable).padding(vertical = DsSpace.m),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f)) {
+        // Deliberate 2dp between the two lines, same as every other two-line row in the app.
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(DsSpace.xxs)) {
             Text(
                 title,
                 style = DsTypography.bodyStrong,
@@ -277,6 +286,7 @@ private fun <T> OptionRow(
     // it changed shape again at 1.3x font. One shape at every size beats a conditional layout.
     Column(Modifier.fillMaxWidth().padding(vertical = DsSpace.s)) {
         Text(title, style = DsTypography.bodyStrong, color = colors.text)
+        Spacer(Modifier.height(DsSpace.xxs))
         Text(
             subtitle,
             style = DsTypography.caption,
@@ -303,6 +313,7 @@ private fun FontSizeRow(size: Float, onFontSize: (Float) -> Unit) {
     // for neither, and the title truncated. One shape at every language and font scale.
     Column(Modifier.fillMaxWidth().padding(vertical = DsSpace.s)) {
         Text(stringResource(R.string.settings_font_title), style = DsTypography.bodyStrong, color = colors.text)
+        Spacer(Modifier.height(DsSpace.xxs))
         Text(
             stringResource(R.string.settings_font_summary),
             style = DsTypography.caption,
@@ -339,9 +350,14 @@ private fun StepKey(label: String, contentDescription: String, enabled: Boolean,
     NeoCard(
         modifier = Modifier
             .size(48.dp)
-            .semantics { this.contentDescription = contentDescription },
+            // Disabled must read as disabled: no shadow (spec state 3) and a disabled flag for
+            // TalkBack, matching NeoButton/NeoIconButton. A lifted key that does nothing lies.
+            .semantics {
+                this.contentDescription = contentDescription
+                if (!enabled) disabled()
+            },
         corner = DsRadius.control,
-        depth = DsElev.soft,
+        depth = if (enabled) DsElev.soft else DsElev.flat,
         onClick = if (enabled) onClick else null,
     ) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -363,10 +379,26 @@ private fun StepKey(label: String, contentDescription: String, enabled: Boolean,
 @Composable
 private fun DangerRow(title: String, subtitle: String, action: String, onClick: () -> Unit) {
     val colors = ds()
+    // Press feedback is the chassis sinking into a wash (same pattern as the structure pane row),
+    // never a Material ripple: a ripple is a second press language on the matte surface.
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val pressWash by animateColorAsState(
+        targetValue = if (pressed) colors.well else Color.Transparent,
+        animationSpec = tween(motionMillis(DsMotion.press)),
+        label = "danger-row-press",
+    )
     Row(
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(DsRadius.control))
-            .clickable(role = Role.Button, onClickLabel = action, onClick = onClick)
+            .background(pressWash)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClickLabel = action,
+                onClick = onClick,
+            )
             .heightIn(min = 48.dp)
             .padding(vertical = DsSpace.m),
         verticalAlignment = Alignment.CenterVertically,
@@ -378,7 +410,7 @@ private fun DangerRow(title: String, subtitle: String, action: String, onClick: 
             contentDescription = null,
         )
         Spacer(Modifier.width(DsSpace.s))
-        Column(Modifier.weight(1f)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(DsSpace.xxs)) {
             Text(title, style = DsTypography.bodyStrong, color = colors.danger, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(
                 subtitle,
@@ -389,14 +421,15 @@ private fun DangerRow(title: String, subtitle: String, action: String, onClick: 
             )
         }
         Spacer(Modifier.width(DsSpace.s))
-        NeoChevron()
+        RowChevron()
     }
 }
 
+/** Drill-in affordance: the row opens a dialog, so it points forward, not down (expand). */
 @Composable
-private fun NeoChevron() {
+private fun RowChevron() {
     NeoIcon(
-        NeoGlyph.ChevronDown,
+        NeoGlyph.ChevronRight,
         modifier = Modifier.size(18.dp),
         tint = ds().textSoft,
         contentDescription = null,
@@ -483,7 +516,8 @@ private fun UpdateRow(
         Spacer(Modifier.height(DsSpace.xs))
         Row(
             Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(NeoShadowBleed, Alignment.End),
+            // 8dp rhythm gap; NeoShadowBleed is shadow geometry, not spacing (6dp was off-grid).
+            horizontalArrangement = Arrangement.spacedBy(DsSpace.s, Alignment.End),
             content = actions,
         )
         val detail = when {
@@ -514,9 +548,11 @@ private fun UpdateRow(
         )
         if (downloading) {
             Spacer(Modifier.height(DsSpace.s))
-            NeoWell(Modifier.fillMaxWidth().height(6.dp), corner = DsRadius.pill) {
+            // Track height on the spacing scale; fraction clamped because fillMaxWidth throws
+            // outside [0,1] and progress arrives from an unchecked Int.
+            NeoWell(Modifier.fillMaxWidth().height(DsSpace.xs), corner = DsRadius.pill) {
                 Box(
-                    Modifier.fillMaxWidth(update.progress / 100f).fillMaxSize()
+                    Modifier.fillMaxWidth(update.progress.coerceIn(0, 100) / 100f).fillMaxSize()
                         .background(colors.accent, RoundedCornerShape(DsRadius.pill)),
                 )
             }

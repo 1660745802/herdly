@@ -1,13 +1,11 @@
 package dev.herdwatch.ui
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -31,14 +29,11 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
-import androidx.compose.ui.draw.rotate
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -66,6 +61,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
@@ -85,6 +81,7 @@ import dev.herdwatch.model.ConnState
 import dev.herdwatch.model.FailureKind
 import dev.herdwatch.model.HostRuntime
 import dev.herdwatch.ui.design.DsElev
+import dev.herdwatch.ui.design.DsMotion
 import dev.herdwatch.ui.design.DsRadius
 import dev.herdwatch.ui.design.DsSpace
 import dev.herdwatch.ui.design.DsTypography
@@ -101,6 +98,7 @@ import dev.herdwatch.ui.design.NeoLamp
 import dev.herdwatch.ui.design.NeoPageHeader
 import dev.herdwatch.ui.design.NeoSkeleton
 import dev.herdwatch.ui.design.NeoSection
+import dev.herdwatch.ui.design.NeoSpinner
 import dev.herdwatch.ui.design.NeoWell
 import dev.herdwatch.ui.design.ds
 import kotlinx.coroutines.delay
@@ -271,8 +269,10 @@ fun InboxScreen(
         // 视觉上“点了搜索没反应”。
         AnimatedVisibility(
             visible = ui.searching,
-            enter = fadeIn(tween(motionMillis(160))),
-            exit = fadeOut(tween(motionMillis(120))),
+            // In-place appear/disappear is height+fade at one table duration, not a bare fade
+            // that makes the list jump under it.
+            enter = fadeIn(tween(motionMillis(DsMotion.base))) + expandVertically(tween(motionMillis(DsMotion.base))),
+            exit = fadeOut(tween(motionMillis(DsMotion.base))) + shrinkVertically(tween(motionMillis(DsMotion.base))),
         ) {
             val searchFocus = remember { FocusRequester() }
             // The field can be gone before this effect runs (search closed again); a focus
@@ -321,7 +321,8 @@ fun InboxScreen(
             start = spacing().gutter,
             end = spacing().gutter,
             top = DsSpace.m,
-            bottom = 100.dp,
+            // Bottom clearance for the floating tab bar, on the spacing scale (32*3 + 4 = 100).
+            bottom = DsSpace.xxl * 3 + DsSpace.xs,
         )
         val connectingHosts = ui.repo.hosts.filter { it.conn == ConnState.Connecting }
         val showConnecting = connectingHosts.isNotEmpty() && agents.isEmpty()
@@ -538,7 +539,7 @@ private fun LazyListScope.hostQueueBlocks(
         val shownPanes = if (emitPanes) hostPanes else emptyList()
         if (shownAgents.isEmpty() && shownPanes.isEmpty()) return@forEach
         if (!first) {
-            item(key = "host-rule:" + runtime.host.id) { WeakRule() }
+            item(key = "host-rule:" + runtime.host.id) { HostBlockRule() }
         }
         first = false
         item(key = "host-block:" + runtime.host.id) {
@@ -579,35 +580,29 @@ private fun LazyListScope.hostQueueBlocks(
 }
 
 /**
- * The refresh control. While a refresh runs the same glyph turns, so the header keeps its shape
- * and its hit target; the state is announced for screen readers rather than drawn as a new object.
+ * The refresh control. While a refresh runs the slot shows the one sanctioned loading indicator
+ * (NeoSpinner: reduced-motion aware) instead of a third bespoke infinite loop; the hit target and
+ * the screen-reader announcement stay on the same 48dp button.
  */
 @Composable
 private fun RefreshAction(refreshing: Boolean, onRefresh: () -> Unit) {
     val colors = ds()
     val syncingLabel = stringResource(R.string.inbox_state_syncing)
-    val rotation = if (refreshing) {
-        val spin = rememberInfiniteTransition(label = "refresh")
-        val angle by spin.animateFloat(
-            initialValue = 0f,
-            targetValue = 360f,
-            animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing)),
-            label = "refresh-angle",
+    Box(contentAlignment = Alignment.Center) {
+        NeoIconButton(
+            glyph = NeoGlyph.Refresh,
+            onClick = onRefresh,
+            enabled = !refreshing,
+            // Hide the glyph under the spinner rather than removing the button: same slot, same
+            // hit target, same semantics node.
+            tint = if (refreshing) Color.Transparent else colors.textSoft,
+            contentDescription = stringResource(R.string.inbox_cd_refresh),
+            modifier = Modifier.semantics { if (refreshing) stateDescription = syncingLabel },
         )
-        angle
-    } else {
-        0f
+        if (refreshing) {
+            NeoSpinner(size = 20.dp, color = colors.accent)
+        }
     }
-    NeoIconButton(
-        glyph = NeoGlyph.Refresh,
-        onClick = onRefresh,
-        enabled = !refreshing,
-        tint = if (refreshing) colors.accent else colors.textSoft,
-        contentDescription = stringResource(R.string.inbox_cd_refresh),
-        modifier = Modifier
-            .rotate(rotation)
-            .semantics { if (refreshing) stateDescription = syncingLabel },
-    )
 }
 
 /**
@@ -641,7 +636,8 @@ private fun OfflineHostRow(
         Modifier.fillMaxWidth().padding(vertical = DsSpace.s),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        NeoLamp(color = connStatusColor(state), size = 8.dp)
+        // Default 9dp lamp: one lamp family, one size.
+        NeoLamp(color = connStatusColor(state))
         Spacer(Modifier.width(DsSpace.m))
         Column(Modifier.weight(1f)) {
             Text(
@@ -693,17 +689,15 @@ private fun BlockLabel(text: String) {
 }
 
 /**
- * A hairline between two machine blocks.
- *
- * Weaker than [NeoDivider] on purpose: it separates groups without becoming a row of its own, and it
- * does not use the panel shadow, so the page still has exactly one chassis.
+ * A hairline between two machine blocks: the design-system divider (one ink, one thickness) with
+ * block-sized breathing room, not a Material divider in a third colour. The list's own gutter
+ * padding provides the side inset, so the rule matches the row content width.
  */
 @Composable
-private fun WeakRule() {
-    val colors = ds()
-    Spacer(Modifier.height(DsSpace.l))
-    HorizontalDivider(thickness = 1.dp, color = colors.textFaint.copy(alpha = 0.16f))
-    Spacer(Modifier.height(DsSpace.l))
+private fun HostBlockRule() {
+    Spacer(Modifier.height(spacing().block))
+    NeoDivider()
+    Spacer(Modifier.height(spacing().block))
 }
 
 
@@ -716,17 +710,13 @@ private fun WeakRule() {
 private fun HostBlockHeader(runtime: HostRuntime, agents: List<Agent>, panes: List<HerdPane>) {
     val colors = ds()
     val attention = agents.count { isAttention(it) }
-    val up = runtime.conn is ConnState.Connected
     Row(
         Modifier.fillMaxWidth().padding(bottom = DsSpace.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            Modifier
-                .size(8.dp)
-                .clip(CircleShape)
-                .background(if (up) colors.ok else colors.danger),
-        )
+        // The sanctioned lamp, not a hand-drawn dot: one status vocabulary, and the colour comes
+        // from the shared conn mapping instead of a local ok/danger fork.
+        NeoLamp(color = connStatusColor(runtime.conn), modifier = Modifier.clearAndSetSemantics { })
         Spacer(Modifier.width(DsSpace.s))
         Text(
             runtime.host.label,
@@ -734,7 +724,8 @@ private fun HostBlockHeader(runtime: HostRuntime, agents: List<Agent>, panes: Li
             color = colors.text,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
+            // The name owns the flexible space; the counts never push it into ellipsis.
+            modifier = Modifier.weight(1f),
         )
         Spacer(Modifier.width(DsSpace.s))
         Text(
@@ -749,6 +740,7 @@ private fun HostBlockHeader(runtime: HostRuntime, agents: List<Agent>, panes: Li
             style = DsTypography.micro,
             color = colors.textFaint,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
         if (attention > 0) {
             Spacer(Modifier.width(DsSpace.s))
@@ -908,14 +900,22 @@ private fun LazyListScope.paneItems(
             if (workspace?.label != null) {
                 item(key = "ws:" + runtime.host.id + ":" + workspaceId) {
                     val colors = ds()
-                    Text(
-                        workspace.label,
-                        style = DsTypography.bodyStrong,
-                        color = colors.text,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(start = DsSpace.s, top = DsSpace.m, bottom = DsSpace.xxs),
-                    )
+                    // A group label, not a second title: caption in the soft ink with a small
+                    // glyph, one step above the tab sub-level (which indents further).
+                    Row(
+                        Modifier.padding(start = DsSpace.s, top = DsSpace.m, bottom = DsSpace.xxs),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        NeoIcon(NeoGlyph.Workspace, modifier = Modifier.size(14.dp), tint = colors.textFaint)
+                        Spacer(Modifier.width(DsSpace.xs))
+                        Text(
+                            workspace.label,
+                            style = DsTypography.caption,
+                            color = colors.textSoft,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
             val groups = workspacePanes.groupBy { it.tabId }
@@ -930,7 +930,7 @@ private fun LazyListScope.paneItems(
                         Modifier.fillMaxWidth().padding(start = DsSpace.m, top = DsSpace.s, bottom = DsSpace.xxs),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        NeoIcon(NeoGlyph.Tab, modifier = Modifier.size(13.dp), tint = colors.textFaint)
+                        NeoIcon(NeoGlyph.Tab, modifier = Modifier.size(14.dp), tint = colors.textFaint)
                         Spacer(Modifier.width(DsSpace.xs))
                         Text(
                             tabLabel,
@@ -994,7 +994,7 @@ private fun ConnectingNotice(hosts: List<HostRuntime>) {
             Modifier.padding(horizontal = DsSpace.l, vertical = DsSpace.m),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            NeoSkeleton(Modifier.width(18.dp), height = 18.dp, corner = 9.dp)
+            NeoSkeleton(Modifier.width(DsSpace.l), height = DsSpace.l, corner = DsSpace.s)
             Spacer(Modifier.width(DsSpace.m))
             Text(
                 stringResource(
@@ -1211,7 +1211,14 @@ private fun InboxSearchField(
 ) {
     val colors = ds()
     Column(modifier, verticalArrangement = Arrangement.spacedBy(DsSpace.s)) {
-        Text(label, style = DsTypography.caption, color = colors.textSoft)
+        // The field itself carries the label as its content description; hiding the visual label
+        // from semantics stops TalkBack reading it twice.
+        Text(
+            label,
+            style = DsTypography.caption,
+            color = colors.textSoft,
+            modifier = Modifier.clearAndSetSemantics { },
+        )
         NeoWell(Modifier.fillMaxWidth(), corner = DsRadius.control) {
             Row(
                 Modifier.fillMaxWidth().padding(start = DsSpace.l, end = DsSpace.xs),
@@ -1388,9 +1395,11 @@ private fun PaneRow(
             Text(statusLabel, style = DsTypography.caption, color = colors.textSoft, maxLines = 1)
             // The destination is part of the row: an agent pane opens a conversation, a shell pane
             // opens a terminal. Saying so beats making the user tap to find out.
+            // A real spacer, not padding inside the icon box (which shrank the glyph to 11dp).
+            Spacer(Modifier.width(DsSpace.xs))
             NeoIcon(
                 if (agent != null || !pane.agentKind.isNullOrBlank()) NeoGlyph.Agent else NeoGlyph.Terminal,
-                modifier = Modifier.size(15.dp).padding(start = DsSpace.xs),
+                modifier = Modifier.size(14.dp),
                 tint = colors.textFaint,
             )
         }
@@ -1445,7 +1454,8 @@ private fun AgentRow(
             .fillMaxWidth()
             .clickable(role = Role.Button, onClick = onClick)
             .semantics(mergeDescendants = true) { stateDescription = statusDescription }
-            .padding(horizontal = DsSpace.l, vertical = if (compact) DsSpace.s + DsSpace.xxs else spacing().row),
+            // One 8dp step for compact rows; 8+2 was an off-scale in-between.
+            .padding(horizontal = DsSpace.l, vertical = if (compact) DsSpace.s else spacing().row),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             NeoLamp(color = lamp, pulse = agent.status == AgentStatus.WORKING)

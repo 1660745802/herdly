@@ -92,20 +92,9 @@
     <string name="agent_run">Run</string>
     <string name="agent_pane_placeholder">Type here…</string>
     <string name="agent_pane_send">Send</string>
+    <string name="agent_pane_direct_hint">Tap the screen to type · keys above</string>
     <string name="agent_menu_start_agent">Start an agent here</string>
-    <plurals name="agent_tool_lines">
-        <item quantity="one">%1$s · %2$d line</item>
-        <item quantity="other">%1$s · %2$d lines</item>
-    </plurals>
-    <plurals name="agent_thinking_lines">
-        <item quantity="one">%1$s · %2$d line</item>
-        <item quantity="other">%1$s · %2$d lines</item>
-    </plurals>
     
-    <plurals name="agent_expand_block_lines">
-        <item quantity="one">Show all · %1$d more line</item>
-        <item quantity="other">Show all · %1$d more lines</item>
-    </plurals>
     <string name="agent_history_more">Load older content</string>
     <string name="agent_history_retry">Could not load more — tap to retry</string>
     <string name="agent_history_end">This pane keeps only its recent screen content; older lines have scrolled out of its buffer</string>

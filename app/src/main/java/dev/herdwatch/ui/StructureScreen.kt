@@ -16,6 +16,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
@@ -77,6 +78,7 @@ import dev.herdwatch.ui.design.DsTypography
 import dev.herdwatch.ui.design.NeoButton
 import dev.herdwatch.ui.design.NeoButtonTone
 import dev.herdwatch.ui.design.NeoCard
+import dev.herdwatch.ui.design.NeoWell
 import dev.herdwatch.ui.design.NeoEmptyState
 import dev.herdwatch.ui.design.NeoChip
 import dev.herdwatch.ui.design.NeoDialog
@@ -94,6 +96,7 @@ import dev.herdwatch.ui.design.NeoToggle
 import dev.herdwatch.ui.design.ds
 import dev.herdwatch.ui.theme.statusPalette
 import dev.herdwatch.ui.theme.statusColor
+import dev.herdwatch.ui.theme.connStatusColor
 import dev.herdwatch.ui.design.spacing
 import androidx.compose.ui.semantics.Role
 import kotlinx.coroutines.delay
@@ -217,7 +220,8 @@ fun StructureScreen(
 
         if (runtime.conn is ConnState.Failed) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = DsSpace.l, vertical = DsSpace.xs),
+                // Same horizontal inset as every other page-level element, not an ad-hoc 16 token.
+                Modifier.fillMaxWidth().padding(horizontal = spacing().gutter, vertical = DsSpace.xs),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -470,7 +474,10 @@ private fun SummaryCard(
     NeoCard(modifier = Modifier.fillMaxWidth(), depth = DsElev.rest) {
         Column(Modifier.padding(DsSpace.l)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                AnimatedConnDot(runtime.conn)
+                // One lamp family: the flat 8dp dot was a second status vocabulary with an
+                // off-table 220ms tween. NeoLamp is the sanctioned bead (no pulse: only the
+                // WORKING lamp may loop).
+                NeoLamp(color = connStatusColor(runtime.conn), modifier = Modifier.clearAndSetSemantics { })
                 Spacer(Modifier.width(DsSpace.s))
                 Text(
                     stringResource(
@@ -603,7 +610,7 @@ private fun WorkspaceCard(
             ) {
                 RotatingChevron(expanded = expanded, contentDescription = null)
                 Spacer(Modifier.width(DsSpace.s))
-                Column(Modifier.weight(1f).alpha(contentAlpha)) {
+                Column(Modifier.weight(1f).alpha(contentAlpha), verticalArrangement = Arrangement.spacedBy(DsSpace.xxs)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             workspace.label,
@@ -615,8 +622,9 @@ private fun WorkspaceCard(
                         )
                         AnimatedVisibility(
                             visible = workspace.focused,
-                            enter = fadeIn(tween(motionMillis(160))) + expandHorizontally(tween(motionMillis(200))),
-                            exit = fadeOut(tween(motionMillis(120))) + shrinkHorizontally(tween(motionMillis(160))),
+                            // One in-place appear/disappear duration from the motion table.
+                            enter = fadeIn(tween(motionMillis(DsMotion.base))) + expandHorizontally(tween(motionMillis(DsMotion.base))),
+                            exit = fadeOut(tween(motionMillis(DsMotion.base))) + shrinkHorizontally(tween(motionMillis(DsMotion.base))),
                         ) {
                             Row {
                                 Spacer(Modifier.width(DsSpace.s))
@@ -786,13 +794,13 @@ private fun TabBlock(
                 .semantics { stateDescription = if (expanded) expandedState else collapsedState },
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            // Default 9dp lamp: one lamp family, one size across the tree.
             NeoLamp(
                 color = statusColor(tab.status, statusPalette()),
                 pulse = tab.status == AgentStatus.WORKING,
-                size = 7.dp,
             )
             Spacer(Modifier.width(DsSpace.s))
-            Column(Modifier.weight(1f).alpha(contentAlpha)) {
+            Column(Modifier.weight(1f).alpha(contentAlpha), verticalArrangement = Arrangement.spacedBy(DsSpace.xxs)) {
                 Text(
                     stringResource(
                         R.string.structure_tab_title,
@@ -970,11 +978,10 @@ private fun PaneRow(
         NeoLamp(
             color = statusColor(pane.status, statusPalette()),
             pulse = pane.status == AgentStatus.WORKING,
-            size = 7.dp,
             modifier = Modifier.alpha(contentAlpha),
         )
         Spacer(Modifier.width(DsSpace.s))
-        Column(Modifier.weight(1f).alpha(contentAlpha)) {
+        Column(Modifier.weight(1f).alpha(contentAlpha), verticalArrangement = Arrangement.spacedBy(DsSpace.xxs)) {
             Text(
                 // The row leads with what differs from its siblings: the agent (or shell),
                 // never the repeated word "pane".
@@ -1052,14 +1059,16 @@ private fun PaneRow(
 @Composable
 private fun FocusPill(text: String, active: Boolean = true) {
     val colors = ds()
+    // Accent text on accentWash measures 4.38:1, under the 4.5 floor; the label rides in the
+    // primary ink instead (same rule NeoChip/NeoModeTag document). Colour lives in the wash.
     val tint by animateColorAsState(
-        targetValue = if (active) colors.accent else colors.textSoft,
-        animationSpec = tween(motionMillis(180)),
+        targetValue = if (active) colors.text else colors.textSoft,
+        animationSpec = tween(motionMillis(DsMotion.quick)),
         label = "focus-pill-tint",
     )
     val wash by animateColorAsState(
         targetValue = if (active) colors.accentWash else colors.well,
-        animationSpec = tween(motionMillis(180)),
+        animationSpec = tween(motionMillis(DsMotion.quick)),
         label = "focus-pill-wash",
     )
     Text(
@@ -1128,7 +1137,8 @@ fun StartAgentSheet(
                 color = colors.textSoft,
             )
             Spacer(Modifier.height(DsSpace.l))
-            Text(stringResource(R.string.structure_target_pane), style = DsTypography.caption, color = colors.textSoft)
+            // Section labels sit in the muted token, one step below body copy.
+            Text(stringResource(R.string.structure_target_pane), style = DsTypography.caption, color = colors.textFaint)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(DsSpace.s), modifier = Modifier.padding(vertical = DsSpace.xs)) {
                 items(candidates, key = { it.id }) { pane ->
                     // Same naming rule as PaneRow: a shell's title is the long "user@host" string
@@ -1167,7 +1177,7 @@ fun StartAgentSheet(
                 )
             }
             Spacer(Modifier.height(DsSpace.s))
-            Text(stringResource(R.string.common_agent), style = DsTypography.caption, color = colors.textSoft)
+            Text(stringResource(R.string.common_agent), style = DsTypography.caption, color = colors.textFaint)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(DsSpace.s), modifier = Modifier.padding(vertical = DsSpace.xs)) {
                 items(dev.herdwatch.domain.AgentKinds.common) { k ->
                     NeoChip(label = k, selected = kind == k, onClick = { applyKind(k) })
@@ -1268,17 +1278,16 @@ private fun SessionPanel(
     // Empty is not "a lit panel with nothing on it": it is a recessed slot, so it stops competing
     // with the live card and with the tree below (in dark a raised wellDeep slab read *lighter*
     // than the base cards next to it, i.e. the opposite of quiet).
-    NeoCard(
-        Modifier.fillMaxWidth(),
-        fill = if (alive) colors.base else colors.well,
-        depth = if (alive) DsElev.rest else DsElev.flat,
-    ) {
+    // The empty slot must be *milled* (inset shadow pair), not a flat fill swap on a raised
+    // component: NeoCard only raises, so the recessed variant goes through NeoWell at card radius.
+    val body: @Composable BoxScope.() -> Unit = {
         Column(Modifier.padding(DsSpace.l)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DsSpace.s)) {
-                NeoLamp(color = lamp, size = 7.dp, modifier = Modifier.clearAndSetSemantics { })
+                NeoLamp(color = lamp, modifier = Modifier.clearAndSetSemantics { })
                 Text(
                     stringResource(R.string.hosts_sessions_title),
-                    style = DsTypography.bodyStrong,
+                    // Same card-title voice as the Hosts session card.
+                    style = DsTypography.headline,
                     color = colors.text,
                     modifier = Modifier.weight(1f),
                 )
@@ -1327,5 +1336,10 @@ private fun SessionPanel(
                 )
             }
         }
+    }
+    if (alive) {
+        NeoCard(Modifier.fillMaxWidth()) { body() }
+    } else {
+        NeoWell(Modifier.fillMaxWidth(), corner = DsRadius.card) { body() }
     }
 }

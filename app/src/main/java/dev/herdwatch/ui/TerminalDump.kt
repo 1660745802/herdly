@@ -62,6 +62,8 @@ internal fun TerminalDump(
     onArrow: ((String) -> Unit)? = null,
     /** Long press released without moving: the reader wants to select something. */
     onLongPress: (() -> Unit)? = null,
+    /** Single tap: the reader wants to type, so focus the page's IME bridge. */
+    onTap: (() -> Unit)? = null,
     /**
      * The grid the reader actually has, in cells, once the layout settles.
      *
@@ -108,12 +110,13 @@ internal fun TerminalDump(
     // `step` is one cell of travel: the grid is the unit of movement, so a drag across three cells
     // sends three arrows and never a fraction of one.
     val gestureStep = with(density) { (charWidthPx * 2).toDp() }
-    val gestures = if (onDoubleTap != null || onArrow != null) {
+    val gestures = if (onDoubleTap != null || onArrow != null || onTap != null) {
         Modifier.gridGestures(
             stepPx = with(density) { gestureStep.toPx() },
             onDoubleTap = onDoubleTap,
             onArrow = onArrow,
             onLongPress = onLongPress,
+            onTap = onTap,
         )
     } else {
         Modifier

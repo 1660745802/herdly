@@ -1497,6 +1497,24 @@ class AppViewModel(
         return out.toByteArray()
     }
 
+    /**
+     * Literal IME typing into a controlled pane: the pane itself is the editor.
+     *
+     * Deliberately not routed through [sendInput]: that one stages a draft and records an
+     * operation, which is right for a composer submission but wrong for keystrokes — a draft
+     * would duplicate what the PTY already echoes, and half-typed text must survive untouched.
+     */
+    fun typeIntoPane(text: String) {
+        if (text.isEmpty()) return
+        paneStream.value?.takeIf { it.controls }?.typeText(text)
+    }
+
+    /** Control bytes from the IME bridge (DEL, arrows, Enter). No draft, no operation record. */
+    fun typeBytesIntoPane(bytes: ByteArray) {
+        if (bytes.isEmpty()) return
+        paneStream.value?.takeIf { it.controls }?.typeBytes(bytes)
+    }
+
     /** Terminal input for a pane: literal text into the PTY, no agent interpretation. */
     fun sendInput(text: String, submit: Boolean = true) {
         val value = text.trimEnd()
@@ -1539,6 +1557,12 @@ class AppViewModel(
      */
     fun sendRawBytes(bytes: String) {
         if (bytes.isEmpty()) return
+        // While we own the pane the bytes go down the control channel like every other keystroke;
+        // routing them through the bridge as well would give the pane two writers.
+        paneStream.value?.takeIf { it.controls }?.let { stream ->
+            stream.typeBytes(bytes.toByteArray(Charsets.UTF_8))
+            return
+        }
         sendManual(Str.get(R.string.vm_label_keys), rpc = { repository.sendInput(it, bytes, emptyList()) })
     }
 

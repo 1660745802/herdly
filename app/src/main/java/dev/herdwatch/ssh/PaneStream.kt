@@ -114,6 +114,18 @@ class PaneStream(
     @Volatile
     private var originalRows: Int = 0
 
+    /** The writable half: its own exec channel, its own stdin, drained stdout. */
+    @Volatile
+    private var controlChannel: ChannelExec? = null
+
+    @Volatile
+    private var controlStdin: PipedOutputStream? = null
+
+    @Volatile
+    private var controlErrors: ByteArrayOutputStream? = null
+
+    private var drainJob: Job? = null
+
     /** Serialises stdin writes: two interleaved lines would be one malformed command. */
     private val stdinLock = Any()
 
@@ -132,7 +144,7 @@ class PaneStream(
      * one writer. Ownership is published as part of the state, never assumed from the request.
      */
     val controls: Boolean
-        get() = control && _state.value.streaming
+        get() = _state.value.controlling && _state.value.streaming
 
     /** Types text as if it came from the keyboard. Control bytes go through [typeBytes]. */
     fun typeText(text: String) {
@@ -184,7 +196,7 @@ class PaneStream(
 
     private fun writeLine(line: String) {
         synchronized(stdinLock) {
-            val sink = stdin ?: return
+            val sink = controlStdin ?: return
             runCatching {
                 sink.write((line + "\n").toByteArray(Charsets.UTF_8))
                 sink.flush()
@@ -205,7 +217,14 @@ class PaneStream(
         readJob = null
         pumpJob?.cancel()
         pumpJob = null
+        drainJob?.cancel()
+        drainJob = null
         dirty = false
+        runCatching { controlStdin?.close() }
+        controlStdin = null
+        runCatching { controlChannel?.disconnect() }
+        controlChannel = null
+        controlErrors = null
         runCatching { stdin?.close() }
         stdin = null
         runCatching { channel?.disconnect() }
@@ -298,8 +317,12 @@ class PaneStream(
             exec.setInputStream(pipe)
             exec.connect(CONNECT_TIMEOUT_MILLIS)
             if (gen != generation) return
+            // Ownership rides on a second exec channel of the same session. Opening it must never
+            // cost us the picture: a host that refuses `control` keeps streaming as an observer,
+            // and the page simply keeps sending through the bridge.
+            val owned = if (control) openControlChannel(opened, gen) else false
             _state.update {
-                it.copy(connecting = false, streaming = true, controlling = control, error = null)
+                it.copy(connecting = false, streaming = true, controlling = owned, error = null)
             }
             val reader = exec.inputStream.bufferedReader(Charsets.UTF_8)
             while (currentCoroutineContext().isActive && gen == generation) {
@@ -359,11 +382,78 @@ class PaneStream(
         val sessionArg = config.session.trim().takeIf { it.isNotEmpty() }
             ?.let { " --session ${shellQuote(it)}" }
             .orEmpty()
-        val verb = if (control) "control${if (takeover) " --takeover" else ""}" else "observe"
-        val inner = "$binary$sessionArg terminal session $verb ${shellQuote(paneId)}" +
+        val inner = "$binary$sessionArg terminal session observe ${shellQuote(paneId)}" +
             " --cols $cols --rows $rows"
         // A non-interactive SSH command gets a minimal PATH, where a herdr installed in ~/.local/bin
         // is invisible; the bridge command pays the same price and answers it the same way.
+        return if (binary == DEFAULT_BINARY) "bash -lc ${shellQuote(inner)}" else inner
+    }
+
+    /**
+     * Opens the writable half and reports whether it is actually attached.
+     *
+     * Kept separate from the observer so a refusal (`another client owns this terminal`, an older
+     * CLI without `control`) degrades to read-only streaming instead of blanking the page. The
+     * control channel's own stdout is drained and discarded: its frames, when a host does send
+     * them, would duplicate the observer's, and an unread pipe eventually stalls the CLI.
+     */
+    private fun openControlChannel(opened: Session, gen: Long): Boolean {
+        val exec = try {
+            opened.openChannel("exec") as ChannelExec
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            return false
+        }
+        return try {
+            exec.setCommand(controlCommand())
+            val errors = ByteArrayOutputStream()
+            exec.setErrStream(errors)
+            val pipe = PipedInputStream(STDIN_PIPE_BYTES)
+            val sink = PipedOutputStream(pipe)
+            exec.setInputStream(pipe)
+            exec.connect(CONNECT_TIMEOUT_MILLIS)
+            if (gen != generation) {
+                runCatching { exec.disconnect() }
+                return false
+            }
+            controlChannel = exec
+            controlStdin = sink
+            controlErrors = errors
+            drainJob = scope.launch(Dispatchers.IO) {
+                val scratch = ByteArray(8 * 1024)
+                val stream = exec.inputStream
+                while (currentCoroutineContext().isActive && gen == generation) {
+                    val read = runCatching { stream.read(scratch) }.getOrDefault(-1)
+                    if (read < 0) break
+                }
+            }
+            true
+        } catch (cancelled: CancellationException) {
+            runCatching { exec.disconnect() }
+            throw cancelled
+        } catch (failure: Exception) {
+            runCatching { exec.disconnect() }
+            false
+        }
+    }
+
+    /**
+     * The input half, on its own channel.
+     *
+     * `control --takeover` on the hosts we tested accepts the command and then stays silent: it
+     * never painted a frame, while `observe` painted one in half a second. Display and input are
+     * therefore two channels on one SSH session - the picture always comes from the observer that
+     * demonstrably works, and ownership only decides where keystrokes go.
+     */
+    private fun controlCommand(): String {
+        val binary = config.herdrCommand.trim().ifEmpty { DEFAULT_BINARY }
+        val sessionArg = config.session.trim().takeIf { it.isNotEmpty() }
+            ?.let { " --session ${shellQuote(it)}" }
+            .orEmpty()
+        val inner = "$binary$sessionArg terminal session control" +
+            (if (takeover) " --takeover" else "") +
+            " ${shellQuote(paneId)} --cols $cols --rows $rows"
         return if (binary == DEFAULT_BINARY) "bash -lc ${shellQuote(inner)}" else inner
     }
 

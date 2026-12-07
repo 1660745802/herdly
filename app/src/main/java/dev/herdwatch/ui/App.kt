@@ -289,6 +289,8 @@ fun HerdwatchRoot(vm: AppViewModel) {
                             onSendPrompt = { vm.sendPrompt(it) },
                             onSendKeys = vm::sendRawKeys,
                             onSendInput = vm::sendInput,
+                            onTypeIntoPane = vm::typeIntoPane,
+                            onTypeBytesIntoPane = vm::typeBytesIntoPane,
                             onNextAttention = vm::openNextAttention,
                             onSendRawBytes = vm::sendRawBytes,
                             onStop = { vm.sendRawKeys(listOf("ctrl-c")) },

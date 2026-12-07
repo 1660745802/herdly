@@ -1,11 +1,11 @@
 package dev.herdwatch.ui
 
-import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +32,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.pluralStringResource
@@ -54,6 +55,7 @@ import dev.herdwatch.model.HostConfig
 import dev.herdwatch.model.HostEndpoint
 import dev.herdwatch.model.HostRuntime
 import dev.herdwatch.ui.design.DsElev
+import dev.herdwatch.ui.design.DsMotion
 import dev.herdwatch.ui.design.DsRadius
 import dev.herdwatch.ui.design.DsSpace
 import dev.herdwatch.ui.design.DsTypography
@@ -146,7 +148,14 @@ fun HostsScreen(
             // Top padding is not cosmetic: the card's highlight is drawn outside its bounds, and
             // a LazyColumn clips at the viewport edge, so without it the first card's top rim is
             // sliced off (the inbox already had this breathing room).
-            contentPadding = PaddingValues(start = spacing().gutter, end = spacing().gutter, top = DsSpace.m, bottom = 108.dp),
+            // Bottom clearance for the floating tab bar, expressed on the spacing scale
+            // (32*3 + 12 = 108) instead of a magic number.
+            contentPadding = PaddingValues(
+                start = spacing().gutter,
+                end = spacing().gutter,
+                top = DsSpace.m,
+                bottom = DsSpace.xxl * 3 + DsSpace.m,
+            ),
             verticalArrangement = Arrangement.spacedBy(DsSpace.m),
         ) {
             if (hosts.isEmpty()) {
@@ -306,9 +315,11 @@ private fun HostKeyDialog(
 @Composable
 private fun KeyFingerprint(caption: String, value: String) {
     val colors = ds()
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(DsSpace.xxs)) {
         Text(caption, style = DsTypography.micro, color = colors.textSoft)
-        NeoWell(fill = colors.well, depth = DsElev.flat, corner = DsRadius.control) {
+        // A fingerprint is something read out of a recess: default well physics (inset shadow,
+        // well radius). A flat tinted rectangle read as a box, not a milled slot.
+        NeoWell {
             SelectionContainer {
                 Text(
                     value,
@@ -433,44 +444,37 @@ private fun HostCard(
                 )
             }
             Spacer(Modifier.height(DsSpace.s))
-            val fadeInMs = motionMillis(180)
-            val fadeOutMs = motionMillis(120)
-            AnimatedContent(
-                targetState = conn,
-                contentKey = { it::class },
-                transitionSpec = { fadeIn(tween(fadeInMs)) togetherWith fadeOut(tween(fadeOutMs)) },
-                label = "host-conn-label",
-            ) { state ->
-                Text(
-                    when (state) {
-                        is ConnState.Connected ->
-                            pluralStringResource(R.plurals.hosts_connected_agents, runtime.agentCount, runtime.agentCount)
-                        ConnState.Connecting -> stringResource(R.string.hosts_connecting_ellipsis)
-                        // "see Details" hid the one fact the user needs: which failure it was.
-                        // The message is already humanised by the repository, so show it here.
-                        // A first connection is not a failure: no "connection failed" prefix, and
-                        // the hint below already says what to do, so the line is the step itself.
-                        is ConnState.Failed -> when {
-                            runtime.pendingKey != null -> stringResource(R.string.hosts_key_first_hint)
-                            // SSH works, the bridge does not: the terminal on this card is fine, so
-                            // "connection failed" would be a lie about the one thing that works.
-                            state.kind == FailureKind.BRIDGE -> stringResource(R.string.hosts_bridge_absent)
-                            else -> stringResource(R.string.hosts_failed_reason, state.message)
-                        }
-                        ConnState.Idle -> stringResource(R.string.hosts_state_idle)
-                    },
-                    style = DsTypography.body,
-                    // A first connection is a step, not an incident: amber, like the hint below it.
-                    color = when {
-                        runtime.pendingKey != null -> colors.warn
-                        state is ConnState.Failed && state.kind == FailureKind.BRIDGE -> colors.warn
-                        state is ConnState.Failed -> colors.danger
-                        else -> colors.textSoft
-                    },
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            // No crossfade on the label itself: the motion table has no text-content animation,
+            // and 180ms was off the table anyway. The state word simply updates.
+            Text(
+                when (conn) {
+                    is ConnState.Connected ->
+                        pluralStringResource(R.plurals.hosts_connected_agents, runtime.agentCount, runtime.agentCount)
+                    ConnState.Connecting -> stringResource(R.string.hosts_connecting_ellipsis)
+                    // "see Details" hid the one fact the user needs: which failure it was.
+                    // The message is already humanised by the repository, so show it here.
+                    // A first connection is not a failure: no "connection failed" prefix, and
+                    // the hint below already says what to do, so the line is the step itself.
+                    is ConnState.Failed -> when {
+                        runtime.pendingKey != null -> stringResource(R.string.hosts_key_first_hint)
+                        // SSH works, the bridge does not: the terminal on this card is fine, so
+                        // "connection failed" would be a lie about the one thing that works.
+                        conn.kind == FailureKind.BRIDGE -> stringResource(R.string.hosts_bridge_absent)
+                        else -> stringResource(R.string.hosts_failed_reason, conn.message)
+                    }
+                    ConnState.Idle -> stringResource(R.string.hosts_state_idle)
+                },
+                style = DsTypography.body,
+                // A first connection is a step, not an incident: amber, like the hint below it.
+                color = when {
+                    runtime.pendingKey != null -> colors.warn
+                    conn is ConnState.Failed && conn.kind == FailureKind.BRIDGE -> colors.warn
+                    conn is ConnState.Failed -> colors.danger
+                    else -> colors.textSoft
+                },
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
             Spacer(Modifier.height(DsSpace.xs))
             Text(
                 stringResource(R.string.hosts_last_sync, formatAgo(runtime.lastSyncAt, System.currentTimeMillis())),
@@ -519,7 +523,8 @@ private fun HostCard(
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(NeoShadowBleed),
+                // 8dp rhythm gap; the 6dp shadow-bleed constant is geometry, not spacing.
+                horizontalArrangement = Arrangement.spacedBy(DsSpace.s),
             ) {
                 if (runtime.keyMismatch != null) {
                     NeoButton(
@@ -709,7 +714,9 @@ private fun SessionList(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 stringResource(R.string.hosts_sessions_title),
-                style = DsTypography.bodyStrong,
+                // Same card-title voice as the host cards (headline), not a second near-identical
+                // emphasis one point smaller.
+                style = DsTypography.headline,
                 color = colors.text,
                 modifier = Modifier.weight(1f),
             )
@@ -725,7 +732,9 @@ private fun SessionList(
             color = colors.textFaint,
         )
         sessions.forEachIndexed { index, session ->
-            if (index > 0) NeoDivider(inset = DsSpace.l)
+            // Rows sit flush with this column's padding, so the hairline matches their content
+            // width; an extra inset made it 32dp shorter than the rows it separates.
+            if (index > 0) NeoDivider()
             SessionRow(session, onResume = { onResume(session.hostId.orEmpty()) }, onEnd = { onEnd(session.hostId.orEmpty()) })
         }
         }
@@ -742,6 +751,15 @@ private fun SessionRow(session: TerminalUiState, onResume: () -> Unit, onEnd: ()
         session.exitStatus != null || session.problem == TerminalProblem.EXITED -> colors.textFaint
         else -> colors.danger
     }
+    // Press is the chassis sinking into a wash (same pattern as the structure pane row), never
+    // a Material ripple: one press language on the matte surface.
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val pressWash by animateColorAsState(
+        targetValue = if (pressed && aimed) colors.well else Color.Transparent,
+        animationSpec = tween(motionMillis(DsMotion.press)),
+        label = "session-row-press",
+    )
     val word = when {
         session.connected -> stringResource(R.string.hosts_session_connected)
         session.retrying && session.retryAttempt > 0 ->
@@ -754,13 +772,20 @@ private fun SessionRow(session: TerminalUiState, onResume: () -> Unit, onEnd: ()
     Row(
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(DsRadius.control))
-            .clickable(enabled = aimed, onClick = onResume)
+            .background(pressWash)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = aimed,
+                onClick = onResume,
+            )
             .padding(vertical = DsSpace.s),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(DsSpace.s),
     ) {
-        NeoLamp(color = lamp, size = 7.dp, modifier = Modifier.clearAndSetSemantics { })
-        Column(Modifier.weight(1f)) {
+        // Default 9dp lamp: one lamp family, one size.
+        NeoLamp(color = lamp, modifier = Modifier.clearAndSetSemantics { })
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(DsSpace.xxs)) {
             Text(
                 session.hostLabel.ifBlank { session.target },
                 style = DsTypography.body,

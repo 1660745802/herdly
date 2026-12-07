@@ -37,6 +37,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
@@ -154,6 +156,13 @@ fun AgentScreen(
     onSendPrompt: (String) -> Unit,
     onSendKeys: (List<String>) -> Unit,
     onSendInput: (String) -> Unit = {},
+    /**
+     * Literal keystrokes from the invisible IME bridge while this app owns the pane's input.
+     * Separate from [onSendInput]: a keystroke is not a composer submission, so it must never
+     * stage a draft or record an operation — the pane itself is the editor and echoes the text.
+     */
+    onTypeIntoPane: (String) -> Unit = {},
+    onTypeBytesIntoPane: (ByteArray) -> Unit = {},
     /** Jump to the next agent that needs a person, without going back to the list. */
     onNextAttention: () -> Unit = {},
     /**
@@ -227,6 +236,9 @@ fun AgentScreen(
     // press sent by accident is not recoverable, so the whole writing surface has one switch.
     var readOnly by rememberSaveable(agent.key) { mutableStateOf(false) }
     var takeoverConfirm by remember { mutableStateOf(false) }
+    // The invisible IME endpoint for a controlled pane. Held so a tap on the grid can focus it and
+    // raise the keyboard, exactly as the SSH page does with its own bridge.
+    var paneInputView by remember(agent.key) { mutableStateOf<TerminalInputView?>(null) }
     // The permission mode an agent's own footer advertises. Recomputed only when the screen text
     // changes, and absent for shells and for any program that does not print one.
     val agentMode = remember(detail.text, paneOnly) {
@@ -650,6 +662,10 @@ fun AgentScreen(
                                 onDoubleTap = if (readOnly) null else ({ onSendKeys(listOf("tab")) }),
                                 onArrow = if (readOnly) null else ({ arrow -> onSendKeys(listOf(arrow)) }),
                                 onLongPress = { selecting = true },
+                                // While we own the input, a plain tap means "type": focus the IME
+                                // bridge instead of leaving the reader without a keyboard. The
+                                // double-tap/long-press gestures above keep their meanings.
+                                onTap = if (paneControlling && !readOnly) ({ paneInputView?.requestInput() }) else null,
                                 onViewport = onPaneViewport,
                             )
                         }
@@ -665,6 +681,32 @@ fun AgentScreen(
                                     unseenOutput = false
                                     followTick++
                                 },
+                            )
+                        }
+                        // The same invisible IME endpoint the SSH page uses: the pane draws the
+                        // real cursor and echo, so a second visible input box would only duplicate
+                        // what the terminal already shows. Mounted only while we own the input.
+                        if (paneControlling) {
+                            AndroidView(
+                                factory = { context -> TerminalInputView(context).also { paneInputView = it } },
+                                update = { view ->
+                                    view.isEnabled = !readOnly
+                                    view.onBytes = { out ->
+                                        if (paneInputIsPlainText(out)) onTypeIntoPane(out)
+                                        else onTypeBytesIntoPane(out.toByteArray(Charsets.UTF_8))
+                                    }
+                                    view.applicationCursorKeys = { paneLive?.snapshot?.applicationCursorKeys == true }
+                                    view.bracketedPaste = { paneLive?.snapshot?.bracketedPaste == true }
+                                    // A different pane must not inherit the previous pane's shadow
+                                    // line or a commit the keyboard queued for it.
+                                    if (view.tag != agent.key) {
+                                        view.tag = agent.key
+                                        view.resetSession()
+                                    }
+                                    paneInputView = view
+                                },
+                                // A transport, not content: TalkBack must not stop on an invisible editor.
+                                modifier = Modifier.align(Alignment.BottomStart).size(1.dp).alpha(0.01f).clearAndSetSemantics { },
                             )
                         }
                     }
@@ -842,7 +884,7 @@ fun AgentScreen(
                     modifier = Modifier.padding(start = DsSpace.m, bottom = DsSpace.xs),
                 )
             }
-            if (sendHint != null) {
+            if (sendHint != null && !paneControlling) {
                 Text(
                     stringResource(sendHint),
                     style = DsTypography.caption,
@@ -850,7 +892,20 @@ fun AgentScreen(
                     modifier = Modifier.padding(start = DsSpace.m, bottom = DsSpace.xxs),
                 )
             }
-            NeoWell(
+            // Controlling means the keyboard types straight into the pane: a second input box
+            // would duplicate the terminal's own echo and split the reader's attention between
+            // two cursors. One caption line replaces the composer — shorter than it, so the grid
+            // gains room instead of losing it.
+            if (paneControlling) {
+                Text(
+                    stringResource(R.string.agent_pane_direct_hint),
+                    style = DsTypography.caption,
+                    color = colors.textSoft,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth().padding(start = DsSpace.m, top = DsSpace.xs, bottom = DsSpace.s),
+                )
+            } else NeoWell(
                 Modifier.fillMaxWidth().padding(bottom = DsSpace.xs),
                 corner = DsRadius.control,
             ) {

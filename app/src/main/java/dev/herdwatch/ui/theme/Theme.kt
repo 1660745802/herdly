@@ -35,7 +35,9 @@ data class StatusPalette(
 val DarkStatusPalette = StatusPalette(
     waiting = Color(0xFFFB923C),
     working = Color(0xFFFACC15),
-    review = Color(0xFF4ADE80),
+    // One green in the whole app: the same ink the design tokens call `ok`. Two greens made a
+    // connected machine and a finished agent look like different kinds of good.
+    review = Color(0xFF45C7B0),
     idle = Color(0xFFACB2C0),
     unknown = Color(0xFFACB2C0),
     waitingWash = Color(0xFF2B1D15),
@@ -106,7 +108,7 @@ val LocalGlassTokens = staticCompositionLocalOf {
 val LightStatusPalette = StatusPalette(
     waiting = Color(0xFFC2410C),
     working = Color(0xFFA16207),
-    review = Color(0xFF15803D),
+    review = Color(0xFF1F6650),
     idle = Color(0xFF626773),
     unknown = Color(0xFF626773),
     waitingWash = Color(0xFFFBEFE7),
@@ -294,8 +296,8 @@ fun connStatusColor(state: ConnState): Color {
     val p = LocalStatusPalette.current
     val d = LocalDs.current
     return when (state) {
-        is ConnState.Connected -> p.review
-        ConnState.Connecting -> p.working
+        is ConnState.Connected -> d.ok
+        ConnState.Connecting -> d.warn
         // A missing bridge leaves the SSH terminal usable, so it is a warning about one feature,
         // not a broken machine.
         is ConnState.Failed -> if (state.kind == dev.herdwatch.model.FailureKind.BRIDGE) d.warn else d.danger

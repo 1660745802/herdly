@@ -14,6 +14,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalViewConfiguration
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
+import kotlin.math.sqrt
 
 /**
  * Gestures a phone terminal is expected to have, on a grid that has no room for the keys.
@@ -37,13 +38,15 @@ fun Modifier.gridGestures(
     onDoubleTap: (() -> Unit)? = null,
     onArrow: ((String) -> Unit)? = null,
     onLongPress: (() -> Unit)? = null,
+    /** A tap that is not the second of a pair: focus the IME bridge, the way the SSH grid does. */
+    onTap: (() -> Unit)? = null,
 ): Modifier {
     val longPressTimeout = LocalViewConfiguration.current.longPressTimeoutMillis
     // Double taps need the previous one to compare with; keep it outside the gesture handler so it
     // survives between pointer sessions.
     val lastTap = remember { LastTap() }
     return composed {
-        this.pointerInput(stepPx, longPressTimeout, onDoubleTap, onArrow, onLongPress) {
+        this.pointerInput(stepPx, longPressTimeout, onDoubleTap, onArrow, onLongPress, onTap) {
             awaitEachGesture {
                 // Initial pass, not Main: the selection container inside the grid handles long
                 // press in the Main pass and would start a text selection before we ever see the
@@ -87,22 +90,30 @@ fun Modifier.gridGestures(
                         }
                         change.consume()
                     }
-                } else if (released != null && onDoubleTap != null) {
+                } else if (released != null && (onDoubleTap != null || onTap != null)) {
                     val now = System.currentTimeMillis()
-                    val quick = now - lastTap.at <= DOUBLE_TAP_MS &&
-                        (down.position - lastTap.position).getDistance() <= stepPx
-                    if (quick) {
+                    val delta = down.position - lastTap.position
+                    if (onDoubleTap != null && isSecondTap(now, lastTap.at, delta.x, delta.y, stepPx)) {
                         lastTap.at = 0L
                         onDoubleTap()
                     } else {
                         lastTap.at = now
                         lastTap.position = down.position
+                        onTap?.invoke()
                     }
                 }
             }
         }
     }
 }
+
+/**
+ * True when a tap completes a double tap: quick enough after the previous one, and close enough
+ * that a finger aiming at a different cell is not mistaken for the pair. Pure so the timing rule
+ * can be tested without a device.
+ */
+internal fun isSecondTap(nowMillis: Long, lastAtMillis: Long, dx: Float, dy: Float, stepPx: Float): Boolean =
+    nowMillis - lastAtMillis <= DOUBLE_TAP_MS && sqrt(dx * dx + dy * dy) <= stepPx
 
 /** Where the last tap landed, so the next one can be recognised as its pair. */
 internal class LastTap {
