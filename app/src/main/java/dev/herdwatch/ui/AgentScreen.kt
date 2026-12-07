@@ -260,7 +260,12 @@ fun AgentScreen(
     // A live stream shows the pane as it moves; a closed, refused or unsupported one leaves the
     // polled snapshot in place. That fallback is not a degraded mode: `pane.read` is still the text
     // approvals are judged on, and the stream never replaces it as evidence.
-    val liveSnapshot = paneLive?.snapshot?.takeIf { paneLive.streaming }
+    // A stream that has connected but not yet painted would replace a readable snapshot with a
+    // blank grid - the page flashed empty for a moment on every open. Live output wins only once it
+    // actually has something to show; until then the polled snapshot stays on screen.
+    val liveSnapshot = paneLive?.snapshot?.takeIf { frame ->
+        paneLive.streaming && frame.lines.any { line -> line.runs.any { it.text.isNotBlank() } }
+    }
     val liveText = remember(liveSnapshot?.revision) { liveSnapshot?.let(::paneDumpText) }
     val visibleText = remember(detail.text, liveText) { liveText ?: trimTrailingSpaces(detail.text) }
     LaunchedEffect(agent.key, detail.text, detail.loadedAt) {
