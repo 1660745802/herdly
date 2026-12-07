@@ -62,6 +62,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -419,6 +421,9 @@ fun NeoField(
     visualTransformation: VisualTransformation = VisualTransformation.None,
     textStyle: TextStyle = DsTypography.body,
     trailing: (@Composable RowScope.() -> Unit)? = null,
+    // Callers that reveal a field on demand (search) need to move focus themselves; without this
+    // they had to rebuild the whole well by hand and drift from the design layer.
+    focusRequester: FocusRequester? = null,
 ) {
     val colors = ds()
     Column(modifier, verticalArrangement = Arrangement.spacedBy(DsSpace.s)) {
@@ -440,6 +445,7 @@ fun NeoField(
             visualTransformation = visualTransformation,
             modifier = Modifier
                 .fillMaxWidth()
+                .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
                 .semantics { if (label != null) contentDescription = label }
                 .neoInset(DsRadius.control, DsElev.inset, colors.well, colors)
                 .clip(RoundedCornerShape(DsRadius.control))

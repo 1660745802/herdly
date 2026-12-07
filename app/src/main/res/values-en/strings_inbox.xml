@@ -43,8 +43,6 @@
     <string name="inbox_empty_host_body">Switch to another machine, or view all agents.</string>
     <string name="inbox_show_all_hosts">View all machines</string>
     <string name="inbox_start_new_task">Start a new task</string>
-    <string name="inbox_new_task_hint">Tap New task at the bottom right to create and start an agent.</string>
-    <string name="inbox_check_host_sessions">Check sessions on %1$s</string>
     <string name="inbox_recheck_agents">Recheck agents</string>
     <string name="inbox_no_match_title">No matching agents</string>
     <string name="inbox_no_match_search_body">Searched names, machines, projects, workspaces, tabs, splits and directories.</string>

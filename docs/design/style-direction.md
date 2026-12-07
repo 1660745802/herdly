@@ -127,6 +127,8 @@ Herdly 是一个仪表：它告诉你哪台机器上的哪个 agent 需要你，
 - 新控件先在本文件登记材质、尺寸与六态，再进入业务界面；几何图标由 `NeoGlyphTest` 守住内边距与居中，色板与对比度由 `DesignTokensTest` 守住。
 - 弹层（对话框 / 菜单 / 底部面板 / 提示条）只能用 `NeoDialog` / `NeoMenu` + `NeoMenuItem` / `NeoSheet` / `NeoSnackbarBody`；直接用 Material 的 `AlertDialog`、`DropdownMenu`、`ModalBottomSheet`、`Snackbar` 会带回另一套底色与字阶。
 - 页面骨架统一用 `NeoPageHeader`：根页不画返回箭头，副标题固定一行，右侧动作放同一行。三个根页的标题基线必须一致。
+- 输入框只用 `NeoField`（含 `focusRequester`、`trailing`）；需要按需聚焦的搜索框也一样，不再手搓凹槽——手搓的那份会慢慢和控件层长歪。
+- 空状态用 `NeoEmptyState`，**最多一个动作**；其余入口留在它本来所属的页面上。
 
 ## 11. 页面骨架契约
 

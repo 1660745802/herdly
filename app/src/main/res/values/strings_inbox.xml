@@ -42,8 +42,6 @@
     <string name="inbox_empty_host_body">换一台机器，或查看全部 Agent。</string>
     <string name="inbox_show_all_hosts">查看全部机器</string>
     <string name="inbox_start_new_task">启动新任务</string>
-    <string name="inbox_new_task_hint">点右下角「派新任务」创建并启动 Agent。</string>
-    <string name="inbox_check_host_sessions">检查 %1$s 的会话</string>
     <string name="inbox_recheck_agents">重新检查 agent</string>
     <string name="inbox_no_match_title">没有匹配的 Agent</string>
     <string name="inbox_no_match_search_body">搜索了名称、机器、项目、工作区、标签页、分屏和目录。</string>

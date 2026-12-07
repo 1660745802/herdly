@@ -89,6 +89,7 @@ import dev.herdwatch.ui.design.NeoButton
 import dev.herdwatch.ui.design.NeoButtonTone
 import dev.herdwatch.ui.design.NeoCard
 import dev.herdwatch.ui.design.NeoEmptyState
+import dev.herdwatch.ui.design.NeoField
 import dev.herdwatch.ui.design.NeoChip
 import dev.herdwatch.ui.design.NeoDivider
 import dev.herdwatch.ui.design.NeoGlyph
@@ -278,16 +279,26 @@ fun InboxScreen(
             // The field can be gone before this effect runs (search closed again); a focus
             // request against a detached node throws, and losing the caret is not worth a crash.
             LaunchedEffect(Unit) { runCatching { searchFocus.requestFocus() } }
-            InboxSearchField(
+            NeoField(
                 value = ui.query,
                 onValueChange = onQuery,
-                onClear = { onQuery("") },
-                placeholder = stringResource(R.string.inbox_search_placeholder),
                 label = stringResource(R.string.inbox_search_label),
-                clearDescription = stringResource(R.string.inbox_cd_clear_search),
+                hint = stringResource(R.string.inbox_search_placeholder),
                 focusRequester = searchFocus,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
+                trailing = if (ui.query.isNotEmpty()) {
+                    {
+                        NeoIconButton(
+                            glyph = NeoGlyph.Close,
+                            onClick = { onQuery("") },
+                            contentDescription = stringResource(R.string.inbox_cd_clear_search),
+                        )
+                    }
+                } else {
+                    null
+                },
                 modifier = Modifier.fillMaxWidth().padding(start = spacing().gutter, end = spacing().gutter, top = DsSpace.s),
-                onSearch = { keyboard?.hide() },
             )
         }
 
@@ -357,16 +368,14 @@ fun InboxScreen(
                             if (wideAgentsEmptyCard) {
                                 AgentsEmptyCard(
                                     hostScope = hostScope,
-                                    hosts = ui.repo.hosts,
                                     onNewTask = onNewTask,
-                                    onOpenHost = onOpenHost,
                                     onShowAllHosts = { selectedHostId = null },
                                     onRefresh = refreshAndResort,
                                 )
                             }
                             if (noMatchVisible) NoMatchCard(ui.query, hostScope) { onQuery("") }
                             if (panesEmptyVisible) {
-                                PanesEmptyCard(liveHosts, ui.query, onOpenHost, refreshAndResort)
+                                PanesEmptyCard(ui.query, refreshAndResort)
                             }
                         }
                         Row(Modifier.weight(1f).fillMaxWidth()) {
@@ -421,9 +430,7 @@ fun InboxScreen(
                         item(key = "agents-empty") {
                             AgentsEmptyCard(
                                 hostScope = hostScope,
-                                hosts = ui.repo.hosts,
                                 onNewTask = onNewTask,
-                                onOpenHost = onOpenHost,
                                 onShowAllHosts = { selectedHostId = null },
                                 onRefresh = refreshAndResort,
                             )
@@ -454,7 +461,7 @@ fun InboxScreen(
                     }
                     if (panesEmptyVisible) {
                         item(key = "panes-empty") {
-                            PanesEmptyCard(liveHosts, ui.query, onOpenHost, refreshAndResort)
+                            PanesEmptyCard(ui.query, refreshAndResort)
                         }
                     }
                 }
@@ -1013,13 +1020,13 @@ private fun ConnectingNotice(hosts: List<HostRuntime>) {
 @Composable
 private fun AgentsEmptyCard(
     hostScope: String?,
-    hosts: List<HostRuntime>,
     onNewTask: (() -> Unit)?,
-    onOpenHost: ((String) -> Unit)?,
     onShowAllHosts: () -> Unit,
     onRefresh: () -> Unit,
 ) {
-    val colors = ds()
+    // One way out of an empty state. Offering "start a task", "check this machine's sessions" and
+    // "check again" at once made the reader choose between three doors that all lead to the same
+    // room; the per-machine door already exists on the machine's own block and on 机器.
     NeoEmptyState(
         icon = NeoGlyph.Tray,
         title = stringResource(
@@ -1029,48 +1036,26 @@ private fun AgentsEmptyCard(
             if (hostScope == null) R.string.inbox_empty_none_body else R.string.inbox_empty_host_body,
         ),
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(DsSpace.s)) {
-            if (hostScope != null) {
-                NeoButton(
-                    label = stringResource(R.string.inbox_show_all_hosts),
-                    onClick = onShowAllHosts,
-                    tone = NeoButtonTone.Ghost,
-                    compact = true,
-                )
-            }
-            if (onNewTask != null && hostScope == null) {
-                NeoButton(
-                    label = stringResource(R.string.inbox_start_new_task),
-                    onClick = onNewTask,
-                    tone = NeoButtonTone.Primary,
-                    icon = NeoGlyph.Plus,
-                )
-            } else {
-                Text(
-                    stringResource(R.string.inbox_new_task_hint),
-                    style = DsTypography.body,
-                    color = colors.textSoft,
-                )
-            }
-            if (onOpenHost != null && hostScope == null) {
-                hosts.filter { it.conn is ConnState.Connected }.forEach { runtime ->
-                    NeoButton(
-                        label = stringResource(R.string.inbox_check_host_sessions, runtime.host.label),
-                        onClick = { onOpenHost(runtime.host.id) },
-                        tone = NeoButtonTone.Ghost,
-                        icon = NeoGlyph.Server,
-                        compact = true,
-                    )
-                }
-            } else {
-                NeoButton(
-                    label = stringResource(R.string.inbox_recheck_agents),
-                    onClick = onRefresh,
-                    tone = NeoButtonTone.Ghost,
-                    icon = NeoGlyph.Refresh,
-                    compact = true,
-                )
-            }
+        when {
+            hostScope != null -> NeoButton(
+                label = stringResource(R.string.inbox_show_all_hosts),
+                onClick = onShowAllHosts,
+                tone = NeoButtonTone.Ghost,
+                compact = true,
+            )
+            onNewTask != null -> NeoButton(
+                label = stringResource(R.string.inbox_start_new_task),
+                onClick = onNewTask,
+                tone = NeoButtonTone.Primary,
+                icon = NeoGlyph.Plus,
+            )
+            else -> NeoButton(
+                label = stringResource(R.string.inbox_recheck_agents),
+                onClick = onRefresh,
+                tone = NeoButtonTone.Ghost,
+                icon = NeoGlyph.Refresh,
+                compact = true,
+            )
         }
     }
 }
@@ -1138,12 +1123,7 @@ private fun NoMatchCard(query: String, hostScope: String?, onClearQuery: () -> U
 }
 
 @Composable
-private fun PanesEmptyCard(
-    hosts: List<HostRuntime>,
-    query: String,
-    onOpenHost: ((String) -> Unit)?,
-    onRefresh: () -> Unit,
-) {
+private fun PanesEmptyCard(query: String, onRefresh: () -> Unit) {
     NeoEmptyState(
         icon = NeoGlyph.Pane,
         title = stringResource(R.string.inbox_panes_empty_title),
@@ -1152,24 +1132,13 @@ private fun PanesEmptyCard(
             else R.string.inbox_panes_empty_body,
         ),
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(DsSpace.s)) {
-            if (onOpenHost != null) {
-                NeoButton(
-                    label = stringResource(R.string.inbox_check_host_sessions, hosts.first().host.label),
-                    onClick = { onOpenHost(hosts.first().host.id) },
-                    tone = NeoButtonTone.Ghost,
-                    icon = NeoGlyph.Server,
-                    compact = true,
-                )
-            }
-            NeoButton(
-                label = stringResource(R.string.inbox_recheck_agents),
-                onClick = onRefresh,
-                tone = NeoButtonTone.Ghost,
-                icon = NeoGlyph.Refresh,
-                compact = true,
-            )
-        }
+        NeoButton(
+            label = stringResource(R.string.inbox_recheck_agents),
+            onClick = onRefresh,
+            tone = NeoButtonTone.Ghost,
+            icon = NeoGlyph.Refresh,
+            compact = true,
+        )
     }
 }
 
@@ -1196,74 +1165,6 @@ private fun BrandMark() {
     }
 }
 
-/** Search field: milled well, no border — the same material as the design-system text field. */
-@Composable
-private fun InboxSearchField(
-    value: String,
-    onValueChange: (String) -> Unit,
-    onClear: () -> Unit,
-    placeholder: String,
-    label: String,
-    clearDescription: String,
-    focusRequester: FocusRequester,
-    modifier: Modifier = Modifier,
-    onSearch: () -> Unit,
-) {
-    val colors = ds()
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(DsSpace.s)) {
-        // The field itself carries the label as its content description; hiding the visual label
-        // from semantics stops TalkBack reading it twice.
-        Text(
-            label,
-            style = DsTypography.caption,
-            color = colors.textSoft,
-            modifier = Modifier.clearAndSetSemantics { },
-        )
-        NeoWell(Modifier.fillMaxWidth(), corner = DsRadius.control) {
-            Row(
-                Modifier.fillMaxWidth().padding(start = DsSpace.l, end = DsSpace.xs),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(Modifier.weight(1f)) {
-                    if (value.isEmpty()) {
-                        Text(
-                            placeholder,
-                            style = DsTypography.body,
-                            color = colors.textFaint,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    BasicTextField(
-                        value = value,
-                        onValueChange = onValueChange,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 48.dp)
-                            .padding(vertical = DsSpace.m)
-                            .focusRequester(focusRequester)
-                            .semantics { contentDescription = label },
-                        singleLine = true,
-                        textStyle = DsTypography.body.copy(color = colors.text),
-                        cursorBrush = SolidColor(colors.accent),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Text,
-                            imeAction = ImeAction.Search,
-                        ),
-                        keyboardActions = KeyboardActions(onSearch = { onSearch() }),
-                    )
-                }
-                if (value.isNotEmpty()) {
-                    NeoIconButton(
-                        glyph = NeoGlyph.Close,
-                        onClick = onClear,
-                        contentDescription = clearDescription,
-                    )
-                }
-            }
-        }
-    }
-}
 
 @Composable
 private fun HostStrip(
