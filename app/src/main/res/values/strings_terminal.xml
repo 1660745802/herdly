@@ -53,8 +53,6 @@
     <string name="terminal_fingerprint_label_typed">主机密钥指纹（%1$s）</string>
     <string name="terminal_fingerprint_cancel">取消连接</string>
     <string name="terminal_fingerprint_trust">信任并连接</string>
-    <string name="terminal_key_page_up">上翻一页</string>
-    <string name="terminal_key_page_down">下翻一页</string>
     <string name="terminal_key_backspace">退格</string>
     <string name="terminal_show_keyboard">输入命令</string>
     <string name="terminal_select_text">选择文本</string>

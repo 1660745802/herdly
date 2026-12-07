@@ -17,8 +17,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.TextStyle
@@ -114,21 +116,45 @@ internal fun TerminalDump(
         // horizontal scroller `fillMaxWidth` would resolve against an infinite constraint.
         val viewportWidth = maxWidth
 
-        val stickToBottom = remember { androidx.compose.runtime.derivedStateOf { !listState.canScrollForward } }
+        // Following is an intention, not a position. Deriving it from `canScrollForward` meant a
+        // page whose content was taller than the viewport started "not following" before it had
+        // ever scrolled, so it parked at the oldest line and told the reader the buffer had ended.
+        var follow by remember { mutableStateOf(true) }
+        // Our own jumps also move the list; only a real drag may stop the following.
+        var selfScroll by remember { mutableStateOf(false) }
 
         LaunchedEffect(listState) {
-            snapshotFlow { !listState.canScrollForward }.collect(onStickToBottom)
+            snapshotFlow { listState.isScrollInProgress to listState.canScrollForward }
+                .collect { state ->
+                    val (scrolling, canForward) = state
+                    when {
+                        // At the end (including "shorter than the viewport") is always following.
+                        !canForward -> follow = true
+                        // Only a real drag may stop it: our own jumps move the list too.
+                        scrolling && !selfScroll -> follow = false
+                    }
+                    onStickToBottom(follow)
+                }
         }
 
-        // Follow the tail only while the reader is already there. Scrolling up to read means the
-        // screen must not move under the thumb every time the pane emits a line.
-        LaunchedEffect(text, stickToBottom.value) {
+        // Follow the tail only while the reader wants to. Scrolling up to read means the screen must
+        // not move under the thumb every time the pane emits a line.
+        LaunchedEffect(text, follow) {
             val last = lines.lastIndex
-            if (last >= 0 && stickToBottom.value) listState.scrollToItem(last)
+            if (last >= 0 && follow) {
+                selfScroll = true
+                listState.scrollToItem(last)
+                selfScroll = false
+            }
         }
         LaunchedEffect(followTick) {
             val last = lines.lastIndex
-            if (last >= 0) listState.scrollToItem(last)
+            if (last >= 0) {
+                follow = true
+                selfScroll = true
+                listState.scrollToItem(last)
+                selfScroll = false
+            }
         }
         // Reaching the first row is the request for more history. Older lines are prepended by the
         // host into a bigger tail, so the row the reader is on does NOT keep its index — the stable

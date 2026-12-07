@@ -1431,7 +1431,13 @@ class AppViewModel(
                 }
                 notice = ""
                 onAccepted(page)
-                delay(600)
+                // Read back early and again after the program had time to echo. A single read at
+                // 600 ms made every keystroke feel delayed by most of a second: the PTY echoes in
+                // tens of milliseconds, and the pane redraws right after, so the first look hears
+                // the echo and the second catches a slower TUI repaint.
+                delay(140)
+                if (matches(page) && foreground) loadPane(agent, quiet = true)
+                delay(420)
                 if (matches(page) && foreground) loadPane(agent)
             } catch (cancelled: CancellationException) {
                 notice = if (accepted) Str.get(R.string.vm_send_accepted_verify_cancelled, label) else if (attempted) Str.get(R.string.vm_send_interrupted, label) else Str.get(R.string.vm_send_cancelled, label)

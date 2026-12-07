@@ -53,8 +53,6 @@
     <string name="terminal_fingerprint_label_typed">Host key fingerprint (%1$s)</string>
     <string name="terminal_fingerprint_cancel">Cancel connection</string>
     <string name="terminal_fingerprint_trust">Trust and connect</string>
-    <string name="terminal_key_page_up">Page up</string>
-    <string name="terminal_key_page_down">Page down</string>
     <string name="terminal_key_backspace">Backspace</string>
     <string name="terminal_show_keyboard">Type a command</string>
     <string name="terminal_select_text">Select text</string>

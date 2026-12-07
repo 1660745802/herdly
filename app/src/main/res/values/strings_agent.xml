@@ -54,7 +54,7 @@
     <string name="agent_cd_send_to">发送到 %1$s</string>
 
     <!-- Agent 详情：审批面板 -->
-    <string name="agent_verify_screen_source">核对屏幕原文</string>
+    <string name="agent_view_options">查看选项</string>
     <string name="agent_blocked_truncated">快照不完整，请扩大读取并核对原文。</string>
     <string name="agent_blocked_unverified">上次操作结果待核实，请刷新屏幕后再判断。</string>
     <string name="agent_blocked_cannot_approve">当前不可审批，请返回重新读取并核对屏幕。</string>
@@ -94,8 +94,6 @@
          not a shell command and not a prompt either. -->
     <string name="agent_pane_placeholder">在终端里输入…</string>
     <string name="agent_pane_send">发送</string>
-    <string name="agent_decision_from_screen">以上选项来自屏幕原文</string>
-    <string name="agent_decision_check_screen">识别不确定，建议核对屏幕原文</string>
     <string name="agent_menu_start_agent">在此分屏启动 agent</string>
     <plurals name="agent_tool_lines">
         <item quantity="one">%1$s · %2$d 行</item>
@@ -105,7 +103,6 @@
         <item quantity="one">%1$s · %2$d 行</item>
         <item quantity="other">%1$s · %2$d 行</item>
     </plurals>
-    <string name="agent_collapse_block">收起</string>
     <plurals name="agent_expand_block_lines">
         <item quantity="one">展开全部 · 还有 %1$d 行</item>
         <item quantity="other">展开全部 · 还有 %1$d 行</item>

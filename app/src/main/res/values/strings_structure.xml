@@ -70,7 +70,6 @@
     <string name="structure_workspace_actions_desc">%1$s 工作区操作</string>
     <string name="structure_tab_actions_desc">%1$s 标签页操作</string>
     <string name="structure_pane_actions_desc">%1$s 分屏操作</string>
-    <string name="structure_focus_pane_label">聚焦 %1$s</string>
     <string name="structure_state_expanded">已展开</string>
     <string name="structure_state_collapsed">已收起</string>
 

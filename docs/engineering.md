@@ -110,6 +110,8 @@ AskParser 去 ANSI / 控制字符后只解析末尾的连续编号菜单、y/n�
 - **通知里的会话数优先于「所有机器离线」**：Herdr 桥全部断开而两个 shell 连着是常见状态（普通 shell 主机本来就没有桥），此时写「所有机器离线」是假话。
 - **会话结束要说清是怎么结束的**：`ShellSession.pump` 在流结束时读 `Channel.exitStatus`，抛出 `ShellExitedException(status)`（服务端没给就是 `-1`），与断网产生的 `ShellConnectException` 分开。前者不自动重连（重连等于重建用户刚 `exit` 掉的进程），页面写「会话已结束，退出码 N」；后者才走退避重连。JSch 有些关闭路径只抛 `IOException`，所以判据是「通道已关 + 传输还活着」也算结束。
 
+- 跟随状态（`ui/TerminalDump.kt`）：`follow` 是一个显式意图，`canScrollForward` 只在"没有我们自己的滚动在进行"时才能把它改成 false；用位置反推意图会让内容高于视口的页面一起手就"停止跟随"，停在最老一行。
+
 ## 10. 验证
 
 JVM 单元测试 306 个，覆盖 AskParser、BridgeCodec、ApprovalPolicy、ApprovalCopy、OperationState、OperationRpc、HostStore、HostEndpoint、HerdRepository、HerdrClientTransport、ConnectionSummary、KeyboardInteractive、ReadingPause、HistoryLoad、SentMessage、PageStack、PaneInput、DesignTokens、NeoGlyph、ContrastColor、TextLinks、TerminalDump、TerminalInputView、TerminalRetryPolicy、TerminalScreen、DailyWorkflow、AgentCommandCatalog、ModelMenu、MenuAnswer、TerminalProblem、InboxPreview、StructureHelpers、VtScreen、UpdateChecker、AttentionAlerts、SeenMarks。

@@ -70,7 +70,6 @@
     <string name="structure_workspace_actions_desc">Workspace actions for %1$s</string>
     <string name="structure_tab_actions_desc">Tab actions for %1$s</string>
     <string name="structure_pane_actions_desc">Pane actions for %1$s</string>
-    <string name="structure_focus_pane_label">Focus %1$s</string>
     <string name="structure_state_expanded">expanded</string>
     <string name="structure_state_collapsed">collapsed</string>
 

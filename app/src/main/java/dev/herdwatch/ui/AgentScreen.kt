@@ -26,6 +26,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -36,6 +39,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -52,6 +61,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -182,9 +193,10 @@ fun AgentScreen(
     var commandsOpen by rememberSaveable(agent.key) { mutableStateOf(false) }
     val paneOnly = !agent.hasAgent
     val initialPosition = remember(agent.key) { detail.readingPosition }
-    val paneScroll = androidx.compose.runtime.key(agent.key) { rememberScrollState(initialPosition.paneOffset) }
-    var restoredPosition by rememberSaveable(agent.key) { mutableStateOf(false) }
-    var stickToBottom by rememberSaveable(agent.key) { mutableStateOf(initialPosition.following) }
+    // Not rememberSaveable: a saved value survives process death and comes back attached to a
+    // snapshot it was never measured against, so the page reopened parked at the oldest line with
+    // "back to bottom" showing. A reading position is a fact about this visit.
+    var stickToBottom by remember(agent.key) { mutableStateOf(initialPosition.following) }
     var unseenOutput by remember(agent.key) { mutableStateOf(false) }
     // Bumped when the reader asks to go back to the newest line in terminal mode, where the grid
     // owns its own list state instead of the page's shared scroll state.
@@ -229,18 +241,6 @@ fun AgentScreen(
     val arrowDownDescription = stringResource(R.string.agent_cd_arrow_down)
     val arrowLeftDescription = stringResource(R.string.agent_cd_arrow_left)
     val arrowRightDescription = stringResource(R.string.agent_cd_arrow_right)
-    val latestPositionCallback by rememberUpdatedState(onReadingPosition)
-    LaunchedEffect(agent.key, detail.loadedAt) {
-        if (!restoredPosition && detail.loadedAt != null) {
-            withFrameNanos { }
-            paneScroll.scrollTo(if (initialPosition.following) paneScroll.maxValue else initialPosition.paneOffset)
-            restoredPosition = true
-        }
-    }
-    LaunchedEffect(agent.key) {
-        snapshotFlow { restoredPosition to ReadingPosition(paneOffset = paneScroll.value, following = stickToBottom, paused = userPaused) }
-            .collect { (restored, position) -> if (restored) latestPositionCallback(agent.key, position) }
-    }
     // The options sheet is a decision in progress: the screen it was read from must hold still
     // while the reader chooses, exactly as it does for an approval.
     LaunchedEffect(agent.key, pauseUpdates, selecting, optionsOpen) {
@@ -253,70 +253,31 @@ fun AgentScreen(
     // The terminal view is the raw screen. Condensing it deleted every `────` and `----` row, so
     // ASCII tables lost their separators in the one view that promises to show what the pane shows.
     val visibleText = remember(detail.text) { trimTrailingSpaces(detail.text) }
-    LaunchedEffect(agent.key, paneScroll) {
-        snapshotFlow {
-            Triple(paneScroll.isScrollInProgress, paneScroll.canScrollForward, paneScroll.maxValue)
-        }.collect { (scrolling, canForward, maxValue) ->
-            if (scrolling) {
-                stickToBottom = !canForward
-                if (!canForward) unseenOutput = false
-            } else if (maxValue == 0) {
-                // A snapshot shorter than the viewport has nothing to scroll, so canScrollForward
-                // is false for a reason that has nothing to do with the user reading further up.
-                // Treating that as "reading away" paused updates on a page that never moved.
-                stickToBottom = true
-            }
-        }
-    }
-    // Reaching the top asks the host for a bigger tail. The page keeps its place by measuring how
-    // much taller the content got and shifting the offset by exactly that much — without it the
-    // reader would be thrown back to the newest line the moment older text arrived.
-    var anchorFromTop by remember(agent.key) { mutableStateOf<Int?>(null) }
-    var heightBefore by remember(agent.key) { mutableIntStateOf(0) }
-    LaunchedEffect(agent.key, paneScroll) {
-        snapshotFlow { paneScroll.value to paneScroll.maxValue }
-            .collect { (value, max) ->
-                if (max > 0 && value <= 4 && anchorFromTop == null) {
-                    anchorFromTop = value
-                    heightBefore = max
-                    onLoadMoreHistory()
-                } else if (value > max / 4) {
-                    anchorFromTop = null
-                }
-            }
-    }
-    LaunchedEffect(detail.text, detail.loading, detail.historyLines) {
-        val anchor = anchorFromTop ?: return@LaunchedEffect
-        // Wait for the taller content, but never forever: the host may already have given us its
-        // whole buffer, and a stuck anchor would block every later attempt to read further back.
-        val grew = withTimeoutOrNull(4_000) {
-            snapshotFlow { paneScroll.maxValue }.first { it > heightBefore }
-        }
-        if (grew != null) paneScroll.scrollTo(anchor + (paneScroll.maxValue - heightBefore))
-        // Cleared even when nothing grew. Keyed on historyLines as well as text so a request that
-        // comes back with the same buffer still re-arms the trigger; otherwise one fruitless read
-        // left the anchor set for the rest of the visit and scrolling to the top did nothing.
-        anchorFromTop = null
-    }
     LaunchedEffect(agent.key, detail.text, detail.loadedAt) {
         // The first snapshot on re-entry establishes a baseline; display-only changes must not
         // pretend the remote pane produced output.
         if (detail.loadedAt != null) {
             val changed = previousOutput?.let { it != detail.text } == true
             previousOutput = detail.text
-            if (stickToBottom) {
-                withFrameNanos { }
-                paneScroll.scrollTo(paneScroll.maxValue)
-            } else if (changed) unseenOutput = true
+            if (!stickToBottom && changed) unseenOutput = true
         }
     }
     // A working agent is the one case where a three-second gap is visible: the pane is scrolling
     // and the page looks stuck. An idle pane does not deserve a round trip a second, so the cadence
     // follows the status instead of being one compromise number.
     val workingNow by rememberUpdatedState(agent.status == AgentStatus.WORKING)
+    // While a draft is being typed the user is watching the prompt for their own characters, so the
+    // page pays for a faster cadence only in that window.
+    val typingDraft by rememberUpdatedState(detail.draft.isNotEmpty() || detail.sending)
     LaunchedEffect(agent.key) {
         while (true) {
-            delay(if (workingNow) 1_000L else 3_000L)
+            delay(
+                when {
+                    typingDraft -> 700L
+                    workingNow -> 1_000L
+                    else -> 3_000L
+                },
+            )
             if (!currentSending && !currentLoading && !currentPaused) latestRefresh()
         }
     }
@@ -650,7 +611,6 @@ fun AgentScreen(
                                     stickToBottom = true
                                     unseenOutput = false
                                     followTick++
-                                    scope.launch { paneScroll.animateScrollTo(paneScroll.maxValue) }
                                 },
                             )
                         }
@@ -684,6 +644,12 @@ fun AgentScreen(
                 DecisionCard(
                     ask = ask,
                     sending = detail.sending,
+                    // With the keyboard up the card, the keys and the composer together were taller
+                    // than the space above the IME, so the composer sat under the keyboard: the
+                    // reader could type but not see what they typed. Collapsed, the card keeps the
+                    // question and a way back to the options.
+                    collapsed = typing,
+                    onExpand = { optionsOpen = true },
                     enabled = detail.canChoose && !readOnly,
                     blockedReason = detail.error ?: detail.operationNotice ?: when {
                         detail.truncated -> stringResource(R.string.agent_blocked_truncated)
@@ -692,7 +658,6 @@ fun AgentScreen(
                         else -> null
                     },
                     onChoose = onChoose,
-                    onVerifyScreen = {},
                     modifier = Modifier.padding(top = DsSpace.s),
                 )
             }
@@ -846,7 +811,38 @@ fun AgentScreen(
                     BasicTextField(
                         value = detail.draft,
                         onValueChange = onDraftChange,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).padding(vertical = DsSpace.m).semantics { contentDescription = replyDescription },
+                        // A command line answers Enter. Sending only on the button meant the one
+                        // gesture every terminal teaches you — type, press Enter — did nothing here.
+                        // A shell command is not prose. The IME capitalised the first letter and
+                        // autocorrect rewrote words, so `echo hi` arrived as "Echo hi"; an ASCII,
+                        // uncorrected field is the only one that types what the finger typed.
+                        keyboardOptions = KeyboardOptions(
+                            imeAction = ImeAction.Send,
+                            keyboardType = KeyboardType.Ascii,
+                            capitalization = KeyboardCapitalization.None,
+                            autoCorrectEnabled = false,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onSend = {
+                                if (!readOnly && detail.draft.isNotBlank() && detail.canSend) onSendInput(detail.draft)
+                            },
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .padding(vertical = DsSpace.m)
+                            .semantics { contentDescription = replyDescription }
+                            // A hardware Enter is not an IME action, so it needs its own path or a
+                            // physical keyboard (and `adb shell input keyevent 66`) types nothing.
+                            .onPreviewKeyEvent { event ->
+                                val isEnter = event.key == Key.Enter || event.key == Key.NumPadEnter
+                                if (isEnter && event.type == KeyEventType.KeyDown && !event.isShiftPressed) {
+                                    if (!readOnly && detail.draft.isNotBlank() && detail.canSend) onSendInput(detail.draft)
+                                    true
+                                } else {
+                                    false
+                                }
+                            },
                         textStyle = DsTypography.body.copy(color = colors.text),
                         cursorBrush = SolidColor(colors.accent),
                         // A draft is prose: it starts on one line and grows to four as it wraps,
@@ -1153,7 +1149,8 @@ private fun DecisionCard(
     enabled: Boolean,
     blockedReason: String?,
     onChoose: (AskOption) -> Unit,
-    onVerifyScreen: () -> Unit,
+    collapsed: Boolean = false,
+    onExpand: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = ds()
@@ -1166,26 +1163,37 @@ private fun DecisionCard(
             Modifier.fillMaxWidth().padding(DsSpace.m),
             verticalArrangement = Arrangement.spacedBy(DsSpace.s),
         ) {
-            DecisionPrompt(ask)
-            ApprovalActions(ask, sending, enabled, blockedReason, onChoose)
-            // Footnote first, action second, on its own line: side by side, the Ghost button had no
-            // plate and read as another label ("check the screen source" as if it were a caption).
-            Text(
-                stringResource(
-                    if (ask.confidence == AskConfidence.HIGH) R.string.agent_decision_from_screen
-                    else R.string.agent_decision_check_screen,
-                ),
-                style = DsTypography.micro,
-                color = colors.textFaint,
-            )
-            NeoButton(
-                label = stringResource(R.string.agent_verify_screen_source),
-                onClick = onVerifyScreen,
-                tone = NeoButtonTone.Quiet,
-                icon = NeoGlyph.Eye,
-                compact = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            if (collapsed) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(DsSpace.s),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            stringResource(R.string.agent_need_decision),
+                            style = DsTypography.caption,
+                            color = colors.accent,
+                        )
+                        Text(
+                            ask.question,
+                            style = DsTypography.body,
+                            color = colors.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    NeoButton(
+                        label = stringResource(R.string.agent_view_options),
+                        onClick = onExpand,
+                        tone = NeoButtonTone.Quiet,
+                        compact = true,
+                    )
+                }
+            } else {
+                DecisionPrompt(ask)
+                ApprovalActions(ask, sending, enabled, blockedReason, onChoose)
+            }
         }
     }
 }
