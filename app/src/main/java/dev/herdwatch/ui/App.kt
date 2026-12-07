@@ -298,6 +298,9 @@ fun HerdwatchRoot(vm: AppViewModel) {
                                 { vm.openStartAgent(pane.hostId, pane.paneId) }
                             },
                             paneLive = paneLive,
+                            paneControlling = paneLive?.controlling == true,
+                            onToggleTakeover = vm::setPaneTakeover,
+                            onPaneViewport = vm::resizePaneViewport,
                         )
                         is Screen.Terminal -> {
                             // Only panes we can see right now: a stale snapshot would offer doors to

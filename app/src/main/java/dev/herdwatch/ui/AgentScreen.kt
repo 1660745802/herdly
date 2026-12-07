@@ -167,6 +167,11 @@ fun AgentScreen(
     onStartAgent: (() -> Unit)? = null,
     /** The pane's live stream, when one is running. Null keeps the polled snapshot. */
     paneLive: PaneStreamState? = null,
+    /** True while our own control stream owns this pane's input. */
+    paneControlling: Boolean = false,
+    onToggleTakeover: (Boolean) -> Unit = {},
+    /** The grid the reader really has, so a controlled pane can be resized to the phone. */
+    onPaneViewport: (Int, Int) -> Unit = { _, _ -> },
 ) {
     val agent = detail.agent ?: return
     val colors = ds()
@@ -221,6 +226,7 @@ fun AgentScreen(
     // Watching without touching. A pane you are reading may be somebody else's work — a hostile-key
     // press sent by accident is not recoverable, so the whole writing surface has one switch.
     var readOnly by rememberSaveable(agent.key) { mutableStateOf(false) }
+    var takeoverConfirm by remember { mutableStateOf(false) }
     // The permission mode an agent's own footer advertises. Recomputed only when the screen text
     // changes, and absent for shells and for any program that does not print one.
     val agentMode = remember(detail.text, paneOnly) {
@@ -400,6 +406,23 @@ fun AgentScreen(
                     icon = if (readOnly) NeoGlyph.Keyboard else NeoGlyph.Eye,
                     onClick = { menu = false; readOnly = !readOnly },
                 )
+                // Owning the keyboard is the one action here that takes something away from another
+                // client, so it asks first and says exactly what it costs.
+                NeoMenuItem(
+                    label = stringResource(
+                        if (paneControlling) {
+                            R.string.agent_menu_takeover_off
+                        } else {
+                            R.string.agent_menu_takeover_on
+                        },
+                    ),
+                    icon = NeoGlyph.Link,
+                    onClick = {
+                        menu = false
+                        if (paneControlling) onToggleTakeover(false) else takeoverConfirm = true
+                    },
+                    enabled = !readOnly && (paneLive?.streaming == true || paneControlling),
+                )
                 NeoMenuItem(
                     label = stringResource(R.string.agent_menu_copy_screen),
                     onClick = {
@@ -509,6 +532,18 @@ fun AgentScreen(
                     // The program's own permission mode, when its footer says it. Read-only on
                     // purpose: this is a fact from the screen, and turning it into a button would
                     // mean sending ⇧Tab at a moment when the person only wanted to look.
+                    if (paneControlling) {
+                        TakeoverChip()
+                    } else if (paneLive?.streaming == true && !readOnly) {
+                        // The one thing that makes a desktop-width pane readable on a phone, offered
+                        // where the reader can see it instead of buried in the overflow. It asks
+                        // first: fitting the width means owning the keyboard for a while.
+                        NeoChip(
+                            label = stringResource(R.string.agent_fit_phone),
+                            selected = false,
+                            onClick = { takeoverConfirm = true },
+                        )
+                    }
                     if (agentMode != null) {
                         ModeChip(agentMode)
                     }
@@ -615,6 +650,7 @@ fun AgentScreen(
                                 onDoubleTap = if (readOnly) null else ({ onSendKeys(listOf("tab")) }),
                                 onArrow = if (readOnly) null else ({ arrow -> onSendKeys(listOf(arrow)) }),
                                 onLongPress = { selecting = true },
+                                onViewport = onPaneViewport,
                             )
                         }
                         if (detail.loading && detail.text.isNotBlank()) {
@@ -984,6 +1020,16 @@ fun AgentScreen(
             onConfirm = { confirmVerification = false; onVerifyOperation() },
             dismissLabel = stringResource(R.string.agent_confirm_verify_dismiss),
             confirmEnabled = detail.canVerifyOperation,
+        )
+    }
+    if (takeoverConfirm) {
+        NeoDialog(
+            onDismissRequest = { takeoverConfirm = false },
+            title = stringResource(R.string.agent_takeover_title),
+            subtitle = stringResource(R.string.agent_takeover_body),
+            confirmLabel = stringResource(R.string.agent_takeover_confirm),
+            onConfirm = { takeoverConfirm = false; onToggleTakeover(true) },
+            dismissLabel = stringResource(R.string.agent_takeover_cancel),
         )
     }
     if (renaming) {
@@ -1896,4 +1942,20 @@ private fun sgrColour(value: Int, background: Boolean): String {
     } else {
         "$base;5;$value"
     }
+}
+
+/** Says out loud that this page owns the pane's keyboard, because the desktop window cannot type. */
+@Composable
+private fun TakeoverChip() {
+    val colors = ds()
+    Text(
+        text = stringResource(R.string.agent_takeover_chip),
+        style = DsTypography.micro,
+        color = colors.danger,
+        maxLines = 1,
+        modifier = Modifier
+            .clip(RoundedCornerShape(DsRadius.pill))
+            .background(colors.danger.copy(alpha = 0.12f))
+            .padding(horizontal = DsSpace.s + 2.dp, vertical = 2.dp),
+    )
 }

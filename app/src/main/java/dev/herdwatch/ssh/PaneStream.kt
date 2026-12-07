@@ -39,6 +39,8 @@ data class PaneStreamState(
     val snapshot: VtSnapshot? = null,
     val connecting: Boolean = false,
     val streaming: Boolean = false,
+    /** This stream owns the pane's input: keys and text go over it, not through the bridge. */
+    val controlling: Boolean = false,
     /** The CLI does not know `terminal session observe`: this host must be read the polling way. */
     val unsupported: Boolean = false,
     val error: String? = null,
@@ -68,6 +70,10 @@ class PaneStream(
     private val paneId: String,
     cols: Int = 80,
     rows: Int = 24,
+    /** `control` streams frames AND accepts input; `observe` is read-only by design. */
+    private val control: Boolean = false,
+    /** Only meaningful with [control]: replace whatever client currently owns the pane's input. */
+    private val takeover: Boolean = false,
 ) {
     private val cols = cols.coerceIn(20, 400)
     private val rows = rows.coerceIn(6, 200)
@@ -95,11 +101,95 @@ class PaneStream(
     @Volatile
     private var stdin: PipedOutputStream? = null
 
+    /**
+     * The pane's own geometry, as the producer had it before we touched it.
+     *
+     * Taking the keyboard to fit a phone must not leave the desktop window at 46 columns: on the way
+     * out we hand the size back. Remembered from the first frame that carries one, because that is
+     * the pane's real size — asking the bridge would only tell us the layout, not the cell grid.
+     */
+    @Volatile
+    private var originalCols: Int = 0
+
+    @Volatile
+    private var originalRows: Int = 0
+
+    /** Serialises stdin writes: two interleaved lines would be one malformed command. */
+    private val stdinLock = Any()
+
     private var readJob: Job? = null
     private var pumpJob: Job? = null
 
     init {
         start()
+    }
+
+    /**
+     * True while this stream owns the pane: keys and text must travel over it.
+     *
+     * A caller that keeps sending through `pane.send_input` while a controller is attached still
+     * works, but the two write paths would interleave, and `--takeover` exists precisely so there is
+     * one writer. Ownership is published as part of the state, never assumed from the request.
+     */
+    val controls: Boolean
+        get() = control && _state.value.streaming
+
+    /** Types text as if it came from the keyboard. Control bytes go through [typeBytes]. */
+    fun typeText(text: String) {
+        if (!controls || text.isEmpty()) return
+        writeLine(controlInputLine(text))
+    }
+
+    /** Types raw bytes (arrow keys, Ctrl-C): base64 keeps the JSON line printable. */
+    fun typeBytes(bytes: ByteArray) {
+        if (!controls || bytes.isEmpty()) return
+        writeLine(controlInputBytesLine(bytes))
+    }
+
+    /**
+     * Tells the pane how big our viewport is.
+     *
+     * The pane reflows to the last controller's size, so a phone that never resizes would leave the
+     * desktop's `120x40` layout in place and wrap every long line at the wrong column.
+     */
+    fun resizeViewport(cols: Int, rows: Int, cellWidthPx: Int = 0, cellHeightPx: Int = 0) {
+        if (!controls) return
+        val safeCols = cols.coerceIn(20, 400)
+        val safeRows = rows.coerceIn(6, 200)
+        writeLine(controlResizeLine(safeCols, safeRows, cellWidthPx, cellHeightPx))
+    }
+
+    /** Moves the pane's own scrollback, for panes whose scrollback belongs to the program. */
+    fun scroll(direction: String, lines: Int) {
+        if (!controls || lines <= 0) return
+        writeLine(controlScrollLine(direction, lines))
+    }
+
+    /**
+     * Hands input back to whoever owns it next, then closes: leaving the page must not hold it.
+     *
+     * The pane keeps whatever size the last controller asked for, so a phone that fitted itself to
+     * 46 columns would leave the desktop window at 46 columns. Put the producer's geometry back
+     * first; a pane we never resized (or never learned the size of) is left exactly as it was.
+     */
+    fun release() {
+        if (control) {
+            if (controls && originalCols > 0 && originalRows > 0) {
+                writeLine(controlResizeLine(originalCols, originalRows, 0, 0))
+            }
+            writeLine(CONTROL_RELEASE_LINE)
+        }
+        close()
+    }
+
+    private fun writeLine(line: String) {
+        synchronized(stdinLock) {
+            val sink = stdin ?: return
+            runCatching {
+                sink.write((line + "\n").toByteArray(Charsets.UTF_8))
+                sink.flush()
+            }
+        }
     }
 
     /** The retry button: throw away the dead channel and dial again. */
@@ -122,7 +212,7 @@ class PaneStream(
         channel = null
         runCatching { session?.disconnect() }
         session = null
-        _state.update { it.copy(connecting = false, streaming = false) }
+        _state.update { it.copy(connecting = false, streaming = false, controlling = false) }
     }
 
     private fun start() {
@@ -135,6 +225,7 @@ class PaneStream(
                 snapshot = buffer.snapshot(),
                 connecting = true,
                 streaming = false,
+                controlling = false,
                 unsupported = false,
                 error = null,
                 revision = it.revision + 1,
@@ -195,7 +286,7 @@ class PaneStream(
 
         var frames = 0
         try {
-            exec.setCommand(observeCommand())
+            exec.setCommand(streamCommand())
             val stderr = ByteArrayOutputStream()
             exec.setErrStream(stderr)
             // `observe` reads no commands, but JSch closes a channel's stdin on connect when none is
@@ -207,12 +298,22 @@ class PaneStream(
             exec.setInputStream(pipe)
             exec.connect(CONNECT_TIMEOUT_MILLIS)
             if (gen != generation) return
-            _state.update { it.copy(connecting = false, streaming = true, error = null) }
+            _state.update {
+                it.copy(connecting = false, streaming = true, controlling = control, error = null)
+            }
             val reader = exec.inputStream.bufferedReader(Charsets.UTF_8)
             while (currentCoroutineContext().isActive && gen == generation) {
                 val line = reader.readLine() ?: break
                 val chunk = parseFrameLine(line) ?: continue
-                chunk.cols?.let { width -> chunk.rows?.let { height -> buffer.resize(width, height) } }
+                chunk.cols?.let { width ->
+                    chunk.rows?.let { height ->
+                        if (originalCols == 0 && width > 0 && height > 0) {
+                            originalCols = width
+                            originalRows = height
+                        }
+                        buffer.resize(width, height)
+                    }
+                }
                 buffer.feed(chunk.bytes)
                 dirty = true
                 frames++
@@ -223,7 +324,11 @@ class PaneStream(
                 // running an older Herdr), not a transient failure: retrying would burn battery and
                 // hide the fact that this pane can only be polled.
                 _state.update {
-                    it.copy(streaming = false, unsupported = frames == 0 && status != 0)
+                    it.copy(
+                        streaming = false,
+                        controlling = false,
+                        unsupported = frames == 0 && status != 0,
+                    )
                 }
             }
         } catch (cancelled: CancellationException) {
@@ -245,15 +350,17 @@ class PaneStream(
     }
 
     /**
-     * `observe` only: a second observer must not be able to type into somebody else's session, and
-     * `--takeover` would steal authority from the desktop client that may be driving this pane.
+     * `observe` is the default: a second observer must not be able to type into somebody else's
+     * session. `control` is opt-in and only ever used with an explicit warning in the UI, because
+     * `--takeover` takes input authority away from the desktop client that may be driving the pane.
      */
-    private fun observeCommand(): String {
+    private fun streamCommand(): String {
         val binary = config.herdrCommand.trim().ifEmpty { DEFAULT_BINARY }
         val sessionArg = config.session.trim().takeIf { it.isNotEmpty() }
             ?.let { " --session ${shellQuote(it)}" }
             .orEmpty()
-        val inner = "$binary$sessionArg terminal session observe ${shellQuote(paneId)}" +
+        val verb = if (control) "control${if (takeover) " --takeover" else ""}" else "observe"
+        val inner = "$binary$sessionArg terminal session $verb ${shellQuote(paneId)}" +
             " --cols $cols --rows $rows"
         // A non-interactive SSH command gets a minimal PATH, where a herdr installed in ~/.local/bin
         // is invisible; the bridge command pays the same price and answers it the same way.
@@ -352,6 +459,51 @@ class PaneStream(
 private val PAYLOAD_KEYS = listOf("data", "bytes", "frame", "chunk")
 
 /** A frame larger than this is not a pane update; refusing it keeps a bad line from filling the heap. */
+/**
+ * Wire format of the control channel, taken from Herdr's own `TerminalControlCommand`
+ * (`src/client/terminal_sessions.rs`): `text` and `bytes` are mutually exclusive, `bytes` is
+ * standard base64, and every command is one JSON object per line.
+ */
+internal fun controlInputLine(text: String): String =
+    "{\"type\":\"terminal.input\",\"text\":" + jsonString(text) + "}"
+
+internal fun controlInputBytesLine(bytes: ByteArray): String =
+    "{\"type\":\"terminal.input\",\"bytes\":\"" +
+        Base64.getEncoder().encodeToString(bytes) + "\"}"
+
+internal fun controlResizeLine(
+    cols: Int,
+    rows: Int,
+    cellWidthPx: Int,
+    cellHeightPx: Int,
+): String = "{\"type\":\"terminal.resize\",\"cols\":$cols,\"rows\":$rows," +
+    "\"cell_width_px\":$cellWidthPx,\"cell_height_px\":$cellHeightPx}"
+
+internal fun controlScrollLine(direction: String, lines: Int): String =
+    "{\"type\":\"terminal.scroll\",\"direction\":\"" +
+        (if (direction == "up") "up" else "down") + "\",\"lines\":$lines}"
+
+internal const val CONTROL_RELEASE_LINE = "{\"type\":\"terminal.release\"}"
+
+/** Minimal JSON string escaping: quotes, backslashes, newlines and other control characters. */
+internal fun jsonString(value: String): String {
+    val out = StringBuilder(value.length + 2)
+    out.append('"')
+    for (ch in value) {
+        when {
+            ch == '"' -> out.append("\\\"")
+            ch == '\\' -> out.append("\\\\")
+            ch == '\n' -> out.append("\\n")
+            ch == '\r' -> out.append("\\r")
+            ch == '\t' -> out.append("\\t")
+            ch < ' ' -> out.append("\\u").append(String.format("%04x", ch.code))
+            else -> out.append(ch)
+        }
+    }
+    out.append('"')
+    return out.toString()
+}
+
 private const val MAX_FRAME_BYTES = 1 shl 20
 
 /** Encoded input longer than this cannot decode to a frame we would accept, so it is skipped early. */

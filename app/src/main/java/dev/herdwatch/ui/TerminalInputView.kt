@@ -106,6 +106,13 @@ internal class TerminalInputView(context: Context) : View(context) {
             EditorInfo.IME_FLAG_NO_EXTRACT_UI or
             EditorInfo.IME_FLAG_NO_FULLSCREEN or
             EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        // Auto-capitalisation is an inputType flag, not an imeOption: without clearing it MIUI
+        // capitalised the first letter of every command (`echo` arrived as `Echo`).
+        outAttrs.inputType = outAttrs.inputType and InputType.TYPE_TEXT_FLAG_CAP_SENTENCES.inv() and
+            InputType.TYPE_TEXT_FLAG_CAP_WORDS.inv() and
+            InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS.inv() and
+            InputType.TYPE_TEXT_FLAG_AUTO_CORRECT.inv()
+        outAttrs.initialCapsMode = 0
         connections += 1
         return TerminalInputConnection(this)
     }
@@ -129,14 +136,18 @@ internal class TerminalInputView(context: Context) : View(context) {
             }
             return true
         }
-        // A printable key that did not map to an escape sequence is still text. With no input
-        // connection there is nobody else to deliver it — a hardware keyboard on a device with the
-        // soft keyboard closed — so it is sent here. With a live connection the IME forwards the
-        // key as a commit instead, and sending it from both places typed every letter twice
-        // (`echo` arrived as `echocho`). Ctrl/Alt combinations are left alone: those are commands
-        // (^C, Alt+b), and terminalKeySequence already handled the ones it knows.
+        // A printable key that did not map to an escape sequence is still text: a hardware
+        // keyboard, and every injected key (`adb shell input text`), arrives here as a key event.
+        //
+        // This used to require `connections == 0`, on the theory that a live IME would forward the
+        // key as a commit. It does not: Android offers a key to the IME first, and an IME that
+        // passes it through never commits it, so gating on the connection dropped every hardware
+        // and injected character while a soft keyboard was open. The two sources are disjoint -
+        // on-screen taps reach us as composition, never as key events - so sending here cannot
+        // double a letter. Ctrl/Alt combinations are left alone: those are commands (^C, Alt+b),
+        // and terminalKeySequence already handled the ones it knows.
         val mods = event.metaState and (KeyEvent.META_CTRL_ON or KeyEvent.META_ALT_ON)
-        if (connections == 0 && mods == 0 &&
+        if (mods == 0 &&
             keyCode != KeyEvent.KEYCODE_DEL && keyCode != KeyEvent.KEYCODE_FORWARD_DEL
         ) {
             val unicode = event.unicodeChar

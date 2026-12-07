@@ -136,4 +136,12 @@
     <string name="agent_read_only_banner">旁观中：按键与输入已隐藏，避免误触打进这台机器</string>
     <string name="agent_read_only_resume">恢复输入</string>
     <string name="agent_replies_title">常用回复（只填进输入框，不发送）</string>
+    <string name="agent_menu_takeover_on">独占输入</string>
+    <string name="agent_menu_takeover_off">释放输入</string>
+    <string name="agent_takeover_title">把这格终端的键盘接到手机上？</string>
+    <string name="agent_takeover_body">Herdr 同一时刻只允许一个输入方。开启后，桌面端的这一格将无法输入，直到你在手机上释放或离开这个页面。页头会显示“独占中”。</string>
+    <string name="agent_takeover_confirm">接管输入</string>
+    <string name="agent_takeover_cancel">只读就好</string>
+    <string name="agent_takeover_chip">独占中</string>
+    <string name="agent_fit_phone">适配手机宽度</string>
 </resources>

@@ -135,4 +135,12 @@
     <string name="agent_read_only_banner">Watching only — keys and input are hidden so nothing is sent by accident</string>
     <string name="agent_read_only_resume">Allow input</string>
     <string name="agent_replies_title">Common replies (fills the box, never sends)</string>
+    <string name="agent_menu_takeover_on">Own the keyboard</string>
+    <string name="agent_menu_takeover_off">Release the keyboard</string>
+    <string name="agent_takeover_title">Type into this pane from the phone?</string>
+    <string name="agent_takeover_body">Herdr allows one input owner per pane. While this is on, the desktop window cannot type into this pane until you release it here or leave this page. The header shows “Owned”.</string>
+    <string name="agent_takeover_confirm">Take over</string>
+    <string name="agent_takeover_cancel">Stay read-only</string>
+    <string name="agent_takeover_chip">Owned</string>
+    <string name="agent_fit_phone">Fit to phone</string>
 </resources>

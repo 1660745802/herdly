@@ -15,6 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -28,6 +29,8 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.herdwatch.ui.theme.LocalTerminalTokens
+
+private const val VIEWPORT_SETTLE_MS = 220L
 
 /**
  * A pane's screen, drawn as a terminal instead of as a document.
@@ -59,6 +62,14 @@ internal fun TerminalDump(
     onArrow: ((String) -> Unit)? = null,
     /** Long press released without moving: the reader wants to select something. */
     onLongPress: (() -> Unit)? = null,
+    /**
+     * The grid the reader actually has, in cells, once the layout settles.
+     *
+     * A streamed pane is drawn at whatever size its producer chose (the desktop window, usually
+     * 120x40), so every long row wrapped at a column the phone never had. Reporting the real grid
+     * lets the owner resize the pane to the phone instead.
+     */
+    onViewport: ((Int, Int) -> Unit)? = null,
 ) {
     val term = LocalTerminalTokens.current
     val density = androidx.compose.ui.platform.LocalDensity.current
@@ -111,6 +122,22 @@ internal fun TerminalDump(
         // The grid is never narrower than the viewport: a short dump should still fill the well, and
         // a narrow one should not leave a hairline of chassis ink at the right edge.
         val cols = maxOf(widest, (maxWidth / charWidth).toInt() + 1)
+        if (onViewport != null) {
+            // The IME and the key bar shrink this box; only a growth is a real viewport change, and
+            // the settle delay keeps one resize per settled layout instead of one per frame.
+            var tallest by remember(fontSize) { mutableStateOf(0.dp) }
+            LaunchedEffect(maxHeight, fontSize) {
+                if (maxHeight > tallest) tallest = maxHeight
+            }
+            val gridHeight = if (maxHeight > tallest) maxHeight else tallest
+            val visibleCols = (maxWidth / charWidth).toInt().coerceAtLeast(20)
+            val visibleRows = (gridHeight / with(density) { lineHeightSp.sp.toDp() }).toInt()
+            LaunchedEffect(visibleCols, visibleRows) {
+                if (visibleCols <= 0 || visibleRows <= 0) return@LaunchedEffect
+                delay(VIEWPORT_SETTLE_MS)
+                onViewport(visibleCols, visibleRows)
+            }
+        }
         val gridWidth = with(density) { (charWidthPx * cols).toDp() }
         // Prose rows are measured against the visible column, not the widest row: inside the
         // horizontal scroller `fillMaxWidth` would resolve against an infinite constraint.

@@ -45,6 +45,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -249,6 +250,42 @@ class AppViewModel(
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     /**
+     * Opt-in input ownership for the pane page.
+     *
+     * Read-only streaming is the default because `--takeover` takes the keyboard away from whoever
+     * is driving the pane (usually the desktop Herdr window). The page only asks for it when the
+     * person taps 独占输入 and confirms; the flag is remembered per page visit, not per host, so a
+     * later visit never seizes input silently.
+     */
+    private val takeoverRequested = MutableStateFlow(false)
+
+    /** Last grid the page measured, so a stream that starts controlling can fit itself at once. */
+    private var paneViewport: Pair<Int, Int>? = null
+
+    /** Mirrors [takeoverRequested] for the UI, so the menu item can read its own state back. */
+    val paneTakeover: StateFlow<Boolean> = takeoverRequested.asStateFlow()
+
+    /**
+     * Resizes the pane to the grid this phone actually draws.
+     *
+     * Only while we own the input: resizing somebody else's pane would reflow the desktop window
+     * under the person sitting at it. Herdr applies the last controller's size, so a phone that
+     * never reports its grid leaves every long row wrapped at the desktop's column count.
+     */
+    fun resizePaneViewport(cols: Int, rows: Int) {
+        paneViewport = cols to rows
+        paneStream.value?.takeIf { it.controls }?.resizeViewport(cols, rows)
+    }
+
+    fun setPaneTakeover(on: Boolean) {
+        if (takeoverRequested.value == on) return
+        takeoverRequested.value = on
+        val agent = _ui.value.detail.agent ?: return
+        // Re-dial: the stream's mode is part of its command line, not something it can switch.
+        restartPaneStream(agent)
+    }
+
+    /**
      * Starts streaming only when the host is actually connected: the stream dials its own exec
      * channel, so opening one while the bridge is down would just fail and fall back immediately.
      */
@@ -257,11 +294,27 @@ class AppViewModel(
         val runtime = _ui.value.repo.hosts
             .firstOrNull { it.host.id == agent.hostId && it.conn == ConnState.Connected }
             ?: return
-        paneStream.value = PaneStream(viewModelScope, runtime.host, agent.paneId)
+        val stream = PaneStream(
+            scope = viewModelScope,
+            config = runtime.host,
+            paneId = agent.paneId,
+            control = takeoverRequested.value,
+            takeover = takeoverRequested.value,
+        )
+        paneStream.value = stream
+        // The page measured its grid before the stream existed, and the layout does not change when
+        // ownership does: without this the phone would own the keyboard and still draw the desktop's
+        // width until the reader rotated the screen.
+        viewModelScope.launch {
+            stream.state.first { it.controlling }
+            paneViewport?.let { (cols, rows) -> stream.resizeViewport(cols, rows) }
+        }
     }
 
     private fun stopPaneStream() {
-        paneStream.value?.close()
+        // A controller that vanishes without `terminal.release` leaves the pane owned by a dead
+        // client until Herdr notices; hand it back while we still can.
+        paneStream.value?.let { stream -> if (stream.controls) stream.release() else stream.close() }
         paneStream.value = null
     }
 
@@ -1399,7 +1452,49 @@ class AppViewModel(
     fun sendRawKeys(keys: List<String>) {
         if (keys.isEmpty()) return
         val capturedKeys = keys.toList()
+        paneStream.value?.takeIf { it.controls }?.let { stream ->
+            stream.typeBytes(keyBytes(capturedKeys))
+            return
+        }
         sendManual(Str.get(R.string.vm_label_keys), rpc = { repository.sendKeys(it, capturedKeys) })
+    }
+
+    /**
+     * Key-strip names translated to the bytes a PTY expects.
+     *
+     * Only used while our own control stream owns the pane; the bridge path keeps sending the same
+     * names to `pane.send_input`, which understands them itself. A sequence that already starts with
+     * ESC is passed through untouched, so a caller can hand over a raw escape code.
+     */
+    private fun keyBytes(keys: List<String>): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        for (key in keys) {
+            when {
+                key.startsWith("\u001b") -> out.write(key.toByteArray(Charsets.UTF_8))
+                key.length == 1 -> out.write(key.toByteArray(Charsets.UTF_8))
+                else -> when (key.lowercase()) {
+                    "enter", "return", "ctrlm" -> out.write(13)
+                    "tab" -> out.write(9)
+                    "shift-tab", "backtab" -> out.write("\u001b[Z".toByteArray(Charsets.UTF_8))
+                    "esc", "escape" -> out.write(27)
+                    "backspace", "del", "delete" -> out.write(127)
+                    "up" -> out.write("\u001b[A".toByteArray(Charsets.UTF_8))
+                    "down" -> out.write("\u001b[B".toByteArray(Charsets.UTF_8))
+                    "right" -> out.write("\u001b[C".toByteArray(Charsets.UTF_8))
+                    "left" -> out.write("\u001b[D".toByteArray(Charsets.UTF_8))
+                    "home" -> out.write("\u001b[H".toByteArray(Charsets.UTF_8))
+                    "end" -> out.write("\u001b[F".toByteArray(Charsets.UTF_8))
+                    "pgup", "pageup" -> out.write("\u001b[5~".toByteArray(Charsets.UTF_8))
+                    "pgdn", "pagedown" -> out.write("\u001b[6~".toByteArray(Charsets.UTF_8))
+                    "ctrl-c" -> out.write(3)
+                    "ctrl-d" -> out.write(4)
+                    "ctrl-z" -> out.write(26)
+                    "ctrl-l" -> out.write(12)
+                    "space" -> out.write(32)
+                }
+            }
+        }
+        return out.toByteArray()
     }
 
     /** Terminal input for a pane: literal text into the PTY, no agent interpretation. */
@@ -1408,6 +1503,17 @@ class AppViewModel(
         if (value.isEmpty()) return
         val agent = _ui.value.detail.agent ?: return
         if (!decorate(_ui.value.detail).canSend) return
+        // Our own control stream owns the pane: type straight into the PTY and skip the bridge, so
+        // the pane sees one writer and the echo comes back on the stream we are drawing.
+        paneStream.value?.takeIf { it.controls }?.let { stream ->
+            stream.typeText(value)
+            if (submit) stream.typeBytes(byteArrayOf(13))
+            operations.setDraft(agent.key, text)
+            syncOperation(agent.key)
+            operations.clearDraft(agent.key, operations.draft(agent.key))
+            syncOperation(agent.key)
+            return
+        }
         // A newline inside `text` is not Enter: `pane.send_input` types the characters and drops the
         // line break, so the command sat at the prompt unexecuted until the user pressed the key
         // strip. Submit is a key press, not a character.
