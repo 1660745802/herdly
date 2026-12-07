@@ -34,6 +34,8 @@ import dev.herdwatch.model.ConnState
 import dev.herdwatch.model.AuthType
 import dev.herdwatch.model.HostConfig
 import dev.herdwatch.model.Screen
+import dev.herdwatch.ssh.PaneStream
+import dev.herdwatch.ssh.PaneStreamState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -232,6 +234,42 @@ class AppViewModel(
         .flatMapLatest { id -> if (id == null) flowOf(TerminalUiState()) else sessions.stateFor(id) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, TerminalUiState())
 
+    /** The live stream of the pane on screen. One at a time: the page shows one pane. */
+    private val paneStream = MutableStateFlow<PaneStream?>(null)
+
+    /**
+     * Live frames for the pane page, or null while it reads the polled snapshot.
+     *
+     * Read-only on purpose: `observe` cannot type into a session the desktop client may be driving.
+     * Polling keeps running beside it, because the bridge snapshot is still what approvals are
+     * judged on — a live picture must never become the evidence for a decision.
+     */
+    val paneLive: StateFlow<PaneStreamState?> = paneStream
+        .flatMapLatest { stream -> stream?.state ?: flowOf(null) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    /**
+     * Starts streaming only when the host is actually connected: the stream dials its own exec
+     * channel, so opening one while the bridge is down would just fail and fall back immediately.
+     */
+    private fun startPaneStream(agent: Agent) {
+        if (paneStream.value != null) return
+        val runtime = _ui.value.repo.hosts
+            .firstOrNull { it.host.id == agent.hostId && it.conn == ConnState.Connected }
+            ?: return
+        paneStream.value = PaneStream(viewModelScope, runtime.host, agent.paneId)
+    }
+
+    private fun stopPaneStream() {
+        paneStream.value?.close()
+        paneStream.value = null
+    }
+
+    private fun restartPaneStream(agent: Agent) {
+        stopPaneStream()
+        startPaneStream(agent)
+    }
+
     /** The session this page is driving, if there is one. */
     private fun terminalController(): TerminalController? = terminalHostId.value?.let { sessions.controller(it) }
 
@@ -331,6 +369,9 @@ class AppViewModel(
         pageGeneration++
         readGeneration++
         loadJob?.cancel()
+        // Leaving the page ends the observer. Leaving it open in the background would hold an exec
+        // channel and a second SSH connection for a screen nobody is looking at.
+        stopPaneStream()
         // The alert rule asks "is this agent's page on screen"; nothing is being looked at once the
         // page is gone. [showAgent] re-arms it for the page it opens.
         AppPresence.detailKey = null
@@ -371,6 +412,10 @@ class AppViewModel(
                     )
                 }
                 reload?.let { loadPane(it) }
+                // The stream needs the connection, not the page: a reconnect starts it, and a lost
+                // transport ends it (the page then shows the polled snapshot, which knows why).
+                val shown = _ui.value.detail.agent.takeIf { _ui.value.screen is Screen.Detail }
+                if (shown == null || !connected(shown, repo)) stopPaneStream() else startPaneStream(shown)
                 pendingPane?.let { (hostId, paneId) ->
                     if (repo.hosts.any { it.host.id == hostId }) {
                         pendingPane = null
@@ -404,7 +449,11 @@ class AppViewModel(
             repository.connectAll()
             currentCoroutineContext().ensureActive()
             capturedPage?.let { page ->
-                if (matches(page)) _ui.value.detail.agent?.let { loadPane(it) }
+                if (matches(page)) _ui.value.detail.agent?.let { agent ->
+                    loadPane(agent)
+                    // onBackground stopped the observer; coming back resumes it for the same pane.
+                    startPaneStream(agent)
+                }
             }
             if (_ui.value.screen is Screen.Terminal) reopenTerminal()
         }
@@ -935,6 +984,7 @@ class AppViewModel(
         }
         AppPresence.detailKey = agent.key
         loadPane(agent)
+        startPaneStream(agent)
     }
 
     fun reloadPane() {
@@ -1530,7 +1580,11 @@ class AppViewModel(
                 repository.connectHost(hostId)
                 currentCoroutineContext().ensureActive()
                 if (page != null && matches(page) && foreground && repository.isHostReady(hostId)) {
-                    _ui.value.detail.agent?.takeIf { it.hostId == hostId }?.let { loadPane(it) }
+                    _ui.value.detail.agent?.takeIf { it.hostId == hostId }?.let { agent ->
+                        loadPane(agent)
+                        // Retrying means the old channel is suspect: dial a fresh observer.
+                        restartPaneStream(agent)
+                    }
                 }
             } finally {
                 reconnecting.remove(hostId)

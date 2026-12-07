@@ -86,6 +86,9 @@ import dev.herdwatch.model.Agent
 import dev.herdwatch.domain.AgentMode
 import dev.herdwatch.domain.detectAgentMode
 import dev.herdwatch.model.AgentStatus
+import dev.herdwatch.ssh.PaneStreamState
+import dev.herdwatch.term.VtRun
+import dev.herdwatch.term.VtSnapshot
 import dev.herdwatch.ui.SentMessage
 import dev.herdwatch.model.Ask
 import dev.herdwatch.model.AskConfidence
@@ -162,6 +165,8 @@ fun AgentScreen(
     onStop: () -> Unit,
     onRename: (String) -> Unit,
     onStartAgent: (() -> Unit)? = null,
+    /** The pane's live stream, when one is running. Null keeps the polled snapshot. */
+    paneLive: PaneStreamState? = null,
 ) {
     val agent = detail.agent ?: return
     val colors = ds()
@@ -252,7 +257,12 @@ fun AgentScreen(
     val currentPaused by rememberUpdatedState(pauseUpdates || selecting || optionsOpen)
     // The terminal view is the raw screen. Condensing it deleted every `────` and `----` row, so
     // ASCII tables lost their separators in the one view that promises to show what the pane shows.
-    val visibleText = remember(detail.text) { trimTrailingSpaces(detail.text) }
+    // A live stream shows the pane as it moves; a closed, refused or unsupported one leaves the
+    // polled snapshot in place. That fallback is not a degraded mode: `pane.read` is still the text
+    // approvals are judged on, and the stream never replaces it as evidence.
+    val liveSnapshot = paneLive?.snapshot?.takeIf { paneLive.streaming }
+    val liveText = remember(liveSnapshot?.revision) { liveSnapshot?.let(::paneDumpText) }
+    val visibleText = remember(detail.text, liveText) { liveText ?: trimTrailingSpaces(detail.text) }
     LaunchedEffect(agent.key, detail.text, detail.loadedAt) {
         // The first snapshot on re-entry establishes a baseline; display-only changes must not
         // pretend the remote pane produced output.
@@ -571,7 +581,9 @@ fun AgentScreen(
                     )
                 }
                 Box(Modifier.weight(1f).fillMaxWidth()) {
-                        if (detail.text.isBlank() && detail.loading) {
+                        // A live stream already has something to draw while the first polled
+                        // snapshot is still in flight, so the spinner must not cover it.
+                        if (detail.text.isBlank() && detail.loading && liveText == null) {
                             Row(Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                                 NeoSpinner(Modifier.size(20.dp), color = TerminalMuted)
                                 Text(stringResource(R.string.agent_reading_screen), color = TerminalMuted)
@@ -1839,4 +1851,44 @@ private fun ModeChip(mode: AgentMode) {
             .padding(horizontal = DsSpace.s, vertical = DsSpace.xxs)
             .semantics { contentDescription = describe },
     )
+}
+
+/**
+ * The live grid as escape-coded text, which is what [TerminalDump] paints.
+ *
+ * The emulator hands over runs and the dump parses SGR, so the styles are written back out: this is
+ * the one conversion that keeps the pane's own colours on the live path. Each run starts from a
+ * reset instead of trying to diff against the previous one — a run must never inherit a neighbour's
+ * style, and the dump already resets at the start of every line.
+ */
+internal fun paneDumpText(snapshot: VtSnapshot): String {
+    // A full-screen program owns the viewport: its grid IS the screen, and the scrollback above it
+    // belongs to the shell it replaced.
+    val lines = if (snapshot.alternateScreen) snapshot.lines.takeLast(snapshot.rows) else snapshot.lines
+    return trimTrailingSpaces(
+        lines.joinToString("\n") { line -> line.runs.joinToString("") { run -> run.sgrText() } },
+    )
+}
+
+private fun VtRun.sgrText(): String {
+    val codes = ArrayList<String>(5)
+    fg?.let { codes += sgrColour(it, background = false) }
+    bg?.let { codes += sgrColour(it, background = true) }
+    if (bold) codes += "1"
+    if (dim) codes += "2"
+    if (italic) codes += "3"
+    if (underline) codes += "4"
+    if (inverse) codes += "7"
+    if (codes.isEmpty()) return text
+    return "\u001b[0m\u001b[" + codes.joinToString(";") + "m" + text
+}
+
+/** `38;5;n` / `48;5;n` for the palette, `38;2;r;g;b` / `48;2;r;g;b` for truecolour. */
+private fun sgrColour(value: Int, background: Boolean): String {
+    val base = if (background) 48 else 38
+    return if (value and 0x1000000 != 0) {
+        "$base;2;${(value shr 16) and 0xFF};${(value shr 8) and 0xFF};${value and 0xFF}"
+    } else {
+        "$base;5;$value"
+    }
 }

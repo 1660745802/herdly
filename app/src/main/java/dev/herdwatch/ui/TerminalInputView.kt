@@ -184,10 +184,21 @@ internal class TerminalInputView(context: Context) : View(context) {
             val value = text?.toString().orEmpty()
             // Latin text we already streamed while it was being composed (see setComposingText).
             // The keyboard now reports it as a commit; sending it again would double every letter.
-            if (value.isNotEmpty() && value == streamedComposition) {
+            // The comparison is a prefix test, not equality: an IME is free to commit a longer
+            // string than the last composition it reported (space+predictive text, autocapitalise),
+            // and sending nothing at all for the difference dropped characters mid-command —
+            // `herdr --version` reached the shell as `herersion`.
+            if (value.isNotEmpty() && streamedComposition.isNotEmpty() && value.startsWith(streamedComposition)) {
+                val rest = value.substring(streamedComposition.length)
                 streamedComposition = ""
                 composing.setLength(0)
                 composingCursor = 0
+                if (rest.isNotEmpty()) {
+                    val payload = terminalInputPayload(rest)
+                    val wrap = bracketedPaste() && (rest.contains('\n') || rest.contains('\r'))
+                    emit(if (wrap) "\u001b[200~$payload\u001b[201~" else payload)
+                    markCommitted(rest)
+                }
                 return true
             }
             streamedComposition = ""
@@ -221,16 +232,36 @@ internal class TerminalInputView(context: Context) : View(context) {
             // on screen — and the commit of the same text is swallowed above. Composition that
             // contains non-ASCII still waits: there the IME is choosing a character, not spelling
             // one out.
-            streamedComposition = ""
-            if (value.isNotEmpty() && value.all { it.code < 0x80 }) {
-                val fresh = if (value.startsWith(streamedComposition)) value.substring(streamedComposition.length) else null
-                if (fresh != null) {
-                    if (fresh.isNotEmpty()) {
-                        onBytes(fresh)
-                        markCommitted(fresh)
-                    }
-                    streamedComposition = value
+            // A Chinese IME composes ASCII too. Two rules keep it lossless:
+            //  1. compare against the previous composition, never against a freshly cleared one —
+            //     clearing first made `h` -> `he` -> `her` resend from the start and the shell got
+            //     `hheher`;
+            //  2. when the IME rewrites the middle of the composition (it does, while the candidate
+            //     engine settles), erase the removed tail with DEL and send the new tail. Treating a
+            //     rewrite as "wait for the commit" silently dropped those characters, which is how
+            //     `herdr --version` reached the shell as `herd -verson`.
+            if (value.isEmpty()) {
+                streamedComposition = ""
+            } else if (value.all { it.code < 0x80 }) {
+                val previous = streamedComposition
+                var common = 0
+                val limit = minOf(previous.length, value.length)
+                while (common < limit && previous[common] == value[common]) common += 1
+                val removed = previous.length - common
+                if (removed > 0) {
+                    emit("".repeat(removed))
+                    markDeleted(removed)
                 }
+                val added = value.substring(common)
+                if (added.isNotEmpty()) {
+                    emit(added)
+                    markCommitted(added)
+                }
+                streamedComposition = value
+            } else {
+                // Non-ASCII composition is the IME choosing a character, not spelling one out:
+                // nothing goes out until it commits the whole word.
+                streamedComposition = ""
             }
             return true
         }

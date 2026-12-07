@@ -44,6 +44,7 @@ fun HerdwatchRoot(vm: AppViewModel) {
     val prefs by vm.preferences.collectAsStateWithLifecycle()
     val seen by vm.seenMarks.collectAsStateWithLifecycle()
     val terminal by vm.terminalState.collectAsStateWithLifecycle()
+    val paneLive by vm.paneLive.collectAsStateWithLifecycle()
     val liveSessions by vm.liveSessionHostIds.collectAsStateWithLifecycle()
     val heldSessions by vm.heldSessions.collectAsStateWithLifecycle()
     val update by vm.update.collectAsStateWithLifecycle()
@@ -296,6 +297,7 @@ fun HerdwatchRoot(vm: AppViewModel) {
                             onStartAgent = ui.detail.agent?.takeIf { !it.hasAgent }?.let { pane ->
                                 { vm.openStartAgent(pane.hostId, pane.paneId) }
                             },
+                            paneLive = paneLive,
                         )
                         is Screen.Terminal -> {
                             // Only panes we can see right now: a stale snapshot would offer doors to
