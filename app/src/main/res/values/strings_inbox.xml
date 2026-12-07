@@ -92,4 +92,5 @@
     <string name="inbox_block_agents">AGENT</string>
     <string name="inbox_block_panes">分屏</string>
             <string name="inbox_cd_open_host">打开 %1$s 的会话</string>
+    <string name="inbox_waiting_for">等 %1$s</string>
 </resources>

@@ -94,4 +94,5 @@
     <string name="inbox_block_agents">AGENTS</string>
     <string name="inbox_block_panes">SESSIONS</string>
             <string name="inbox_cd_open_host">Open sessions on %1$s</string>
+    <string name="inbox_waiting_for">waiting %1$s</string>
 </resources>

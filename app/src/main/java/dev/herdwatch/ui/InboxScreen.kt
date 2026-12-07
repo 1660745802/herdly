@@ -1318,7 +1318,9 @@ private fun HostFilterChip(
     dot: Color,
     onClick: () -> Unit,
 ) {
-    val text = listOfNotNull(label, count.toString(), status).joinToString(" · ")
+    // `127.0.0.1 · 4 · 3 waiting` said the same thing twice and ran off the right edge of the
+    // strip before the second host could be seen: one fact per chip, the status when there is one.
+    val text = if (status != null) "$label · $status" else "$label · $count"
     NeoChip(
         label = text,
         selected = selected,
@@ -1459,11 +1461,11 @@ private fun AgentRow(
             if (compact) {
                 // Tab and pane, not the workspace: the group heading above already names the
                 // project, and "main · p1" is what tells two same-named agents apart.
+                // Pane only: every row in this section already sits under the same project
+                // heading, so repeating "Development" on each line was four copies of one fact
+                // and the width it took is width the agent's name did not get.
                 Text(
-                    listOfNotNull(
-                        agent.tabLabel?.takeIf { it.isNotBlank() },
-                        agent.paneId.substringAfterLast(':'),
-                    ).joinToString(" · "),
+                    agent.paneId.substringAfterLast(':'),
                     style = DsTypography.caption,
                     color = colors.textSoft,
                     maxLines = 1,
@@ -1472,7 +1474,13 @@ private fun AgentRow(
             }
             Spacer(Modifier.width(DsSpace.s))
             Text(
-                if (agent.status == AgentStatus.WAITING) formatElapsed(agent.sinceMillis, nowMillis) else statusDescription,
+                // A bare "10 天" next to a green dot could be an age of anything; the word says
+                // the agent has been waiting that long.
+                if (agent.status == AgentStatus.WAITING) {
+                    stringResource(R.string.inbox_waiting_for, formatElapsed(agent.sinceMillis, nowMillis))
+                } else {
+                    statusDescription
+                },
                 style = DsTypography.caption,
                 color = colors.textSoft,
                 maxLines = 1,

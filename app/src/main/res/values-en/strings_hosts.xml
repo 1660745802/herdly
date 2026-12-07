@@ -35,7 +35,7 @@
         <item quantity="other">Connected · %1$d agents</item>
     </plurals>
     <string name="hosts_connecting_ellipsis">Connecting…</string>
-    <string name="hosts_failed_reason">Connection failed: %1$s</string>
+    <string name="hosts_failed_reason">%1$s</string>
     <string name="hosts_bridge_absent">SSH works — no Herdr bridge</string>
     <string name="hosts_last_sync">Last successful sync: %1$s</string>
     <string name="hosts_failure_hint">Check the network and SSH credentials. If SSH is fine, check the Herdr command on the host.</string>
