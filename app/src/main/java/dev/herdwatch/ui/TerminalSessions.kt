@@ -3,6 +3,7 @@ package dev.herdwatch.ui
 import android.content.Context
 import dev.herdwatch.model.HostConfig
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -17,7 +18,7 @@ import kotlinx.coroutines.launch
  *
  * The number is capped because each session is a real socket, a VT screen and a scrollback buffer —
  * phones are not desktops, and a silent cap beats an out-of-memory kill. When the cap is reached the
- * least recently opened session that is not the one being opened is closed.
+ * least recently used session that is not the one being opened is closed, an ended one before a live one.
  */
 class TerminalSessions(
     private val scope: CoroutineScope,
@@ -26,6 +27,21 @@ class TerminalSessions(
     private val maxSessions: Int = MAX_SESSIONS,
 ) {
     private val controllers = LinkedHashMap<String, TerminalController>()
+
+    /** One state collector per host: it must die with its controller, or it rewrites a reset state. */
+    private val collectors = mutableMapOf<String, Job>()
+
+    private val _evicted = MutableStateFlow<String?>(null)
+
+    /**
+     * The host whose session was closed to make room for another, so the page can say so. It is a
+     * latest-value flag: [clearEvicted] after the notice has been shown.
+     */
+    val evicted: StateFlow<String?> = _evicted.asStateFlow()
+
+    fun clearEvicted() {
+        _evicted.value = null
+    }
 
     /** Per-host state, created on first use so the page can always collect something. */
     private val states = mutableMapOf<String, MutableStateFlow<TerminalUiState>>()
@@ -57,9 +73,11 @@ class TerminalSessions(
         states.getOrPut(hostId) { MutableStateFlow(TerminalUiState()) }.asStateFlow()
 
     fun open(config: HostConfig, fontSize: Float) {
-        val existing = controllers[config.id]
+        val existing = controllers.remove(config.id)
         if (existing != null) {
-            // Re-opening the same host attaches to the live session instead of redialling.
+            // Re-opening the same host attaches to the live session instead of redialling. It moves
+            // to the end of the map, which is what makes the map an access order.
+            controllers[config.id] = existing
             existing.open(config, fontSize)
             publishLive()
             return
@@ -72,7 +90,8 @@ class TerminalSessions(
         )
         controllers[config.id] = controller
         val target = states.getOrPut(config.id) { MutableStateFlow(TerminalUiState()) }
-        scope.launch {
+        collectors.remove(config.id)?.cancel()
+        collectors[config.id] = scope.launch {
             controller.state.collect { latest ->
                 target.value = latest
                 publishLive()
@@ -82,26 +101,32 @@ class TerminalSessions(
     }
 
     fun close(hostId: String) {
+        collectors.remove(hostId)?.cancel()
         controllers.remove(hostId)?.dispose()
         states[hostId]?.value = TerminalUiState()
         publishLive()
     }
 
     fun closeAll() {
+        collectors.values.forEach { it.cancel() }
+        collectors.clear()
         controllers.keys.toList().forEach { controllers.remove(it)?.dispose() }
         states.values.forEach { it.value = TerminalUiState() }
         publishLive()
     }
 
     /**
-     * Closes the session that has been idle longest, ignoring [keep]. Access order comes from
-     * [LinkedHashMap] in insertion order plus an explicit touch on every open, which is the same
-     * thing without pulling in an LRU implementation.
+     * Closes one session to make room, ignoring [keep], and records which one in [evicted].
+     * [controllers] is in access order (every open re-inserts), so the first candidate is the least
+     * recently used; a session that has already ended goes before any live one.
      */
     private fun evictFor(keep: String) {
         if (controllers.size < maxSessions) return
-        val victim = controllers.keys.firstOrNull { it != keep } ?: return
+        val victim = pickEvictionVictim(controllers.keys.toList(), keep) { hostId ->
+            controllers[hostId]?.state?.value?.let(::sessionHasEnded) ?: true
+        } ?: return
         close(victim)
+        _evicted.value = victim
     }
 
     private fun publishLive() {
@@ -121,4 +146,21 @@ class TerminalSessions(
          */
         const val MAX_SESSIONS = 3
     }
+}
+
+/** A session that is neither connected, dialling nor about to retry: only its scrollback is left. */
+internal fun sessionHasEnded(state: TerminalUiState): Boolean =
+    !state.connected && !state.connecting && !state.retrying
+
+/**
+ * Which host to close for [keep]: the least recently used ended session, else the least recently
+ * used one. [accessOrder] runs oldest first.
+ */
+internal fun pickEvictionVictim(
+    accessOrder: List<String>,
+    keep: String,
+    hasEnded: (String) -> Boolean,
+): String? {
+    val candidates = accessOrder.filter { it != keep }
+    return candidates.firstOrNull(hasEnded) ?: candidates.firstOrNull()
 }

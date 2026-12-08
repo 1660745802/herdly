@@ -1257,6 +1257,18 @@ private fun SessionPanel(
     onEnd: () -> Unit,
 ) {
     val colors = ds()
+    var confirmEnd by remember { mutableStateOf(false) }
+    if (confirmEnd && session != null) {
+        NeoDialog(
+            onDismissRequest = { confirmEnd = false },
+            title = stringResource(R.string.hosts_end_title, session.hostLabel.ifBlank { session.target }),
+            subtitle = stringResource(R.string.hosts_end_body),
+            confirmLabel = stringResource(R.string.terminal_close_session),
+            onConfirm = { confirmEnd = false; onEnd() },
+            dismissLabel = stringResource(R.string.common_cancel),
+            destructive = true,
+        )
+    }
     val alive = session != null && (session.connected || session.connecting)
     val lamp = when {
         session == null -> colors.textFaint
@@ -1294,7 +1306,9 @@ private fun SessionPanel(
                 if (session != null) {
                     NeoIconButton(
                         glyph = NeoGlyph.Close,
-                        onClick = onEnd,
+                        // A live shell takes its foreground program with it; the machines page
+                        // asks first, so this one must not be the quicker way to lose it.
+                        onClick = { if (session.connected) confirmEnd = true else onEnd() },
                         contentDescription = stringResource(R.string.terminal_close_session),
                     )
                 }

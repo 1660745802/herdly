@@ -57,9 +57,13 @@ class ShellRefusedException(message: String, cause: Throwable? = null) : ShellCo
 
 internal fun isShellRefusal(error: Throwable): Boolean {
     val text = generateSequence(error) { it.cause }.joinToString(" ") { it.message.orEmpty() }.lowercase()
-    return "failed to send channel request" in text || "channel is not opened" in text ||
-        "session is down" in text || "administratively prohibited" in text
+    // "session is down" and "channel is not opened" are what JSch says when the link drops during
+    // channel open: that is a retryable drop, not an answer from the server.
+    return "failed to send channel request" in text || "administratively prohibited" in text
 }
+
+/** A real exit status (>= 0) means the shell ended; JSch's -1 means none was seen, so a drop. */
+internal fun shellExitStatus(status: Int): Int? = status.takeIf { it >= 0 }
 
 internal fun shellOpenFailure(e: Exception, detail: String): Exception =
     if (isShellRefusal(e)) {
@@ -219,17 +223,19 @@ class ShellSession(
                 currentCoroutineContext().ensureActive()
                 val read = ch.inputStream.read(buffer)
                 if (read < 0) {
-                    // EOF is the remote shell ending, which is a different fact from a dead link:
-                    // the server's exit code is worth showing, and the session must not be redialled.
-                    throw ShellExitedException(endedExitStatus(ch) ?: -1)
+                    // EOF with a reported exit code is the remote shell ending: show the code and do
+                    // not redial. EOF without one is a dropped link and goes through the retry ladder.
+                    val status = endedExitStatus(ch)
+                        ?: throw ShellConnectException(Str.get(R.string.ssh_read_failed, "EOF"))
+                    throw ShellExitedException(status)
                 }
                 if (read == 0) continue
                 onBytes(buffer, read)
             }
         } catch (e: IOException) {
             currentCoroutineContext().ensureActive() // cancellation is not a transport failure
-            // JSch raises an IOException on some close paths, so the channel's own state decides:
-            // a closed channel on a live transport is a shell that ended, not a broken link.
+            // JSch raises an IOException on some close paths, so a reported exit status decides:
+            // with one the shell ended, without one the link broke.
             endedExitStatus(ch)?.let { throw ShellExitedException(it) }
             throw ShellConnectException(Str.get(R.string.ssh_read_failed, detail(e)), e)
         }
@@ -238,17 +244,12 @@ class ShellSession(
     /**
      * The exit code of a shell that has ended, or null when the link itself is what failed.
      *
-     * A reported code is decisive. Without one, only a closed channel on a still-open transport
-     * counts as an ending: that is what a remote shell does when it exits, while a dropped link
-     * takes the transport down with it and must keep its automatic reconnect.
+     * Only a reported exit status counts. A channel that closed without one, even on a transport
+     * that still looks connected, is indistinguishable from a dropped link, and treating it as an
+     * exit would disable the automatic reconnect.
      */
-    private fun endedExitStatus(ch: ChannelShell): Int? {
-        val status = runCatching { ch.exitStatus }.getOrDefault(-1)
-        if (status >= 0) return status
-        val closedChannel = runCatching { ch.isClosed }.getOrDefault(false)
-        val transportUp = runCatching { ch.session?.isConnected == true }.getOrDefault(false)
-        return if (closedChannel && transportUp) -1 else null
-    }
+    private fun endedExitStatus(ch: ChannelShell): Int? =
+        shellExitStatus(runCatching { ch.exitStatus }.getOrDefault(-1))
 
     private fun openSessionAndShell() {
         val pinned = config.fingerprint?.takeIf { it.isNotBlank() }

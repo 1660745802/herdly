@@ -69,4 +69,5 @@
     <string name="vm_label_menu">选择</string>
     <string name="vm_menu_not_sent">主机未连接或有操作正在进行，选择未发送。</string>
     <string name="vm_menu_changed">屏幕上的选项已经变了，没有发送。请重新看一眼再选。</string>
+    <string name="vm_session_evicted">为了腾出位置，已结束 %1$s 的终端会话。</string>
 </resources>

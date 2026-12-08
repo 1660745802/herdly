@@ -126,15 +126,11 @@ internal fun TerminalDump(
         // a narrow one should not leave a hairline of chassis ink at the right edge.
         val cols = maxOf(widest, (maxWidth / charWidth).toInt() + 1)
         if (onViewport != null) {
-            // The IME and the key bar shrink this box; only a growth is a real viewport change, and
-            // the settle delay keeps one resize per settled layout instead of one per frame.
-            var tallest by remember(fontSize) { mutableStateOf(0.dp) }
-            LaunchedEffect(maxHeight, fontSize) {
-                if (maxHeight > tallest) tallest = maxHeight
-            }
-            val gridHeight = if (maxHeight > tallest) maxHeight else tallest
+            // Report the rows the box really has. The IME and the key bar shrink it, and a pane
+            // sized for the tallest layout ever seen pushed the prompt rows off screen; the settle
+            // delay keeps one resize per settled layout instead of one per frame.
             val visibleCols = (maxWidth / charWidth).toInt().coerceAtLeast(20)
-            val visibleRows = (gridHeight / with(density) { lineHeightSp.sp.toDp() }).toInt()
+            val visibleRows = (maxHeight / with(density) { lineHeightSp.sp.toDp() }).toInt()
             LaunchedEffect(visibleCols, visibleRows) {
                 if (visibleCols <= 0 || visibleRows <= 0) return@LaunchedEffect
                 delay(VIEWPORT_SETTLE_MS)

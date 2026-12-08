@@ -745,6 +745,7 @@ private fun SessionList(
 private fun SessionRow(session: TerminalUiState, onResume: () -> Unit, onEnd: () -> Unit) {
     val colors = ds()
     val aimed = session.connected || session.connecting
+    var confirmEnd by remember { mutableStateOf(false) }
     val lamp = when {
         session.connected -> colors.ok
         session.connecting || session.retrying -> colors.warn
@@ -756,7 +757,7 @@ private fun SessionRow(session: TerminalUiState, onResume: () -> Unit, onEnd: ()
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val pressWash by animateColorAsState(
-        targetValue = if (pressed && aimed) colors.well else Color.Transparent,
+        targetValue = if (pressed) colors.well else Color.Transparent,
         animationSpec = tween(motionMillis(DsMotion.press)),
         label = "session-row-press",
     )
@@ -776,7 +777,8 @@ private fun SessionRow(session: TerminalUiState, onResume: () -> Unit, onEnd: ()
             .clickable(
                 interactionSource = interaction,
                 indication = null,
-                enabled = aimed,
+                // Every state is tappable: a dead row re-dials through the same resume path the
+                // Structure page's "Open terminal" uses, so the two pages cannot disagree.
                 onClick = onResume,
             )
             .padding(vertical = DsSpace.s),
@@ -801,10 +803,31 @@ private fun SessionRow(session: TerminalUiState, onResume: () -> Unit, onEnd: ()
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        if (!aimed) {
+            NeoButton(
+                label = stringResource(R.string.common_reconnect),
+                onClick = onResume,
+                tone = NeoButtonTone.Ghost,
+                icon = NeoGlyph.Refresh,
+                compact = true,
+            )
+        }
         NeoIconButton(
             glyph = NeoGlyph.Close,
-            onClick = onEnd,
+            // A live shell holds work on the far side; only a dead row can be dropped in one tap.
+            onClick = { if (session.connected) confirmEnd = true else onEnd() },
             contentDescription = stringResource(R.string.terminal_close_session),
+        )
+    }
+    if (confirmEnd) {
+        NeoDialog(
+            onDismissRequest = { confirmEnd = false },
+            title = stringResource(R.string.hosts_end_title, session.hostLabel.ifBlank { session.target }),
+            subtitle = stringResource(R.string.hosts_end_body),
+            confirmLabel = stringResource(R.string.terminal_close_session),
+            onConfirm = { confirmEnd = false; onEnd() },
+            dismissLabel = stringResource(R.string.common_cancel),
+            destructive = true,
         )
     }
 }

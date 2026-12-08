@@ -71,4 +71,6 @@
     <string name="hosts_route_fallback">via fallback %1$s</string>
     <string name="hosts_bridge_check_hint">On the host: herdr remote-api-bridge --check</string>
     <string name="hosts_tmux_hint">To survive the system reclaiming this app, run the agent inside tmux on the host — after a reconnect, tmux attach brings the same screen back.</string>
+    <string name="hosts_end_title">End the session on %1$s?</string>
+    <string name="hosts_end_body">This closes the SSH connection and stops whatever is running in the foreground of that shell.</string>
 </resources>

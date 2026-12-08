@@ -200,7 +200,8 @@ fun AgentScreen(
     var wrapOutput by rememberSaveable { mutableStateOf(true) }
     // A prompt waiting for an answer is the one thing on a terminal screen that the reader cannot
     // act on by reading, so it gets a visible control instead of a hidden gesture.
-    val screenMenu = remember(detail.text) { parseScreenMenu(detail.text) }
+    // Derived from `visibleText` below, so the chevron, the mode chip and copy/share describe the
+    // screen that is drawn, not an older polled snapshot.
     var optionsOpen by remember(agent.key) { mutableStateOf(false) }
     // Chat is the default reading layout for an agent pane; the terminal layout stays one tap away
     // and is forced whenever the snapshot cannot be segmented honestly.
@@ -236,14 +237,13 @@ fun AgentScreen(
     // press sent by accident is not recoverable, so the whole writing surface has one switch.
     var readOnly by rememberSaveable(agent.key) { mutableStateOf(false) }
     var takeoverConfirm by remember { mutableStateOf(false) }
+    // Visible lines of the composer: the key bar yields height to a tall draft, never the reverse.
+    var composerLines by remember { mutableIntStateOf(1) }
     // The invisible IME endpoint for a controlled pane. Held so a tap on the grid can focus it and
     // raise the keyboard, exactly as the SSH page does with its own bridge.
     var paneInputView by remember(agent.key) { mutableStateOf<TerminalInputView?>(null) }
     // The permission mode an agent's own footer advertises. Recomputed only when the screen text
     // changes, and absent for shells and for any program that does not print one.
-    val agentMode = remember(detail.text, paneOnly) {
-        if (paneOnly) null else detectAgentMode(detail.text.lines())
-    }
     // Scrolling up IS the pause. A separate "pause updates" switch made the user manage a mode
     // before they could read; now leaving the bottom holds the text and returning resumes it.
     val readingAway = !stickToBottom
@@ -286,6 +286,12 @@ fun AgentScreen(
     }
     val liveText = remember(liveSnapshot?.revision) { liveSnapshot?.let(::paneDumpText) }
     val visibleText = remember(detail.text, liveText) { liveText ?: trimTrailingSpaces(detail.text) }
+    val screenMenu = remember(visibleText) { parseScreenMenu(visibleText) }
+    val agentMode = remember(visibleText, paneOnly) {
+        if (paneOnly) null else detectAgentMode(visibleText.lines())
+    }
+    // A live, painting stream already moves the grid; polling on top of it only spends a round trip.
+    val streamHealthy by rememberUpdatedState(liveSnapshot != null && paneLive?.error == null)
     LaunchedEffect(agent.key, detail.text, detail.loadedAt) {
         // The first snapshot on re-entry establishes a baseline; display-only changes must not
         // pretend the remote pane produced output.
@@ -311,7 +317,7 @@ fun AgentScreen(
                     else -> 3_000L
                 },
             )
-            if (!currentSending && !currentLoading && !currentPaused) latestRefresh()
+            if (!currentSending && !currentLoading && !currentPaused && !streamHealthy) latestRefresh()
         }
     }
 
@@ -442,10 +448,10 @@ fun AgentScreen(
                         // "Whole screen" means the whole screen: the condensed form is for the
                         // selection sheet, a bug report needs the blank rows and rules intact.
                         // SGR is dropped because escapes paste as garbage into the next app.
-                        clipboard.setText(AnnotatedString(stripAnsi(detail.text)))
+                        clipboard.setText(AnnotatedString(stripAnsi(visibleText)))
                         Toast.makeText(context, copiedScreenToast, Toast.LENGTH_SHORT).show()
                     },
-                    enabled = detail.text.isNotBlank(),
+                    enabled = visibleText.isNotBlank(),
                 )
                 NeoMenuItem(
                     label = stringResource(R.string.agent_menu_select_copy),
@@ -453,7 +459,7 @@ fun AgentScreen(
                         menu = false
                         selecting = true
                     },
-                    enabled = detail.text.isNotBlank(),
+                    enabled = visibleText.isNotBlank(),
                 )
                 NeoMenuItem(
                     label = stringResource(R.string.terminal_share),
@@ -461,7 +467,7 @@ fun AgentScreen(
                         menu = false
                         // Same body as the copy above: the screen as a person reads it, with the
                         // SGR escapes removed so it pastes into a chat intact.
-                        val body = condenseScreenText(stripAnsi(detail.text))
+                        val body = condenseScreenText(stripAnsi(visibleText))
                         if (body.isNotBlank()) {
                             val send = android.content.Intent(android.content.Intent.ACTION_SEND)
                                 .setType("text/plain")
@@ -474,7 +480,7 @@ fun AgentScreen(
                             )
                         }
                     },
-                    enabled = detail.text.isNotBlank(),
+                    enabled = visibleText.isNotBlank(),
                 )
                 NeoMenuDivider()
                 if (!paneOnly) {
@@ -545,7 +551,7 @@ fun AgentScreen(
                     // purpose: this is a fact from the screen, and turning it into a button would
                     // mean sending ⇧Tab at a moment when the person only wanted to look.
                     if (paneControlling) {
-                        TakeoverChip()
+                        TakeoverChip(onRelease = { onToggleTakeover(false) })
                     } else if (paneLive?.streaming == true && !readOnly) {
                         // The one thing that makes a desktop-width pane readable on a phone, offered
                         // where the reader can see it instead of buried in the overflow. It asks
@@ -655,16 +661,16 @@ fun AgentScreen(
                                     if (following) unseenOutput = false
                                 },
                                 onReachedTop = onLoadMoreHistory,
-                                // Two gestures the grid can carry without a single extra key row:
-                                // double tap for Tab (completion), long press + drag for the arrows.
+                                // Long press + drag for the arrows. There is no double-tap Tab here: a
+                                // habitual second tap typed Tab into the agent's prompt, and the key
+                                // bar already has Tab.
                                 // Releasing a long press without moving opens the selection sheet,
                                 // which is where copying lived before the grid took the gesture.
-                                onDoubleTap = if (readOnly) null else ({ onSendKeys(listOf("tab")) }),
                                 onArrow = if (readOnly) null else ({ arrow -> onSendKeys(listOf(arrow)) }),
                                 onLongPress = { selecting = true },
                                 // While we own the input, a plain tap means "type": focus the IME
                                 // bridge instead of leaving the reader without a keyboard. The
-                                // double-tap/long-press gestures above keep their meanings.
+                                // long-press gesture above keeps its meaning.
                                 onTap = if (paneControlling && !readOnly) ({ paneInputView?.requestInput() }) else null,
                                 onViewport = onPaneViewport,
                             )
@@ -759,7 +765,7 @@ fun AgentScreen(
             // The key bar is part of the terminal mode, not a switch: in 终端 you are driving a
             // shell, and the keys a shell needs are always the same. In 对话 there is nothing to
             // send keys to, so the bar is simply absent.
-            AnimatedVisibility(!readOnly) {
+            AnimatedVisibility(!readOnly && keyBarRows(typing, compact, composerLines) > 0) {
                 Column {
                     // Same key material as the terminal key bar: NeoKey, not an outlined Material
                     // button, so a thumb learns one key shape across both pages. Two fixed rows
@@ -959,7 +965,8 @@ fun AgentScreen(
                         // composer to one visible line. The terminal layout stays one line because
                         // there the field is a command line, not a message.
                         minLines = 1,
-                        maxLines = 1,
+                        maxLines = composerMaxLines(paneOnly),
+                        onTextLayout = { composerLines = it.lineCount },
                         decorationBox = { inner ->
                             if (detail.draft.isEmpty()) Text(
                                 stringResource(
@@ -1045,7 +1052,7 @@ fun AgentScreen(
             onDismiss = { ctrlSheetOpen = false },
         )
     }
-    if (selecting) SelectionSheet(condenseScreenText(stripAnsi(detail.text)), resetKey = agent.key, onOpenLink = { link ->
+    if (selecting) SelectionSheet(condenseScreenText(stripAnsi(visibleText)), resetKey = agent.key, onOpenLink = { link ->
         openLink(context, link)
     }, onCopy = {
         clipboard.setText(AnnotatedString(it))
@@ -1053,7 +1060,7 @@ fun AgentScreen(
     }, onDismiss = { selecting = false })
     if (commandsOpen) {
         val cli = cliOf(agent.kind)
-        val discovered = remember(detail.text) { discoverCommands(detail.text) }
+        val discovered = remember(visibleText) { discoverCommands(visibleText) }
         CommandSheet(
             cli = cli,
             discovered = discovered,
@@ -1147,19 +1154,34 @@ private fun StatusStrip(
     val lamp: Color
     val message: String
     var action: (@Composable () -> Unit)? = null
+    // A message about the screen never appears without a way forward: Reread while the host is
+    // reachable, Reconnect while it is not.
+    val recoveryAction: @Composable () -> Unit = {
+        if (detail.hostConnected) {
+            NeoButton(
+                label = stringResource(R.string.agent_reread),
+                onClick = onRefresh,
+                tone = NeoButtonTone.Ghost,
+                enabled = !detail.loading,
+                compact = true,
+            )
+        } else {
+            NeoButton(
+                label = stringResource(
+                    if (detail.hostConnecting) R.string.agent_reconnecting else R.string.common_reconnect,
+                ),
+                onClick = onReconnect,
+                tone = NeoButtonTone.Ghost,
+                enabled = !detail.hostConnecting,
+                compact = true,
+            )
+        }
+    }
     when {
         error != null -> {
             lamp = colors.danger
             message = error
-            if (detail.hostConnected) action = {
-                NeoButton(
-                    label = stringResource(R.string.agent_reread),
-                    onClick = onRefresh,
-                    tone = NeoButtonTone.Ghost,
-                    enabled = !detail.loading,
-                    compact = true,
-                )
-            }
+            action = recoveryAction
         }
 
         notice != null -> {
@@ -1197,15 +1219,7 @@ private fun StatusStrip(
             // The message used to be a dead end: evidence stays suspect until something re-reads
             // it, and while the reader has scrolled away nothing polls. Give it the same action the
             // error branch has.
-            if (detail.hostConnected) action = {
-                NeoButton(
-                    label = stringResource(R.string.agent_reread),
-                    onClick = onRefresh,
-                    tone = NeoButtonTone.Ghost,
-                    enabled = !detail.loading,
-                    compact = true,
-                )
-            }
+            action = recoveryAction
         }
 
         accessibilityPaused -> {
@@ -1793,7 +1807,7 @@ private fun TerminalHistoryBar(
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 40.dp)
+            .heightIn(min = 48.dp)
             .then(if (actionable) Modifier.clickable(role = Role.Button, onClick = onLoad) else Modifier)
             .padding(horizontal = DsSpace.m),
         horizontalArrangement = Arrangement.Center,
@@ -1872,6 +1886,13 @@ private fun CommandSheet(
                     stringResource(R.string.agent_commands_none),
                     style = DsTypography.body,
                     color = colors.textSoft,
+                )
+                // Next step: the composer is right behind this sheet, so offer to go type there.
+                NeoButton(
+                    label = stringResource(R.string.agent_commands_type_it),
+                    onClick = onDismiss,
+                    tone = NeoButtonTone.Quiet,
+                    modifier = Modifier.padding(top = DsSpace.s),
                 )
             }
             Spacer(Modifier.height(DsSpace.m))
@@ -1999,18 +2020,43 @@ private fun sgrColour(value: Int, background: Boolean): String {
     }
 }
 
-/** Says out loud that this page owns the pane's keyboard, because the desktop window cannot type. */
+/** Composer height in lines: a chat reply grows to four, a shell command line stays one. */
+internal fun composerMaxLines(paneOnly: Boolean): Int = if (paneOnly) 1 else 4
+
+/**
+ * How many key rows the dock keeps. Two normally, one while the keyboard is up, none on a short
+ * screen once the draft needs three lines: the composer is the thing being typed into and must stay
+ * above the keyboard, so the key bar is what gives way.
+ */
+internal fun keyBarRows(typing: Boolean, compact: Boolean, composerLines: Int): Int = when {
+    !typing -> 2
+    compact && composerLines >= 3 -> 0
+    else -> 1
+}
+
+/**
+ * Says out loud that this page owns the pane's keyboard, because the desktop window cannot type.
+ * It is also the way out: tapping it gives the keyboard back.
+ */
 @Composable
-private fun TakeoverChip() {
+private fun TakeoverChip(onRelease: () -> Unit) {
     val colors = ds()
-    Text(
-        text = stringResource(R.string.agent_takeover_chip),
-        style = DsTypography.micro,
-        color = colors.danger,
-        maxLines = 1,
-        modifier = Modifier
+    Box(
+        Modifier
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(DsRadius.pill))
-            .background(colors.danger.copy(alpha = 0.12f))
-            .padding(horizontal = DsSpace.s + 2.dp, vertical = 2.dp),
-    )
+            .clickable(role = Role.Button, onClickLabel = stringResource(R.string.agent_menu_takeover_off), onClick = onRelease),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = stringResource(R.string.agent_takeover_chip),
+            style = DsTypography.micro,
+            color = colors.accent,
+            maxLines = 1,
+            modifier = Modifier
+                .clip(RoundedCornerShape(DsRadius.pill))
+                .background(colors.accent.copy(alpha = 0.12f))
+                .padding(horizontal = DsSpace.s + 2.dp, vertical = 2.dp),
+        )
+    }
 }

@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -103,6 +104,8 @@ import androidx.compose.ui.unit.sp
 import dev.herdwatch.R
 import dev.herdwatch.term.VtRun
 import dev.herdwatch.term.VtProgramStatus
+import dev.herdwatch.model.AgentStatus
+import dev.herdwatch.ui.theme.agentStatusColor
 import dev.herdwatch.ui.design.PageBarSpec
 import dev.herdwatch.ui.design.DsMono
 import dev.herdwatch.ui.design.NeoLamp
@@ -709,7 +712,7 @@ private fun TerminalBar(
     if (paneSheet) {
         NeoSheet(onDismissRequest = { paneSheet = false }) {
             // NeoSheet's own column has no inset, so every sheet pays for its own.
-            Column(Modifier.fillMaxWidth().padding(horizontal = DsSpace.l)) {
+            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = DsSpace.l)) {
             Text(
                 stringResource(R.string.terminal_panes_title),
                 style = DsTypography.title,
@@ -724,6 +727,7 @@ private fun TerminalBar(
                 Row(
                     Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(DsRadius.well))
                         .clickable { paneSheet = false; onOpenPane(pane.paneId) }
                         .padding(horizontal = DsSpace.s, vertical = DsSpace.s),
@@ -733,7 +737,7 @@ private fun TerminalBar(
                     NeoLamp(
                         // Waiting is the only reason this list needs a lamp; everything else is
                         // "running or idle", which the status word already says.
-                        color = if (pane.attention) ds().danger else ds().textFaint,
+                        color = if (pane.attention) agentStatusColor(AgentStatus.WAITING) else ds().textFaint,
                         size = 7.dp,
                         modifier = Modifier.clearAndSetSemantics { },
                     )

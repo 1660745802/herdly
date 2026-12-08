@@ -59,4 +59,5 @@
     <string name="vm_label_menu">Choice</string>
     <string name="vm_menu_not_sent">The host is not connected or an operation is already in progress; the choice was not sent.</string>
     <string name="vm_menu_changed">The options on screen changed, so nothing was sent. Look again and choose.</string>
+    <string name="vm_session_evicted">Ended the terminal session on %1$s to make room.</string>
 </resources>

@@ -218,7 +218,7 @@ class TerminalReconnectBufferTest {
         assertEquals(TerminalErrorAction.EDIT_HOST, terminalErrorAction(TerminalProblem.SHELL_REFUSED))
         assertNull(retryDelayMs(1, refused))
         assertTrue(dev.herdwatch.ssh.isShellRefusal(RuntimeException("failed to send channel request")))
-        assertTrue(dev.herdwatch.ssh.isShellRefusal(RuntimeException("channel is not opened")))
+        assertFalse(dev.herdwatch.ssh.isShellRefusal(RuntimeException("channel is not opened"))) // a drop during channel open is retryable
     }
 
     @Test

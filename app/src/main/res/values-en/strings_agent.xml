@@ -132,4 +132,5 @@
     <string name="agent_takeover_cancel">Stay read-only</string>
     <string name="agent_takeover_chip">Owned</string>
     <string name="agent_fit_phone">Fit to phone</string>
+    <string name="agent_commands_type_it">Type it in the composer</string>
 </resources>

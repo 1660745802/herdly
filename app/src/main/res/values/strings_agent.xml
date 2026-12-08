@@ -135,4 +135,5 @@
     <string name="agent_takeover_cancel">只读就好</string>
     <string name="agent_takeover_chip">独占中</string>
     <string name="agent_fit_phone">适配手机宽度</string>
+    <string name="agent_commands_type_it">回到输入框自己打</string>
 </resources>

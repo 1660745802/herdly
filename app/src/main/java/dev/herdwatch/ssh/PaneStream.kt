@@ -12,9 +12,12 @@ import dev.herdwatch.model.HostConfig
 import dev.herdwatch.term.VtScreen
 import dev.herdwatch.term.VtSnapshot
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,12 +26,15 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.OutputStream
 import java.io.PipedInputStream
 import java.io.PipedOutputStream
 import java.security.MessageDigest
@@ -122,12 +128,30 @@ class PaneStream(
     private var controlStdin: PipedOutputStream? = null
 
     @Volatile
-    private var controlErrors: ByteArrayOutputStream? = null
+    private var controlErrors: CappedErrorSink? = null
+
+    @Volatile
+    private var controlPipe: PipedInputStream? = null
 
     private var drainJob: Job? = null
 
-    /** Serialises stdin writes: two interleaved lines would be one malformed command. */
-    private val stdinLock = Any()
+    /**
+     * Control lines wait here for the one writer coroutine that owns [controlStdin]. Writing to the
+     * pipe directly would block the caller (an 8 KB pipe, or a reader that is gone) and two callers
+     * could interleave a line.
+     */
+    @Volatile
+    private var controlQueue: Channel<WriteRequest>? = null
+
+    private var writerJob: Job? = null
+
+    /** Set once release() has begun: the stream no longer accepts input. */
+    @Volatile
+    private var releasing = false
+
+    /** True once the pane's size may have been changed by us (control opened or a resize sent). */
+    @Volatile
+    private var sizeLocked = false
 
     private var readJob: Job? = null
     private var pumpJob: Job? = null
@@ -144,18 +168,25 @@ class PaneStream(
      * one writer. Ownership is published as part of the state, never assumed from the request.
      */
     val controls: Boolean
-        get() = _state.value.controlling && _state.value.streaming
+        get() = !releasing && _state.value.controlling && _state.value.streaming
 
-    /** Types text as if it came from the keyboard. Control bytes go through [typeBytes]. */
-    fun typeText(text: String) {
-        if (!controls || text.isEmpty()) return
-        writeLine(controlInputLine(text))
+    /**
+     * Types text as if it came from the keyboard. Control bytes go through [typeBytes].
+     *
+     * Every input call reports whether the line was written to the control channel; false means the
+     * input did not reach the pane and the caller must not show it as sent.
+     */
+    suspend fun typeText(text: String): Boolean {
+        if (text.isEmpty()) return true
+        if (!controls) return false
+        return writeLine(controlInputLine(text))
     }
 
     /** Types raw bytes (arrow keys, Ctrl-C): base64 keeps the JSON line printable. */
-    fun typeBytes(bytes: ByteArray) {
-        if (!controls || bytes.isEmpty()) return
-        writeLine(controlInputBytesLine(bytes))
+    suspend fun typeBytes(bytes: ByteArray): Boolean {
+        if (bytes.isEmpty()) return true
+        if (!controls) return false
+        return writeLine(controlInputBytesLine(bytes))
     }
 
     /**
@@ -164,17 +195,24 @@ class PaneStream(
      * The pane reflows to the last controller's size, so a phone that never resizes would leave the
      * desktop's `120x40` layout in place and wrap every long line at the wrong column.
      */
-    fun resizeViewport(cols: Int, rows: Int, cellWidthPx: Int = 0, cellHeightPx: Int = 0) {
-        if (!controls) return
+    suspend fun resizeViewport(
+        cols: Int,
+        rows: Int,
+        cellWidthPx: Int = 0,
+        cellHeightPx: Int = 0,
+    ): Boolean {
+        if (!controls) return false
         val safeCols = cols.coerceIn(20, 400)
         val safeRows = rows.coerceIn(6, 200)
-        writeLine(controlResizeLine(safeCols, safeRows, cellWidthPx, cellHeightPx))
+        sizeLocked = true
+        return writeLine(controlResizeLine(safeCols, safeRows, cellWidthPx, cellHeightPx))
     }
 
     /** Moves the pane's own scrollback, for panes whose scrollback belongs to the program. */
-    fun scroll(direction: String, lines: Int) {
-        if (!controls || lines <= 0) return
-        writeLine(controlScrollLine(direction, lines))
+    suspend fun scroll(direction: String, lines: Int): Boolean {
+        if (lines <= 0) return true
+        if (!controls) return false
+        return writeLine(controlScrollLine(direction, lines))
     }
 
     /**
@@ -183,25 +221,50 @@ class PaneStream(
      * The pane keeps whatever size the last controller asked for, so a phone that fitted itself to
      * 46 columns would leave the desktop window at 46 columns. Put the producer's geometry back
      * first; a pane we never resized (or never learned the size of) is left exactly as it was.
+     *
+     * The lines are flushed and the control channel given up to [RELEASE_WAIT_MILLIS] to close
+     * before the connection is dropped, otherwise they may never arrive. That wait runs off the
+     * calling thread, which is usually Main; the stream stops accepting input right away.
      */
     fun release() {
-        if (control) {
-            if (controls && originalCols > 0 && originalRows > 0) {
+        val wasControlling = control && controls
+        if (!wasControlling) {
+            close()
+            return
+        }
+        releasing = true
+        _state.update { it.copy(controlling = false) }
+        val gen = generation
+        scope.launch(Dispatchers.IO + NonCancellable) {
+            if (originalCols > 0 && originalRows > 0 && sizeLocked) {
                 writeLine(controlResizeLine(originalCols, originalRows, 0, 0))
             }
             writeLine(CONTROL_RELEASE_LINE)
+            // Closing the queue lets the writer drain what is queued and then close the CLI's stdin.
+            controlQueue?.close()
+            val chan = controlChannel
+            withTimeoutOrNull(RELEASE_WAIT_MILLIS) {
+                while (chan != null && !chan.isClosed) delay(RELEASE_POLL_MILLIS)
+            }
+            // A newer start() owns the fields now; closing would tear that connection down.
+            if (gen == generation) close()
         }
-        close()
     }
 
-    private fun writeLine(line: String) {
-        synchronized(stdinLock) {
-            val sink = controlStdin ?: return
-            runCatching {
-                sink.write((line + "\n").toByteArray(Charsets.UTF_8))
-                sink.flush()
-            }
-        }
+    /**
+     * Queues one control line and waits until the writer coroutine has put it on the pipe.
+     * False means it did not get there: no control channel, a full queue, a dead pipe or a timeout.
+     */
+    private suspend fun writeLine(line: String): Boolean {
+        val queue = controlQueue ?: return false
+        val request = WriteRequest((line + "\n").toByteArray(Charsets.UTF_8))
+        if (queue.trySend(request).isFailure) return false
+        return withTimeoutOrNull(WRITE_TIMEOUT_MILLIS) { request.ack.await() } ?: false
+    }
+
+    /** One line for the writer, and the answer to whoever is waiting for it. */
+    private class WriteRequest(val bytes: ByteArray) {
+        val ack = CompletableDeferred<Boolean>()
     }
 
     /** The retry button: throw away the dead channel and dial again. */
@@ -219,7 +282,17 @@ class PaneStream(
         pumpJob = null
         drainJob?.cancel()
         drainJob = null
+        writerJob?.cancel()
+        writerJob = null
+        controlQueue?.let { queue ->
+            queue.close()
+            while (true) queue.tryReceive().getOrNull()?.ack?.complete(false) ?: break
+        }
+        controlQueue = null
         dirty = false
+        // Closing the read side too wakes a writer blocked on a full pipe.
+        runCatching { controlPipe?.close() }
+        controlPipe = null
         runCatching { controlStdin?.close() }
         controlStdin = null
         runCatching { controlChannel?.disconnect() }
@@ -239,6 +312,10 @@ class PaneStream(
         val buffer = VtScreen(cols, rows, SCROLLBACK_LINES)
         screen = buffer
         dirty = false
+        releasing = false
+        sizeLocked = false
+        originalCols = 0
+        originalRows = 0
         _state.update {
             it.copy(
                 snapshot = buffer.snapshot(),
@@ -306,7 +383,7 @@ class PaneStream(
         var frames = 0
         try {
             exec.setCommand(streamCommand())
-            val stderr = ByteArrayOutputStream()
+            val stderr = CappedErrorSink()
             exec.setErrStream(stderr)
             // `observe` reads no commands, but JSch closes a channel's stdin on connect when none is
             // set, and a CLI that sees EOF may decide its observer left. A pipe nobody writes to
@@ -320,9 +397,11 @@ class PaneStream(
             // Ownership rides on a second exec channel of the same session. Opening it must never
             // cost us the picture: a host that refuses `control` keeps streaming as an observer,
             // and the page simply keeps sending through the bridge.
-            val owned = if (control) openControlChannel(opened, gen) else false
+            // It is opened after the first frame: that frame carries the pane's size as it was
+            // before our `--cols/--rows` (or a later resize) could change it.
+            var controlTried = !control
             _state.update {
-                it.copy(connecting = false, streaming = true, controlling = owned, error = null)
+                it.copy(connecting = false, streaming = true, controlling = false, error = null)
             }
             val reader = exec.inputStream.bufferedReader(Charsets.UTF_8)
             while (currentCoroutineContext().isActive && gen == generation) {
@@ -330,7 +409,7 @@ class PaneStream(
                 val chunk = parseFrameLine(line) ?: continue
                 chunk.cols?.let { width ->
                     chunk.rows?.let { height ->
-                        if (originalCols == 0 && width > 0 && height > 0) {
+                        if (originalCols == 0 && !sizeLocked && width > 0 && height > 0) {
                             originalCols = width
                             originalRows = height
                         }
@@ -340,17 +419,27 @@ class PaneStream(
                 buffer.feed(chunk.bytes)
                 dirty = true
                 frames++
+                if (!controlTried) {
+                    controlTried = true
+                    sizeLocked = true
+                    val owned = openControlChannel(opened, gen)
+                    if (owned && gen == generation) _state.update { it.copy(controlling = true) }
+                }
             }
             val status = runCatching { exec.exitStatus }.getOrDefault(-1)
             if (gen == generation) {
-                // An exit code with no frame at all is the CLI saying "no such subcommand" (a host
-                // running an older Herdr), not a transient failure: retrying would burn battery and
-                // hide the fact that this pane can only be polled.
+                // A positive exit code, or an unknown-subcommand message, with no frame at all is
+                // the CLI saying "no such subcommand" (a host running an older Herdr): retrying
+                // would burn battery and hide that this pane can only be polled. JSch reports -1
+                // until the exit-status message arrives, so -1 is just a dropped stream.
+                val text = stderr.text()
+                val unsupported = streamIsUnsupported(frames, status, text)
                 _state.update {
                     it.copy(
                         streaming = false,
                         controlling = false,
-                        unsupported = frames == 0 && status != 0,
+                        unsupported = unsupported,
+                        error = text.takeIf { message -> message.isNotEmpty() } ?: it.error,
                     )
                 }
             }
@@ -407,7 +496,7 @@ class PaneStream(
         }
         return try {
             exec.setCommand(controlCommand())
-            val errors = ByteArrayOutputStream()
+            val errors = CappedErrorSink()
             exec.setErrStream(errors)
             val pipe = PipedInputStream(STDIN_PIPE_BYTES)
             val sink = PipedOutputStream(pipe)
@@ -417,15 +506,31 @@ class PaneStream(
                 runCatching { exec.disconnect() }
                 return false
             }
+            val queue = Channel<WriteRequest>(CONTROL_QUEUE_LINES)
             controlChannel = exec
             controlStdin = sink
+            controlPipe = pipe
             controlErrors = errors
+            controlQueue = queue
+            writerJob = scope.launch(Dispatchers.IO) { runWriter(queue, sink) }
             drainJob = scope.launch(Dispatchers.IO) {
                 val scratch = ByteArray(8 * 1024)
                 val stream = exec.inputStream
                 while (currentCoroutineContext().isActive && gen == generation) {
                     val read = runCatching { stream.read(scratch) }.getOrDefault(-1)
                     if (read < 0) break
+                }
+                // The CLI closed the control channel. When that was not our own release, input is
+                // no longer reaching the pane: say so, with whatever the CLI said on stderr.
+                if (gen == generation && !releasing) {
+                    queue.close()
+                    val reason = errors.text()
+                    _state.update {
+                        it.copy(
+                            controlling = false,
+                            error = reason.takeIf { text -> text.isNotEmpty() } ?: it.error,
+                        )
+                    }
                 }
             }
             true
@@ -435,6 +540,28 @@ class PaneStream(
         } catch (failure: Exception) {
             runCatching { exec.disconnect() }
             false
+        }
+    }
+
+    /** The only code that touches [sink]: lines are written in order, each acknowledged. */
+    private suspend fun runWriter(queue: Channel<WriteRequest>, sink: PipedOutputStream) {
+        try {
+            for (request in queue) {
+                val written = try {
+                    sink.write(request.bytes)
+                    sink.flush()
+                    true
+                } catch (_: IOException) {
+                    false
+                }
+                request.ack.complete(written)
+                if (!written) break
+            }
+        } finally {
+            queue.close()
+            while (true) queue.tryReceive().getOrNull()?.ack?.complete(false) ?: break
+            // EOF on stdin is how the CLI learns it should exit after its release line.
+            runCatching { sink.close() }
         }
     }
 
@@ -540,10 +667,56 @@ class PaneStream(
         const val FRAME_MILLIS = 33L
         const val CONNECT_TIMEOUT_MILLIS = 12_000
         const val STDIN_PIPE_BYTES = 8 * 1024
+        const val CONTROL_QUEUE_LINES = 64
+        const val WRITE_TIMEOUT_MILLIS = 5_000L
+        const val RELEASE_WAIT_MILLIS = 500L
+        const val RELEASE_POLL_MILLIS = 25L
         const val SCROLLBACK_LINES = 5_000
         const val DEFAULT_BINARY = "herdr"
     }
 }
+
+private const val MAX_STDERR_BYTES = 4 * 1024
+
+/** Keeps the first few KB of a channel's stderr: enough to show the CLI's message, never unbounded. */
+internal class CappedErrorSink(private val limit: Int = MAX_STDERR_BYTES) : OutputStream() {
+    private val buffer = ByteArrayOutputStream()
+
+    @Synchronized
+    override fun write(b: Int) {
+        if (buffer.size() < limit) buffer.write(b)
+    }
+
+    @Synchronized
+    override fun write(b: ByteArray, off: Int, len: Int) {
+        val room = limit - buffer.size()
+        if (room > 0) buffer.write(b, off, minOf(len, room))
+    }
+
+    @Synchronized
+    fun text(): String = buffer.toString(Charsets.UTF_8.name()).trim()
+}
+
+/** True when the CLI's stderr says the subcommand itself does not exist. */
+internal fun mentionsUnknownCommand(stderr: String): Boolean {
+    val text = stderr.lowercase()
+    return UNKNOWN_COMMAND_MARKERS.any { it in text }
+}
+
+private val UNKNOWN_COMMAND_MARKERS = listOf(
+    "unknown subcommand",
+    "unknown command",
+    "unrecognized subcommand",
+    "unrecognized command",
+)
+
+/**
+ * A stream that ended before its first frame is "this host can only be polled" only when the CLI
+ * really failed: a positive exit status, or a message that names an unknown command. JSch reports
+ * -1 until the exit-status message arrives, so -1 is a dropped connection, not a verdict.
+ */
+internal fun streamIsUnsupported(frames: Int, status: Int, stderr: String): Boolean =
+    frames == 0 && (status > 0 || mentionsUnknownCommand(stderr))
 
 /** Record keys the CLI has been seen to use for the payload, in the order we try them. */
 private val PAYLOAD_KEYS = listOf("data", "bytes", "frame", "chunk")
