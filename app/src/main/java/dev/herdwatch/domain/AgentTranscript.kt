@@ -46,6 +46,14 @@ data class Transcript(
     val turns: List<Turn>,
     val source: String,
     val failure: String? = null,
+    /**
+     * Whether this reading reached the beginning of the log.
+     *
+     * The log is read from its tail, so the first turn on screen is usually not the agent's first
+     * turn. Only a reading that came back shorter than the window it asked for proves the reader
+     * has arrived at the start; a full window may or may not have cut one.
+     */
+    val whole: Boolean = false,
 ) {
     val isEmpty: Boolean get() = turns.isEmpty()
 

@@ -32,7 +32,7 @@ object TranscriptParser {
      *   simply fails to parse and is dropped.
      * @param source human-readable origin, shown in the page header.
      */
-    fun parse(text: String, source: String): Transcript {
+    fun parse(text: String, source: String, whole: Boolean = false): Transcript {
         val turns = ArrayList<Turn>()
         for (line in text.lineSequence()) {
             val trimmed = line.trim()
@@ -41,9 +41,9 @@ object TranscriptParser {
             readRow(obj)?.let(turns::addAll)
         }
         return if (turns.isEmpty()) {
-            Transcript(emptyList(), source, failure = "日志里没有可读的对话")
+            Transcript(emptyList(), source, failure = "日志里没有可读的对话", whole = whole)
         } else {
-            Transcript(turns, source)
+            Transcript(turns, source, whole = whole)
         }
     }
 

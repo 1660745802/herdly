@@ -614,13 +614,20 @@ class HerdRepository internal constructor(
      *
      * @param ref the session the pane reported; null when it reported none.
      */
-    suspend fun readTranscript(hostId: String, ref: TranscriptSource.Ref?, cwd: String?): Transcript {
+    suspend fun readTranscript(
+        hostId: String,
+        ref: TranscriptSource.Ref?,
+        cwd: String?,
+        maxBytes: Int = TRANSCRIPT_BYTES,
+    ): Transcript {
         if (ref == null) return Transcript(emptyList(), "", failure = "这个 agent 没有报告会话文件")
-        val command = TranscriptSource.commandFor(ref, cwd, TRANSCRIPT_BYTES)
+        val command = TranscriptSource.commandFor(ref, cwd, maxBytes)
             ?: return Transcript(emptyList(), ref.value, failure = "还不认识 ${ref.agent} 的会话日志格式")
         return try {
-            useHost(hostId) { it.execCaptured(command, TRANSCRIPT_BYTES, capTail = false) }.let { out ->
-                TranscriptParser.parse(out, ref.value)
+            useHost(hostId) { it.execCaptured(command, maxBytes, capTail = false) }.let { out ->
+                // A log shorter than the window came whole, which is the only evidence that the
+                // reader has reached its beginning; a full window may or may not have cut one.
+                TranscriptParser.parse(out, ref.value, whole = out.length.toLong() < maxBytes)
             }
         } catch (t: Throwable) {
             Transcript(emptyList(), ref.value, failure = "读取会话日志失败：${dev.herdwatch.data.humanize(t)}")

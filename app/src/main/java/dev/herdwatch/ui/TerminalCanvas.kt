@@ -2,6 +2,8 @@ package dev.herdwatch.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -68,6 +70,15 @@ internal fun TerminalCanvas(
     modifier: Modifier = Modifier,
     /** Vertical position in rows: whole rows plus a fraction, so a drag moves without snapping. */
     scrollRows: Float = 0f,
+    /**
+     * A vertical drag asks for a new row position; the page owns the value.
+     *
+     * A terminal is scrolled more than anything else in this app, and a canvas has no scrollable
+     * container to attach one to: the grid paints the rows the page hands it, so the page is the
+     * only one that can move them. Without this the grid was a picture of a terminal — readable
+     * while the tail happened to be the part you wanted, and immovable otherwise.
+     */
+    onScrollRows: ((Float) -> Unit)? = null,
     /** True while the reader is following the tail; drawn as a hairline so the state is visible. */
     following: Boolean = true,
     onScanner: (GlyphScanner) -> Unit = {},
@@ -97,9 +108,10 @@ internal fun TerminalCanvas(
     /**
      * Open on the rightmost columns instead of the leftmost.
      *
-     * A pane is wide because the host's terminal is wide; the reader is looking for the end of a
-     * line — where an answer begins, where an error finishes — and on a phone that end is the part
-     * a left-aligned first paint hides behind the edge. Vertical position is untouched.
+     * Only for a pane laid out at its own width, where the reader is looking for the end of a line
+     * and a left-aligned first paint would hide it. A re-flowed page has nothing off the right edge:
+     * its lines were wrapped to the viewport, so landing there shows the wrong half of every line
+     * and the first thing a reader saw was text that started mid-word.
      */
     scrollToEnd: Boolean = false,
     /**
@@ -193,7 +205,21 @@ internal fun TerminalCanvas(
         }
         LaunchedEffect(scanner) { onScanner(scanner) }
 
-        val gestureModifier = if (onTap != null || onDoubleTap != null) {
+        // Two detectors, in this order: the vertical drag swallows a drag before the tap detector
+        // can turn the end of a scroll into a tap, which used to type into the pane whenever the
+        // reader stopped a flick over the grid. A drag moves by the finger's own distance in rows,
+        // so the content tracks the thumb instead of jumping a row per event.
+        val dragModifier = if (onScrollRows != null) {
+            Modifier.pointerInput(metrics, scrollRows) {
+                detectVerticalDragGestures { change, dragAmount ->
+                    change.consume()
+                    onScrollRows(scrollRows - dragAmount / metrics.rowHeight)
+                }
+            }
+        } else {
+            Modifier
+        }
+        val tapModifier = if (onTap != null || onDoubleTap != null) {
             Modifier.pointerInput(metrics, scrollRows) {
                 detectTapGestures(
                     onTap = { offset ->
@@ -207,12 +233,16 @@ internal fun TerminalCanvas(
         } else {
             Modifier
         }
+        val gestureModifier = dragModifier.then(tapModifier)
 
+        // The gestures wrap the scroller, not the other way round. A scrollable container consumes
+        // vertical drags as soon as it is an ancestor of the pointer, so a drag detector placed
+        // inside it never saw a finger move up or down at all.
         Box(
             Modifier
                 .fillMaxSize()
-                .horizontalScroll(hScroll)
-                .then(gestureModifier),
+                .then(gestureModifier)
+                .horizontalScroll(hScroll),
         ) {
             Canvas(Modifier.width(gridWidth).fillMaxSize()) {
                 drawGrid(

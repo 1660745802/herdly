@@ -347,10 +347,11 @@ fun reflow(rows: List<GridRow>, width: Int): List<GridRow> {
                 if (runEnd <= offset) continue
                 if (runStart >= end) break
                 val from = maxOf(runStart, offset)
-                // A wide glyph straddling the break is dropped rather than split in half: half a
-                // character pastes as mojibake, which reads as corruption instead of a wrap.
-                val to = if (runEnd <= end) runEnd else break
-                if (to <= from) break
+                // Stop the cut at the break. A wide glyph straddling it is left for the next row
+                // rather than split in half (half a character pastes as mojibake), but the run
+                // itself keeps going on that next row: this row simply ends here.
+                val to = minOf(runEnd, end)
+                if (to <= from) continue
                 val slice = sliceCells(run, from, to)
                 if (slice.text.isNotEmpty()) {
                     runs.add(GridRun(col = from - offset, cells = to - from, text = slice.text, style = run.style))
@@ -373,23 +374,16 @@ fun reflow(rows: List<GridRow>, width: Int): List<GridRow> {
 private fun sliceCells(run: GridRun, from: Int, to: Int): GridRun {
     val sb = StringBuilder()
     var col = run.col
-    for (ch in run.text) {
-        val cells = if (isWide(ch)) 2 else 1
+    var i = 0
+    while (i < run.text.length) {
+        val cp = run.text.codePointAt(i)
+        val cells = cellWidth(cp)
         val start = col
         col += cells
-        if (col <= from || start >= to) continue
         // Only whole glyphs are kept; a glyph half inside the range would be a broken character.
-        if (start >= from && col <= to) sb.append(ch)
+        if (col > from && start < to && start >= from && col <= to) sb.appendCodePoint(cp)
+        i += Character.charCount(cp)
     }
     return GridRun(col = from, cells = to - from, text = sb.toString(), style = run.style)
 }
-
-private fun isWide(ch: Char): Boolean =
-    ch.code in 0x1100..0x115F ||
-        ch.code in 0x2E80..0xA4CF ||
-        ch.code in 0xAC00..0xD7A3 ||
-        ch.code in 0xF900..0xFAFF ||
-        ch.code in 0xFE30..0xFE6F ||
-        ch.code in 0xFF00..0xFF60 ||
-        ch.code in 0xFFE0..0xFFE6
 }

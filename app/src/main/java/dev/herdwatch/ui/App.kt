@@ -282,6 +282,7 @@ fun HerdwatchRoot(vm: AppViewModel) {
                             // read already in flight (`historyFailed` gates it), while an explicit
                             // tap means "try now" and supersedes it.
                             onLoadMoreHistory = { vm.loadMoreHistory() },
+                            onLoadMoreChat = { vm.loadMoreChat() },
                             onLoadOlder = { vm.loadMoreHistory(force = true) },
                             onReadingPosition = vm::rememberReadingPosition,
                             onChoose = vm::choose,

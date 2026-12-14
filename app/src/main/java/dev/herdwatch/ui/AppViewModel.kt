@@ -54,6 +54,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 
@@ -103,6 +104,17 @@ data class DetailState(
     val transcriptLoading: Boolean = false,
     /** When the conversation on screen was read. 0 means nothing has been read yet. */
     val transcriptReadAt: Long = 0L,
+    /**
+     * How much of the end of the log the reading on screen covers.
+     *
+     * A session log is append-only, and the conversation view paints its tail; "the reader scrolled
+     * to the top" therefore means "read a longer tail". This is the window behind what is on screen,
+     * so a failed wider read re-asks with the width that last worked instead of growing the request
+     * that just failed.
+     */
+    val transcriptBytes: Int = 262_144,
+    /** True once a reading came back shorter than its window, so the top really is the top. */
+    val transcriptEnded: Boolean = false,
     /** Whether the reader asked to see the agent's reasoning; off by default, it is not the answer. */
     val showThinking: Boolean = false,
     /** Which reading of the pane the reader chose. Reset to terminal for panes with no agent. */
@@ -202,6 +214,9 @@ private var nextSendId: Long = 1
  * has nothing older) and a failed read (the retry row appears and the reader decides).
  */
 private const val MAX_HISTORY_LINES = 1_000_000
+
+/** The widest a conversation read may grow. A log this big is not a conversation to scroll. */
+private const val MAX_TRANSCRIPT_BYTES = 16 * 1024 * 1024
 
 class AppViewModel(
     private val repository: HerdRepository,
@@ -1277,10 +1292,15 @@ class AppViewModel(
             return
         }
         updateDetail(page) { it.copy(transcriptLoading = true) }
-        transcriptJob?.cancel()
-        transcriptJob = viewModelScope.launch {
+        val read = transcriptJob
+        read?.cancel()
+        // A coroutine whose parent was cancelled must not go on to publish: `cancel()` asks a
+        // suspending read to stop, but a read that has already returned satisfies `join()` without
+        // the body ever observing the cancellation, and the update that followed then ran against a
+        // page the reader had left. `isActive` is the question that answer actually needs.
+        val job = viewModelScope.launch {
             val result = try {
-                Result.success(repository.readTranscript(agent.hostId, ref, pane?.cwd ?: agent.cwd))
+                Result.success(repository.readTranscript(agent.hostId, ref, pane?.cwd ?: agent.cwd, detail.transcriptBytes))
             } catch (e: kotlinx.coroutines.CancellationException) {
                 // Leaving the page cancels the read. That is not an error the reader caused, and
                 // reporting it would put a failure notice on the terminal they went back to.
@@ -1288,17 +1308,39 @@ class AppViewModel(
             } catch (e: Exception) {
                 Result.failure(e)
             }
-            if (!matches(page) || page.agentKey != agent.key) return@launch
+            if (!isActive || !matches(page) || page.agentKey != agent.key) return@launch
             // A failed read must still lower the flag: the follow tick skips while it is up, so one
             // lost read would silently stop the conversation from ever updating again.
             updateDetail(page) {
                 it.copy(
                     transcript = result.getOrNull() ?: it.transcript,
                     transcriptLoading = false,
+                    // Only a successful reading may claim the top of the log: a failed wider read
+                    // that lowered the flag would end history on evidence that never arrived.
+                    transcriptEnded = result.getOrNull()?.whole ?: it.transcriptEnded,
                     transcriptReadAt = if (result.isSuccess) System.currentTimeMillis() else it.transcriptReadAt,
                 )
             }
         }
+        transcriptJob = job
+    }
+
+    /**
+     * Reads further back in the agent's own session log.
+     *
+     * The log is only ever read from its tail, so "older" is a wider window over the same file: each
+     * reading is a superset of the last, and the conversation view keeps its place because the page
+     * re-anchors on the item it was showing. A reading that came back whole means the reader has
+     * reached the agent's first turn, and the page stops asking.
+     */
+    fun loadMoreChat() {
+        val detail = _ui.value.detail
+        if (detail.transcriptLoading || detail.transcriptEnded) return
+        if (detail.transcript == null) return loadTranscript()
+        val next = (detail.transcriptBytes * 2).coerceAtMost(MAX_TRANSCRIPT_BYTES)
+        if (next == detail.transcriptBytes) return
+        updateDetail(ticket() ?: return) { it.copy(transcriptBytes = next) }
+        loadTranscript(force = true)
     }
 
     private fun loadPane(agent: Agent, quiet: Boolean = false, history: Boolean = false) {

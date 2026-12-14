@@ -277,6 +277,8 @@ fun AgentScreen(
     onLoadMoreHistory: () -> Unit = {},
     /** Same request, but the reader asked for it: retries a failed read instead of staying quiet. */
     onLoadOlder: () -> Unit = onLoadMoreHistory,
+    /** Same request for the conversation view, whose history is its own log, not the screen. */
+    onLoadMoreChat: () -> Unit = {},
     /** Answers whatever selector the pane is drawing (permissions, diffs, pickers). */
     onChooseScreenRow: (ScreenMenu, Int) -> Unit = { _, _ -> },
     onReadingPosition: (String, ReadingPosition) -> Unit,
@@ -424,7 +426,10 @@ fun AgentScreen(
     }
     val liveText = remember(liveSnapshot?.revision) { liveSnapshot?.let(::paneDumpText) }
     val visibleText = remember(detail.text, liveText) { liveText ?: trimTrailingSpaces(detail.text) }
-    val gridScroll = rememberScrollState()
+    // The reader's row. A plain float, not a ScrollState: the grid is a Canvas with no scrollable
+    // container to attach one to, so there was nothing to scroll it — the only writers were the
+    // follow below, which is why the page could not be dragged at all.
+    var gridRows by remember(agent.key) { mutableFloatStateOf(0f) }
     // How many columns live off each edge of the viewport. Real agent screens are 100+ columns
     // wide and a portrait phone shows about 40, so this is the normal case, not the exception:
     // without a cue the grid reads as cut off rather than scrollable.
@@ -441,35 +446,32 @@ fun AgentScreen(
     // screen, which stays true across a resize, the IME, or a snapshot that shrank. The grid reports
     // its own ceiling because only it knows the measured row height.
     var gridMaxScroll by remember(agent.key) { mutableFloatStateOf(0f) }
+    // Rows the reader added by dragging up. The reader's intent is "add this many older rows above
+    // what I am reading", because the content itself is re-read at its tail: a fixed row index would
+    // point at different text one poll later. Every new snapshot shifts the visible rows down by the
+    // rows that appeared at the top, and this offset is what keeps the reader's line on the line.
+    var anchorRows by remember(agent.key) { mutableFloatStateOf(0f) }
     // The row the reader thinks of as "the bottom": the end of the pane's content, which is the end
     // of what was read, since rows the host padded onto its viewport are still rows this pane
     // occupies. Aimed at the last INKED row instead, the bottom third of the page stayed empty and
-    // the newest output sat in the middle. When the follow must wait, the list stays where it is.
-    val followTarget = {
-        followTargetPx(
-            rowCount = gridScanner?.rowCount,
-            rowsOnScreen = gridScanner?.rowsOnScreen ?: 0,
-            rowHeightPx = gridScanner?.rowHeightPx() ?: 1,
-            maxValue = gridScroll.maxValue,
-            followCeiling = gridMaxScroll.toInt(),
-        ) ?: gridScroll.value.toInt()
+    // the newest output sat in the middle.
+    val bottomRow = {
+        val scanner = gridScanner
+        if (scanner == null) gridMaxScroll
+        else (scanner.rowCount - scanner.rowsOnScreen - 1).coerceAtLeast(0).toFloat()
+    }
+    fun stopFollowing() {
+        if (stickToBottom) {
+            stickToBottom = false
+            // Whatever the follow had revealed is now the reader's place; start the anchor from
+            // where the screen actually is, not from where the follow was aiming.
+            anchorRows = (bottomRow() - gridRows).coerceAtLeast(0f)
+        }
     }
     LaunchedEffect(pendingScroll) {
         val target = pendingScroll ?: return@LaunchedEffect
-        gridScroll.scrollTo(target.toInt())
+        gridRows = target.toInt().toFloat()
         pendingScroll = null
-    }
-    // Dragging away from the tail stops the following; scrolling back to it resumes. Only a real
-    // drag flips it, so the page's own jump above cannot switch follow off underneath the reader.
-    LaunchedEffect(gridScroll) {
-        snapshotFlow { gridScroll.isScrollInProgress to gridScroll.value }
-            .collect { (dragging, value) ->
-                val atBottom = value >= followTarget() - 2
-                when {
-                    dragging -> stickToBottom = atBottom
-                    atBottom -> if (!stickToBottom) unseenOutput = false
-                }
-            }
     }
     LaunchedEffect(agent.key, detail.text, detail.loadedAt) {
         // The first snapshot on re-entry establishes a baseline; display-only changes must not
@@ -488,14 +490,20 @@ fun AgentScreen(
     // tail is the content's own last line and the empty rows below it are honest padding.
     LaunchedEffect(gridMaxScroll, stickToBottom, gridScanner) {
         if (!stickToBottom) return@LaunchedEffect
-        // A ceiling in rows means nothing until the list has been measured against this content:
-        // `gridMaxScroll` survives a snapshot that changes the row count, so asking to scroll to last
-        // read's bottom before the new one is measured sends the list past the end of the grid and
-        // leaves a blank page. Until the ceiling catches up with what the canvas holds, the follow
-        // waits — one frame, not a state the reader ever sees.
-        val target = followTarget()
-        if (gridScroll.maxValue > 0 && target > gridScroll.maxValue + 2) return@LaunchedEffect
-        if (kotlin.math.abs(gridScroll.value - target) > 2) gridScroll.scrollTo(target)
+        val target = bottomRow()
+        // A row index means nothing until the grid has been measured against this content, and the
+        // ceiling arrives one frame after the rows do. Asking for the bottom before then sent the
+        // screen past the end of the grid, which paints nothing at all: a working agent's terminal
+        // read as a black page. One frame of waiting is invisible; a blank screen is not.
+        if (gridMaxScroll > 0f && target > gridMaxScroll + 1f) return@LaunchedEffect
+        if (kotlin.math.abs(gridRows - target) > 0.5f) gridRows = target
+    }
+    // The reader is not following, so their place is their own: hold it as a distance from the
+    // bottom, which is the one number that survives a snapshot that grows, shrinks, or re-wraps.
+    LaunchedEffect(gridRows, anchorRows, stickToBottom) {
+        if (stickToBottom) return@LaunchedEffect
+        val target = (bottomRow() - anchorRows).coerceIn(0f, gridMaxScroll.coerceAtLeast(0f))
+        if (kotlin.math.abs(gridRows - target) > 0.5f) gridRows = target
     }
     // A working agent is the one case where a three-second gap is visible: the pane is scrolling
     // and the page looks stuck. An idle pane does not deserve a round trip a second, so the cadence
@@ -892,6 +900,9 @@ fun AgentScreen(
                 // not when the page recomposes, so the pill does not tick without a new read.
                 readAt = detail.transcriptReadAt,
                 onRefresh = onReloadChat,
+                // The log is read from its tail, so "older" means "fetch a longer tail" - the same
+                // idea as the terminal's history, one window per page.
+                onLoadOlder = onLoadMoreChat,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
         }
@@ -959,8 +970,32 @@ fun AgentScreen(
                                 // the grid until the agent's own layout is on screen at once. Below the
                                 // legible floor the canvas stops shrinking and pans instead.
                                 fontSize = TerminalUiState.DEFAULT_FONT_SIZE,
+                                // Re-flowed lines were wrapped to this viewport, so there is
+                                // nothing past the right edge to open on: landing there showed the
+                                // second half of every line first.
+                                scrollToEnd = rawLayout,
                                 modifier = Modifier.padding(bottom = chipLane),
-                                scrollRows = gridScroll.value.toFloat(),
+                                scrollRows = gridRows,
+                                onScrollRows = { target ->
+                                    // A drag is the reader taking the page: follow stops, and the
+                                    // place they land becomes the anchor every later snapshot is
+                                    // measured against.
+                                    if (stickToBottom) {
+                                        stickToBottom = false
+                                    }
+                                    gridRows = target.coerceIn(0f, gridMaxScroll.coerceAtLeast(target))
+                                    anchorRows = (bottomRow() - gridRows).coerceAtLeast(0f)
+                                    // Holding at the top is the clearest signal that the reader
+                                    // wants what is above it. The view model guards the request
+                                    // (in flight, already ended, just failed), so asking on every
+                                    // frame of a held drag costs one read, not one per frame.
+                                    if (gridRows <= 1f) onLoadMoreHistory()
+                                    if (kotlin.math.abs(gridRows - bottomRow()) <= 1f) {
+                                        stickToBottom = true
+                                        unseenOutput = false
+                                        anchorRows = 0f
+                                    }
+                                },
                                 following = stickToBottom,
                                 onScanner = { gridScanner = it },
                                 onMaxScrollRows = { gridMaxScroll = it },

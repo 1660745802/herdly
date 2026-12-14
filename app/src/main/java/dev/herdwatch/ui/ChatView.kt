@@ -28,6 +28,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,6 +84,8 @@ internal fun ChatView(
     /** When this reading was taken, so the pill cites a fact instead of promising a behaviour. */
     readAt: Long = 0L,
     onRefresh: () -> Unit,
+    /** Fetch more of the session log than the tail currently on screen. */
+    onLoadOlder: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val turns = transcript?.turns.orEmpty()
@@ -102,14 +107,34 @@ internal fun ChatView(
     val open = remember(transcript?.source) { mutableStateMapOf<Int, Boolean>() }
     val state = rememberLazyListState()
 
+    // The conversation opens where a reader wants it: the newest turn. Jumping before the list has
+    // been laid out was the reason it opened at the top — the item count exists on the first frame,
+    // the item heights do not, so `animateScrollToItem(last)` had nothing to measure against and
+    // the list stayed at index 0.
+    var settled by remember(transcript?.source) { mutableStateOf(false) }
+    LaunchedEffect(visible.size, state.layoutInfo.totalItemsCount) {
+        if (!settled && state.layoutInfo.totalItemsCount > 0) {
+            state.scrollToItem(visible.lastIndex.coerceAtLeast(0))
+            settled = true
+        }
+    }
     // A live agent keeps appending. Follow only when the reader is already at the end: pulling a
     // reader back to the bottom while they are reading an earlier turn is the reason chat views get
     // closed.
     LaunchedEffect(visible.size) {
+        if (!settled) return@LaunchedEffect
         val atEnd = state.layoutInfo.visibleItemsInfo.lastOrNull()?.index?.let {
             it >= visible.lastIndex
         } ?: true
         if (atEnd && visible.isNotEmpty()) state.animateScrollToItem(visible.lastIndex)
+    }
+    // Reaching the top is the request for what is above it. `onLoadOlder` is guarded by the view
+    // model, so asking on every frame a held list sits at index 0 costs one read, not one per frame.
+    LaunchedEffect(state, visible.size) {
+        snapshotFlow {
+            val info = state.layoutInfo
+            info.visibleItemsInfo.firstOrNull()?.index == 0 && info.visibleItemsInfo.isNotEmpty()
+        }.collect { atTop -> if (atTop && settled) onLoadOlder() }
     }
 
     Box(modifier.fillMaxSize()) {
