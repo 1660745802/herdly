@@ -89,8 +89,7 @@ fun HostsScreen(
     onTerminal: (String) -> Unit,
     onManage: (String) -> Unit,
     onOpenHelp: () -> Unit,
-    // Host whose SSH session is still alive in this process. Sessions outlive the page now, so the
-    // card can say 「回到终端」 instead of pretending nothing is running.
+    // Host whose SSH session is still alive in this process.
     liveSessions: Set<String> = emptySet(),
     // Every session the process holds, ended ones included: a shell that exited is still holding
     // its scrollback, and the only way to end one used to be the app's own overflow menu.
@@ -170,7 +169,7 @@ fun HostsScreen(
                         .minByOrNull { urgencyOf(it.status) }
                         ?.status,
                     modifier = animateItemMotion(),
-                    liveSession = runtime.host.id in liveSessions,
+
                     onTerminal = { onTerminal(runtime.host.id) },
                     onManage = { onManage(runtime.host.id) },
                     onReconnect = { onReconnect(runtime.host.id) },
@@ -337,7 +336,7 @@ private fun KeyFingerprint(caption: String, value: String) {
 private fun HostCard(
     runtime: HostRuntime,
     mostUrgent: AgentStatus? = null,
-    liveSession: Boolean = false,
+
     modifier: Modifier = Modifier,
     onTerminal: () -> Unit,
     onManage: () -> Unit,
@@ -547,10 +546,11 @@ private fun HostCard(
                 } else {
                     NeoButton(
                         label = stringResource(
-                            // The card row also carries 会话 and a chevron; "Open terminal" ellipsised
-                            // to "Open t…" in English, so this slot uses the short label while the
-                            // structure panel keeps the full sentence.
-                            if (liveSession) R.string.hosts_resume_terminal else R.string.hosts_open_terminal_card,
+                            // One verb for one action. This row used to say 「回到终端」 for a live
+                            // session and 「打开终端」 for a fresh one — the same act, two names, on
+                            // two cards of the same page. The row also carries 会话 and a chevron, so
+                            // the label stays short enough for English not to ellipsise.
+                            R.string.hosts_open_terminal_card,
                         ),
                         onClick = onTerminal,
                         tone = NeoButtonTone.Primary,

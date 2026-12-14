@@ -179,8 +179,17 @@ data class Spacing(
  * tag. Two screens, one set of numbers.
  */
 object PageBarSpec {
-    val start = DsSpace.xxs
-    val end = DsSpace.xs
+    /**
+     * Same gutter as the shared [NeoPageHeader].
+     *
+     * This bar used to start at 2dp — a back button 14dp left of where the same button sits on
+     * every other page, so stepping between pages moved the chevron. A pushed page's chrome should
+     * be in one place even when the page builds its own bar for a dark background.
+     */
+    // The default gutter, spelled out: a pushed page must not move its back button when the
+    // reader has not asked for denser spacing.
+    val start = DsSpace.l
+    val end = 4.dp
     val top = DsSpace.xs
     val gap = DsSpace.s
 }

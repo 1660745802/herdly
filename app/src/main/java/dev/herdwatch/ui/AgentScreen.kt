@@ -665,7 +665,9 @@ fun AgentScreen(
         Column(Modifier.fillMaxWidth().weight(1f)) {
         // Even in extreme landscape there must be a way back and a visible mode label.
         if (minimal) Row(
-            Modifier.fillMaxWidth().padding(horizontal = DsSpace.xs),
+            // Extreme landscape uses the same gutter as the normal bar: a mode that reflows the
+            // page must not also move the back button.
+            Modifier.fillMaxWidth().padding(start = PageBarSpec.start, end = PageBarSpec.end),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             NeoIconButton(
@@ -673,7 +675,7 @@ fun AgentScreen(
                 onClick = onBack,
                 contentDescription = stringResource(R.string.agent_cd_back),
             )
-            Text(agent.name, style = DsTypography.headline, color = colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            Text(agent.name, style = DsTypography.title, color = colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f).semantics { heading() })
             NeoModeTag(stringResource(if (paneOnly) R.string.mode_shell_tag else R.string.mode_agent_tag))
             overflowMenu()
@@ -688,9 +690,12 @@ fun AgentScreen(
                 contentDescription = stringResource(R.string.agent_cd_back),
             )
             Column(Modifier.weight(1f)) {
-                // Same title style as the terminal bar: one page-header size for every pushed page,
-                // so moving between an agent and its shell does not change the type ramp.
-                Text(agent.name, style = DsTypography.headline, color = colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                // Same size as the SSH terminal's title and one step under the inbox's: a pushed
+                // page names itself in the same voice everywhere. The name is long and the back
+                // button is beside it, so it stays at title size rather than display size, but it no
+                // longer picks its own type ramp — that is how this page and the terminal drifted
+                // apart in the first place.
+                Text(agent.name, style = DsTypography.title, color = colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.fillMaxWidth().semantics { heading() })
                 // The second line exists only when it has something to say. An idle agent page was
                 // drawing an empty row: the status word is omitted for IDLE, no age is shown for

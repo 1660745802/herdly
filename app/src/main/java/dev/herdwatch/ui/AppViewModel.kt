@@ -1243,11 +1243,15 @@ class AppViewModel(
     }
 
     /**
-     * The conversation side of the page, read on demand.
+     * The conversation side of the page.
      *
-     * Only ever fetched when the reader asks: the terminal stream already costs one channel per
-     * page, and a chat nobody opened must not add a second. A failure is kept on the state (with
-     * its reason) rather than raised, because the terminal behind it is still perfectly usable.
+     * Fetched when the reader opens 对话 and then once per poll for as long as it is open: the
+     * terminal stream already costs one channel per page, so a chat nobody opened must not add a
+     * second. A failure is kept on the state (with its reason) rather than raised, because the
+     * terminal behind it is still perfectly usable.
+     *
+     * The read is cancelled when the page closes or the next tick supersedes it; a cancelled read
+     * is not a failure, so it neither reports an error nor lands in the caller's completion.
      */
     fun loadTranscript(force: Boolean = false) {
         val page = ticket() ?: return
@@ -1273,7 +1277,15 @@ class AppViewModel(
         updateDetail(page) { it.copy(transcriptLoading = true) }
         transcriptJob?.cancel()
         transcriptJob = viewModelScope.launch {
-            val result = runCatching { repository.readTranscript(agent.hostId, ref, pane?.cwd ?: agent.cwd) }
+            val result = try {
+                Result.success(repository.readTranscript(agent.hostId, ref, pane?.cwd ?: agent.cwd))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                // Leaving the page cancels the read. That is not an error the reader caused, and
+                // reporting it would put a failure notice on the terminal they went back to.
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
             if (!matches(page) || page.agentKey != agent.key) return@launch
             // A failed read must still lower the flag: the follow tick skips while it is up, so one
             // lost read would silently stop the conversation from ever updating again.

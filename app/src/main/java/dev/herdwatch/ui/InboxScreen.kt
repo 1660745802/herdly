@@ -258,6 +258,9 @@ fun InboxScreen(
             },
         )
 
+        // The chip lane is a page block, not part of the title: it used to sit flush under the
+        // subtitle, so the first host card's rim showed right beneath it and the page opened with
+        // two things touching. The gap says the chips and the list are separate blocks.
         if (ui.repo.hosts.size > 1) {
             HostStrip(
                 hosts = ui.repo.hosts,
@@ -1180,7 +1183,12 @@ private fun HostStrip(
 ) {
     val colors = ds()
     LazyRow(
-        Modifier.fillMaxWidth(),
+        // Top and bottom gaps are the page's block rhythm: the lane is a block between the title
+        // and the queue, and when it sat flush against the queue's first card the two read as one
+        // surface with a stray arc across it.
+        Modifier.fillMaxWidth().padding(top = DsSpace.xs, bottom = spacing().block),
+        // A chip row scrolls edge to edge on purpose: the gutter lives in the content padding so a
+        // half-scrolled chip can slide out under the screen edge instead of stopping at a margin.
         contentPadding = PaddingValues(horizontal = spacing().gutter),
         horizontalArrangement = Arrangement.spacedBy(DsSpace.s),
     ) {
