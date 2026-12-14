@@ -32,10 +32,40 @@ interface HostConnection : AutoCloseable {
     val activeAddress: String?
         get() = null
     val isConnected: Boolean
+
+    /**
+     * Bridge features learned so far, or null before the first `ping`.
+     *
+     * Lives on the connection rather than in the UI because it describes *this* host's bridge
+     * version, and a second host on another version must not inherit the first one's answer.
+     */
+    val capabilities: BridgeCapabilities?
+        get() = null
+
     fun updateConfig(updated: HostConfig)
     suspend fun connect()
     suspend fun ping(): Pair<String?, Int?>
     suspend fun snapshot(): Snapshot
+
+    /** Probes the optional bridge surface once; see [BridgeCapabilities]. */
+    suspend fun probeCapabilities(): BridgeCapabilities = capabilities ?: BridgeCapabilities()
+
+    /** Whether the bridge takes [key] by name; raw bytes work regardless, so callers may skip. */
+    suspend fun probeKeyName(paneId: String, key: String): KeyNameSupport = KeyNameSupport.UNKNOWN
+
+    /** The CLIs this host can drive; [IntegrationsResult.Unavailable] when it will not say. */
+    suspend fun listIntegrations(): IntegrationsResult = IntegrationsResult.Unavailable("", settled = false)
+
+    /**
+     * Runs one shell command on the host and returns its stdout, capped.
+     *
+     * Deliberately not a bridge method: it exists for reading files the host keeps (an agent's
+     * session log) and for commands the bridge does not offer. [capTail] keeps only the last
+     * [maxBytes], which is right for a file and wrong for a command that already printed a slice.
+     */
+    suspend fun execCaptured(command: String, maxBytes: Int = 512 * 1024, capTail: Boolean = true): String =
+        throw UnsupportedOperationException("exec is not available on this connection")
+
     suspend fun readPane(paneId: String, lines: Int = 400, source: String = "recent"): PaneText
     suspend fun sendKeys(paneId: String, keys: List<String>)
 

@@ -74,6 +74,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.herdwatch.R
+import dev.herdwatch.domain.PaneNames
 import dev.herdwatch.model.Agent
 import dev.herdwatch.model.HerdPane
 import dev.herdwatch.model.AgentStatus
@@ -927,6 +928,9 @@ private fun LazyListScope.paneItems(
             }
             val groups = workspacePanes.groupBy { it.tabId }
             groups.forEach { (tabId, group) ->
+                // Names are resolved against the tab's own panes, so a row grows just far enough
+                // into its path to stop looking like its neighbour. See PaneNames.
+                val paneNames = PaneNames.of(group)
                 val tab = tabs.firstOrNull { it.id == tabId }
                 // The tab is a sub-level of the workspace heading above: a small glyph and a
                 // caption, indented one step so the tree reads without a rail.
@@ -957,6 +961,7 @@ private fun LazyListScope.paneItems(
                                     runtime = runtime,
                                     agent = scopedAgents.firstOrNull { it.hostId == runtime.host.id && it.paneId == pane.id },
                                     hostScoped = true,
+                                    name = paneNames[pane.id],
                                 ) {
                                     if (onOpenPane != null) onOpenPane(runtime.host.id, pane.id)
                                     else runtimeHostAgent(scopedAgents, pane, runtime)
@@ -1246,6 +1251,7 @@ private fun PaneRow(
     runtime: HostRuntime,
     agent: Agent?,
     hostScoped: Boolean,
+    name: String? = null,
     onClick: () -> Unit,
 ) {
     val colors = ds()
@@ -1262,8 +1268,10 @@ private fun PaneRow(
         else -> agentStatusColor(pane.status)
     }
     // Terminal titles for a shell are the whole "user@host" string; the directory is the useful name.
-    val name = if (isShell) {
-        pane.cwd?.trimEnd('/')?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: pane.title
+    // `name` is the caller's sibling-aware name when it resolved one, which may reach further into
+    // the path than the last segment to avoid reading like its neighbour.
+    val displayName = if (isShell) {
+        name ?: pane.cwd?.trimEnd('/')?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: pane.title
     } else {
         pane.title
     }
@@ -1278,7 +1286,7 @@ private fun PaneRow(
             NeoLamp(color = lamp, pulse = agent?.status == AgentStatus.WORKING)
             Spacer(Modifier.width(DsSpace.m))
             Text(
-                name.ifBlank { pane.id },
+                displayName.ifBlank { pane.id },
                 style = DsTypography.bodyStrong,
                 color = colors.text,
                 maxLines = 1,

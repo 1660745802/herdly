@@ -363,9 +363,13 @@ class PaneStream(
                 }
             }
         } finally {
+            // `disconnect()` closes both the channel and its input stream, and that is what releases
+            // the reader blocked in `readLine`. Closing only the pipe left a thread parked in
+            // `SocketInputStream.socketRead0` until the host happened to speak.
             runCatching { stdin?.close() }
             stdin = null
             runCatching { exec.disconnect() }
+            runCatching { exec.inputStream.close() }
             if (channel === exec) channel = null
             runCatching { opened.disconnect() }
             if (session === opened) session = null
@@ -517,7 +521,14 @@ class PaneStream(
                 val observed = lastSeen
                 val moreAddresses = index < config.endpoints.lastIndex
                 if (moreAddresses && observed == null && failure.isUnreachableAddress()) continue
-                if (observed != null) throw HostKeyMismatchException(pinned, observed)
+                // A key was *seen* during this attempt, but that is not the same as a key that was
+                // *rejected*: the handshake may have got past the host key and failed at auth. Only
+                // report a mismatch when the key actually differs from the pin — otherwise a wrong
+                // password on a changed-address host reads as a security warning, and the user is
+                // told to distrust a machine that is fine.
+                if (observed != null && observed != pinned) {
+                    throw HostKeyMismatchException(pinned, observed)
+                }
                 throw failure
             }
             val observed = lastSeen

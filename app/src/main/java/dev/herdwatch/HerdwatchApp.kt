@@ -9,6 +9,7 @@ import dev.herdwatch.ui.TerminalSessions
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class HerdwatchApp : Application() {
     lateinit var repository: HerdRepository
@@ -29,7 +30,11 @@ class HerdwatchApp : Application() {
     val terminalSessions: TerminalSessions by lazy {
         TerminalSessions(
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
-            onFingerprintTrusted = { hostId, fingerprint -> repository.updateFingerprint(hostId, fingerprint) },
+            onFingerprintTrusted = { hostId, fingerprint ->
+                // Trusting a key writes a pin to disk; it must not run on the caller's thread.
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { runCatching { repository.updateFingerprint(hostId, fingerprint) } }
+                Unit
+            },
             applicationContext = this,
         )
     }

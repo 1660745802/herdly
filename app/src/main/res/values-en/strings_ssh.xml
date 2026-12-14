@@ -20,4 +20,6 @@
     <string name="ssh_challenge_unsupported">This host asks for a one-time code; Herdly supports passwords and keys only</string>
     <string name="ssh_challenge_not_password">This host asks for something other than a password (a user name, domain or choice)</string>
     <string name="ssh_shell_refused">This host will not give a shell: the account may be command-only or forced to one command.</string>
+    <string name="ssh_integrations_malformed">The bridge on this host returned an integration list Herdly cannot read, so it will not guess which agents exist</string>
+    <string name="ssh_integrations_empty">The bridge on this host reported no available agent integrations</string>
 </resources>

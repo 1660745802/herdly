@@ -21,6 +21,8 @@ import java.io.File
 import dev.herdwatch.domain.ApprovalEvidence
 import dev.herdwatch.domain.ApprovalPolicy
 import dev.herdwatch.domain.OperationState
+import dev.herdwatch.domain.Transcript
+import dev.herdwatch.domain.TranscriptSource
 import dev.herdwatch.domain.PageTicket
 import dev.herdwatch.domain.operationRpc
 import dev.herdwatch.i18n.Str
@@ -34,6 +36,7 @@ import dev.herdwatch.model.ConnState
 import dev.herdwatch.model.AuthType
 import dev.herdwatch.model.HostConfig
 import dev.herdwatch.model.Screen
+import dev.herdwatch.ssh.HerdrRpcException
 import dev.herdwatch.ssh.PaneStream
 import dev.herdwatch.ssh.PaneStreamState
 import kotlinx.coroutines.CancellationException
@@ -90,6 +93,18 @@ data class DetailState(
     val revisionChangedAt: Long = 0L,
     /** Set once a wider read failed: the page stops retrying and says so inline instead. */
     val historyEnded: Boolean = false,
+    /**
+     * The conversation view's data: the agent's own session log, or null until the reader asks.
+     *
+     * Held on the page state rather than fetched by the composable so a rotation does not re-read a
+     * 256 KB log, and so a failure can be shown with the terminal still behind it.
+     */
+    val transcript: Transcript? = null,
+    val transcriptLoading: Boolean = false,
+    /** Whether the reader asked to see the agent's reasoning; off by default, it is not the answer. */
+    val showThinking: Boolean = false,
+    /** Which reading of the pane the reader chose. Reset to terminal for panes with no agent. */
+    val reading: AgentReading = AgentReading.TERMINAL,
     /** Width of the read that produced the text on screen, so "the host gave less than asked" is measurable. */
     val readLines: Int = PANE_READ_LINES,
     /**
@@ -218,7 +233,11 @@ class AppViewModel(
     private val sessions = (appContext as? dev.herdwatch.HerdwatchApp)?.terminalSessions
         ?: TerminalSessions(
             scope = viewModelScope,
-            onFingerprintTrusted = { hostId, fingerprint -> repository.updateFingerprint(hostId, fingerprint) },
+            onFingerprintTrusted = { hostId, fingerprint ->
+                // Trusting a key writes a pin to disk; it must not run on the caller's thread.
+                viewModelScope.launch { runCatching { repository.updateFingerprint(hostId, fingerprint) } }
+                Unit
+            },
             applicationContext = appContext,
         )
 
@@ -327,6 +346,7 @@ class AppViewModel(
     private fun terminalController(): TerminalController? = terminalHostId.value?.let { sessions.controller(it) }
 
     private var loadJob: Job? = null
+    private var transcriptJob: Job? = null
     private var pageGeneration = 0L
     private var readGeneration = 0L
     private val operations = OperationState()
@@ -525,6 +545,11 @@ class AppViewModel(
     }
 
     override fun onCleared() {
+        // The pane stream is a controller too: it holds a channel, a takeover and a reader thread
+        // that blocks in `readLine`. Leaving it running outlives the page it was opened for, and a
+        // takeover left behind keeps the pane owned by a client that no longer exists. Only a
+        // locally-created controller is ours to close (see below).
+        stopPaneStream()
         // Only a locally-created controller belongs to this ViewModel. The application-scoped one
         // must survive: closing it here is what made every return from another app a reconnect.
         if (ownsTerminal) sessions.closeAll()
@@ -968,11 +993,6 @@ class AppViewModel(
     }
 
 
-    companion object {
-        fun resumeArgs(kind: String): List<String> =
-            dev.herdwatch.domain.AgentKinds.resumeArgs(kind.lowercase())
-    }
-
     fun openAgent(agent: Agent) {
         val state = _ui.value
         val live = state.repo.agents.firstOrNull { it.key == agent.key } ?: return
@@ -1038,6 +1058,27 @@ class AppViewModel(
         AppPresence.detailKey = agent.key
         loadPane(agent)
         startPaneStream(agent)
+        // The conversation is fetched with the page, not on the first switch: a reader who taps
+        // 对话 wants the words immediately, and one `tail` over the session's own channel is cheap
+        // next to the pane stream that is already running. A pane with no agent never pays for it.
+        if (agent.hasAgent) loadTranscript()
+    }
+
+    /**
+     * Switches between the terminal and the conversation.
+     *
+     * Opening the conversation is what triggers its log read: a page that pulls 256 KB nobody looked
+     * at charges the reader for our curiosity, and the read is cheap enough to pay on the tap.
+     */
+    fun selectReading(reading: AgentReading) {
+        val agent = _ui.value.detail.agent ?: return
+        if (reading == AgentReading.CHAT && !agent.hasAgent) return
+        _ui.update { it.copy(detail = it.detail.copy(reading = reading)) }
+        if (reading == AgentReading.CHAT) loadTranscript()
+    }
+
+    fun setShowThinking(show: Boolean) {
+        _ui.update { it.copy(detail = it.detail.copy(showThinking = show)) }
     }
 
     fun reloadPane() {
@@ -1070,6 +1111,7 @@ class AppViewModel(
         viewModelScope.launch {
             var attempted = false
             var accepted = false
+            var refusedMenu = false
             var notice = Str.get(R.string.vm_send_cancelled, Str.get(R.string.vm_label_menu))
             try {
                 // The screen the reader answered may be minutes old — scrolling up pauses reading.
@@ -1110,24 +1152,45 @@ class AppViewModel(
                 throw cancelled
             } catch (t: Throwable) {
                 val label = Str.get(R.string.vm_label_menu)
+                // The bridge answering "no" is not an uncertain write: nothing was half-applied and
+                // there is no remote change to go and check.
+                val refused = t is HerdrRpcException
+                refusedMenu = refused
                 notice = if (accepted) {
                     Str.get(R.string.vm_send_accepted_followup_failed, label, dev.herdwatch.data.humanize(t))
+                } else if (refused) {
+                    Str.get(R.string.vm_send_refused, label, dev.herdwatch.data.humanize(t))
                 } else if (attempted) {
                     Str.get(R.string.vm_send_uncertain, label, dev.herdwatch.data.humanize(t))
                 } else {
                     Str.get(R.string.vm_send_not_sent, label, dev.herdwatch.data.humanize(t))
                 }
             } finally {
-                finishOperation(agent, operation, notice, attempted && !accepted, if (attempted) frozen else null)
+                finishOperation(agent, operation, notice, attempted && !accepted && !refusedMenu, if (attempted) frozen else null)
             }
         }
     }
 
-    /** Quiet reads still have their own request generation and retain visible read errors. */
+    /**
+     * Quiet reads still have their own request generation and retain visible read errors.
+     *
+     * This is the tick the whole page runs on: the screen and, when the reader is on it, the
+     * conversation. The conversation used to be refreshed only by a button, on the theory that a
+     * log on disk changes rarely — but an agent that is writing a reply changes it every second, and
+     * a reader who switched to 对话 to watch it work should see it work. A tick that finds the
+     * conversation readable while the terminal is being read costs one more exec on the same
+     * connection; a tick that finds it unreadable is skipped entirely.
+     */
     fun refreshPaneQuietly() {
         val detail = _ui.value.detail
         val agent = detail.agent ?: return
         if (!detail.readingPaused && !detail.sending && !detail.loading && loadJob?.isActive != true) loadPane(agent, quiet = true)
+        // One follow-up read per tick at most, and only for a pane whose conversation exists.
+        if (detail.reading == AgentReading.CHAT && detail.transcript != null &&
+            !detail.transcriptLoading && !detail.readingPaused && !detail.sending
+        ) {
+            loadTranscript()
+        }
     }
 
     /** Freeze evidence during selection or deliberate reading; explicit refresh remains available. */
@@ -1176,6 +1239,45 @@ class AppViewModel(
                 // reader acts on it; only an explicit refresh or a new action clears it.
                 error = if (current.errorSticky) current.error else null,
             )
+        }
+    }
+
+    /**
+     * The conversation side of the page, read on demand.
+     *
+     * Only ever fetched when the reader asks: the terminal stream already costs one channel per
+     * page, and a chat nobody opened must not add a second. A failure is kept on the state (with
+     * its reason) rather than raised, because the terminal behind it is still perfectly usable.
+     */
+    fun loadTranscript(force: Boolean = false) {
+        val page = ticket() ?: return
+        val detail = _ui.value.detail
+        val agent = detail.agent ?: return
+        if (detail.transcriptLoading && !force) return
+        val pane = _ui.value.repo.hosts.firstOrNull { it.host.id == agent.hostId }
+            ?.structure?.panes?.firstOrNull { it.id == agent.paneId }
+        val ref = pane?.sessionValue?.takeIf { it.isNotBlank() }?.let { value ->
+            // The bridge reports the CLI in `agent_session.agent`; the pane row does not carry it,
+            // so the agent's own kind is the same answer for every host we have seen.
+            TranscriptSource.Ref(agent = if (agent.kind == "claude") "claude" else agent.kind, kind = pane.sessionKind ?: "id", value = value)
+        }
+        if (ref == null) {
+            updateDetail(page) {
+                it.copy(
+                    transcript = Transcript(emptyList(), "", failure = Transcript.NO_SESSION),
+                    transcriptLoading = false,
+                )
+            }
+            return
+        }
+        updateDetail(page) { it.copy(transcriptLoading = true) }
+        transcriptJob?.cancel()
+        transcriptJob = viewModelScope.launch {
+            val result = runCatching { repository.readTranscript(agent.hostId, ref, pane?.cwd ?: agent.cwd) }
+            if (!matches(page) || page.agentKey != agent.key) return@launch
+            // A failed read must still lower the flag: the follow tick skips while it is up, so one
+            // lost read would silently stop the conversation from ever updating again.
+            updateDetail(page) { it.copy(transcript = result.getOrNull() ?: it.transcript, transcriptLoading = false) }
         }
     }
 
@@ -1336,7 +1438,15 @@ class AppViewModel(
 
     private fun beginOperation(agent: Agent): OperationState.Record? {
         if (!connected(agent)) return null
-        val record = operations.begin(agent.key) ?: return null
+        val record = operations.begin(agent.key) ?: run {
+            // A write still waiting for a human check locks the page. Every caller used to return
+            // silently here, so the strip's keys, the composer and the stop button all looked
+            // broken while the notice above them already said why. Say it at the point of refusal.
+            if (_ui.value.detail.agent?.key == agent.key) {
+                _ui.update { it.copy(detail = it.detail.copy(error = Str.get(R.string.agent_verify_required), errorSticky = true)) }
+            }
+            return null
+        }
         // Invalidate reads already in flight, so they cannot restore pre-write evidence.
         readGeneration++
         loadJob?.cancel()
@@ -1355,6 +1465,10 @@ class AppViewModel(
         val detail = _ui.value.detail
         if (!decorate(detail).canVerifyOperation) return
         operations.verified(page.agentKey)
+        // Acknowledging is the answer to the refusal we printed on this page. Leaving the sticky
+        // error up would re-draw "the last write has no receipt" on the very next decorate, so the
+        // page would look locked again the instant it was released.
+        if (detail.errorSticky) detail.error?.let { if (it == Str.get(R.string.agent_verify_required)) _ui.update { it.copy(detail = it.detail.copy(error = null, errorSticky = false)) } }
         syncOperation(page.agentKey)
     }
 
@@ -1600,6 +1714,7 @@ class AppViewModel(
         viewModelScope.launch {
             var attempted = false
             var accepted = false
+            var rejection: HerdrRpcException? = null
             var notice = Str.get(R.string.vm_send_cancelled, label)
             try {
                 currentCoroutineContext().ensureActive()
@@ -1623,9 +1738,16 @@ class AppViewModel(
                 notice = if (accepted) Str.get(R.string.vm_send_accepted_verify_cancelled, label) else if (attempted) Str.get(R.string.vm_send_interrupted, label) else Str.get(R.string.vm_send_cancelled, label)
                 throw cancelled
             } catch (t: Throwable) {
-                notice = if (accepted) Str.get(R.string.vm_send_accepted_followup_failed, label, dev.herdwatch.data.humanize(t)) else if (attempted) Str.get(R.string.vm_send_uncertain, label, dev.herdwatch.data.humanize(t)) else Str.get(R.string.vm_send_not_sent, label, dev.herdwatch.data.humanize(t))
+                if (t is HerdrRpcException) rejection = t
+                notice = if (accepted) Str.get(R.string.vm_send_accepted_followup_failed, label, dev.herdwatch.data.humanize(t)) else if (t is HerdrRpcException) Str.get(R.string.vm_send_refused, label, dev.herdwatch.data.humanize(t)) else if (attempted) Str.get(R.string.vm_send_uncertain, label, dev.herdwatch.data.humanize(t)) else Str.get(R.string.vm_send_not_sent, label, dev.herdwatch.data.humanize(t))
             } finally {
-                finishOperation(agent, operation, notice, attempted && !accepted, if (attempted) frozen else null)
+                // A refusal is a receipt of its own: the bridge answered and nothing was written,
+                // so the page must not stay locked waiting on a write that never happened.
+                val uncertain = attempted && !accepted && rejection == null
+                finishOperation(agent, operation, notice, uncertain, if (attempted) frozen else null)
+                // A write the host accepted is the receipt for whatever the page was still asking
+                // about; leaving the old notice up is the one moment it is certainly out of date.
+                if (accepted) { operations.settle(agent.key); syncOperation(agent.key) }
             }
         }
     }
@@ -1667,7 +1789,7 @@ class AppViewModel(
                     repository.addHost(config)
                 } else {
                     repository.disconnectHost(config.id)
-                    repository.updateHost(config)
+                    repository.updateHostAsync(config)
                 }
                 _ui.update {
                     it.copy(
@@ -1698,7 +1820,12 @@ class AppViewModel(
     }
 
     fun deleteHost(hostId: String) {
-        screenMutation(Str.get(R.string.vm_host_removed)) { repository.removeHost(hostId) }
+        screenMutation(Str.get(R.string.vm_host_removed)) {
+            repository.removeHost(hostId)
+            // Marks are keyed by "$hostId:$paneId" and only ever raised, so a deleted host would
+            // leave entries nothing can read again.
+            SeenMarks.retain(repository.state.value.hosts.mapTo(HashSet()) { it.host.id })
+        }
     }
 
     fun reconnect(hostId: String) {

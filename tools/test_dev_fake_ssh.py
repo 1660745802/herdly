@@ -1,4 +1,5 @@
 """Standard-library tests; no listener, external process, or SSH daemon needed."""
+import base64
 import concurrent.futures
 import contextlib
 import io
@@ -6,6 +7,7 @@ import json
 import socket
 import tempfile
 import threading
+import types
 import unittest
 from unittest.mock import Mock, patch
 
@@ -13,6 +15,20 @@ try:
     from . import dev_fake_ssh as fake
 except ImportError:
     import dev_fake_ssh as fake
+
+
+class _FakeChannel:
+    """Just the two calls `_stream_observe` makes: collect bytes, then report an exit status."""
+
+    def __init__(self):
+        self.sent = b""
+        self.status = None
+
+    def sendall(self, data):
+        self.sent += data
+
+    def send_exit_status(self, status):
+        self.status = status
 
 
 class ScenarioTests(unittest.TestCase):
@@ -32,6 +48,73 @@ class ScenarioTests(unittest.TestCase):
     def pointer_row(self, session, pane="w1:p1"):
         text = self.read(session, pane)["text"]
         return next(line for line in text.splitlines() if "\u276f" in line)
+
+    def test_integration_list_reports_every_state_the_sheets_render(self):
+        """The start sheets read this list, so the fixture must cover current/outdated/missing."""
+        session = fake.CannedSession()
+        reply = self.result(session, "integration.list")
+        self.assertEqual(reply["type"], "integration_list")
+        rows = {row["target"]: row for row in reply["integrations"]}
+        self.assertEqual(rows["codex"]["state"], "outdated")
+        self.assertFalse(rows["grok"]["available"])
+        self.assertEqual(rows["grok"]["state"], "not_installed")
+        # `kiro` is not in the app's old hard-coded list and its binary differs from its target;
+        # both are what the client's alias matching exists for.
+        self.assertEqual(rows["kiro"]["command"], "kiro-cli")
+        self.assertEqual(set(rows["kiro"]), {"target", "label", "command", "available", "state"})
+
+    def test_a_new_tab_offers_a_shell_the_app_may_start_an_agent_in(self):
+        """The structure page only offers a pane it can prove is an idle shell.
+
+        Before the fixture reported shells at all, this path could not be exercised: every pane it
+        knew about already ran an agent.
+        """
+        session = fake.CannedSession()
+        created = self.result(session, "tab.create", workspace_id="w1", label="herdly-live")
+        pane_id = created["root_pane"]["pane_id"]
+        self.assertEqual(created["tab"]["workspace_id"], "w1")
+        panes = {p["pane_id"]: p for p in self.result(session, "pane.list")["panes"]}
+        self.assertIn(pane_id, panes)
+        shell = panes[pane_id]
+        self.assertIsNone(shell["agent"])
+        self.assertEqual(shell["agent_status"], "idle")
+
+    def test_starting_an_agent_fills_the_shell_and_removes_it_from_the_shell_list(self):
+        session = fake.CannedSession()
+        pane_id = self.result(session, "tab.create", workspace_id="w1")["root_pane"]["pane_id"]
+        started = self.result(session, "agent.start", pane_id=pane_id, name="live", kind="pi")
+        self.assertEqual(started["agent"]["name"], "live")
+        panes = {p["pane_id"]: p for p in self.result(session, "pane.list")["panes"]}
+        self.assertEqual(panes[pane_id]["agent"], "pi")
+        raw = session._view()
+        self.assertTrue(any(a["pane_id"] == pane_id for a in raw["agents"]))
+        # Internal bookkeeping: the shell must be gone, and `session.snapshot` must not publish the
+        # list at all, because a real bridge does not have this key.
+        self.assertFalse(any(s["pane_id"] == pane_id for s in raw["shells"]))
+        self.assertNotIn("shells", self.result(session, "session.snapshot"))
+
+    def test_the_fixture_refuses_to_close_a_pane_that_runs_an_agent(self):
+        """A fixture that closed somebody's session would let that bug pass its own test."""
+        session = fake.CannedSession()
+        reply, rc = self.call(session, "pane.close", pane_id="w1:p1")
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(reply["error"]["code"], "pane_has_agent")
+        self.assertTrue(any(a["pane_id"] == "w1:p1"
+                            for a in self.result(session, "session.snapshot")["agents"]))
+
+    def test_a_shell_can_be_closed_and_is_then_gone_from_the_snapshot(self):
+        session = fake.CannedSession()
+        pane_id = self.result(session, "tab.create", workspace_id="w1")["root_pane"]["pane_id"]
+        self.result(session, "pane.close", pane_id=pane_id)
+        self.assertFalse(any(p["pane_id"] == pane_id
+                             for p in self.result(session, "pane.list")["panes"]))
+
+    def test_splitting_a_pane_adds_a_shell_beside_it_and_leaves_the_agent_alone(self):
+        session = fake.CannedSession()
+        split = self.result(session, "pane.split", target_pane_id="w1:p1", direction="down")
+        panes = {p["pane_id"]: p for p in self.result(session, "pane.list")["panes"]}
+        self.assertIsNone(panes[split["pane"]["pane_id"]]["agent"])
+        self.assertEqual(panes["w1:p1"]["agent"], "claude")
 
     def test_selector_moves_the_pointer_and_only_enter_answers(self):
         """The app drives a menu with arrow keys, so the fixture has to behave like one."""
@@ -293,6 +376,87 @@ class ScenarioTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 fake.Server("user", "password")
 
+    @staticmethod
+    def observe_command(pane_id, cols, rows, binary="herdr"):
+        """The command line `PaneStream.streamCommand()` builds, quoting and all.
+
+        `shellQuote` is `"'" + value.replace("'", "'\\''") + "'"`, so the wrapper nests two levels
+        of single quotes. Writing it out by hand got the escape wrong once already — a Python
+        `'\\''` is a backslash-quote, not the shell splice — and the resulting command only
+        looked correct because the fixture strips quotes when parsing.
+        """
+
+        def quote(value):
+            return "'" + value.replace("'", "'\\''") + "'"
+
+        inner = (binary + " terminal session observe " + quote(pane_id) +
+                 " --cols " + str(cols) + " --rows " + str(rows))
+        return "bash -lc " + quote(inner)
+
+    @unittest.skipUnless(fake.paramiko, "Paramiko unavailable")
+    def test_an_observe_exec_streams_without_sending_a_request_first(self):
+        """The exec's command decides it is a stream; nothing is written to it first.
+
+        `_run` used to block on `channel.recv()` before it ever looked at the command, so an
+        observe channel — which by design sends nothing — parked forever in that read loop. No
+        frame was ever emitted, `PaneStream` fell back out of `streaming`, and the takeover chip
+        flickered in and out depending on whether a poll happened to catch it. The failure looked
+        exactly like a UI bug, so this test opens the channel and reads without writing a byte.
+        """
+        session = fake.CannedSession()
+        host_key = fake.paramiko.RSAKey.generate(2048)
+        server_socket, client_socket = socket.socketpair()
+        worker = threading.Thread(target=fake.serve_client,
+                                  args=(server_socket, host_key, "user", "password", True, session),
+                                  daemon=True)
+        worker.start()
+        client = fake.paramiko.Transport(client_socket)
+        try:
+            client.connect(username="user", password="password", hostkey=host_key)
+            channel = client.open_session(timeout=3)
+            channel.settimeout(5)
+            # Send the exec request without `exec_command`'s wait for its acknowledgement. The
+            # server writes its frames and closes the channel in the same breath (that is what a
+            # short-lived observe stream does), so the ack can lose the race to the close and
+            # `exec_command` raises "Channel closed" for a stream that arrived perfectly. The app
+            # never waits for that ack either — JSch's `setCommand` + `connect` returns and it
+            # reads — so this is the same shape, not a workaround.
+            from paramiko.message import Message as ParamikoMessage
+            from paramiko.common import cMSG_CHANNEL_REQUEST as MSG_CHANNEL_REQUEST
+
+            request = ParamikoMessage()
+            request.add_byte(MSG_CHANNEL_REQUEST)
+            request.add_int(channel.remote_chanid)
+            request.add_string("exec")
+            request.add_boolean(True)
+            request.add_string(self.observe_command("w1:p1", 38, 21))
+            channel.transport._send_user_message(request)
+            output = channel.makefile("rb")
+            first = json.loads(output.readline())
+            self.assertIn("frame", first["type"])
+            self.assertEqual("w1:p1", first["pane_id"])
+            self.assertEqual((38, 21), (first["cols"], first["rows"]))
+            self.assertEqual(1, session._observers)
+            channel.close()
+        finally:
+            client.close()
+            worker.join(timeout=3)
+            self.assertFalse(worker.is_alive())
+
+    def test_observe_reads_the_geometry_the_client_asked_for(self):
+        """The last flag sits against the wrapper's closing quote, and used to read as absent.
+
+        `_flag` compared the whole split token to `--rows`, so `--rows 21'` never matched, every
+        fixture stream silently ran at the default height, and a client asking for a phone-sized
+        window was answered in a size it never requested.
+        """
+        wrapped = self.observe_command("w1:p1", 38, 21)
+        self.assertEqual(("w1:p1", 38, 21),
+                         (fake._pane_id_of(wrapped), fake._flag(wrapped, "--cols"),
+                          fake._flag(wrapped, "--rows")))
+        bare = "herdr terminal session observe w1:p2 --cols 80 --rows 24"
+        self.assertEqual((80, 24), (fake._flag(bare, "--cols"), fake._flag(bare, "--rows")))
+
     @unittest.skipUnless(fake.paramiko, "Paramiko unavailable")
     def test_two_live_transports_share_state_without_a_listening_server(self):
         session = fake.CannedSession()
@@ -349,6 +513,127 @@ class ScenarioTests(unittest.TestCase):
                     self.assertEqual(json.loads(channel.sendall.call_args.args[0])["result"]["read"]["revision"], 13)
             run.assert_not_called()
         self.assertEqual(stdout.getvalue() + stderr.getvalue(), "")
+
+
+    def test_pane_send_keys_records_the_bytes_the_client_chose(self):
+        """The sandbox has no cursor, so a key is proven by its name, not by its effect.
+
+        `pane.send_keys` used to answer `unknown_method`, which made every key on the Agent page
+        unverifiable in the sandbox: the phone could send `esc` and the fixture could not tell it
+        apart from a byte that never left.
+        """
+        session = fake.CannedSession()
+        for keys in (["escape"], ["up"], ["ctrl-c"], ["enter"]):
+            result = self.result(session, "pane.send_keys", pane_id="w1:p1", keys=keys)
+            self.assertEqual("ok", result["type"])
+        self.assertEqual(["escape", "up", "ctrl-c", "enter"],
+                         self.result(session, "fixture.keys")["keys"])
+
+    def test_pane_send_input_records_the_bytes_the_key_strip_sends_as_text(self):
+        """The strip sends `ESC` and `^C` as text, with `keys` empty.
+
+        Recording only `keys` made `fixture.keys` blind to the strip's own path, so a press that
+        never reached the host was indistinguishable from one that did.
+        """
+        session = fake.CannedSession()
+        for text in ("\u001b", "\u0003"):
+            reply, rc = self.call(session, "pane.send_input", pane_id="w1:p1", text=text, keys=[])
+            self.assertEqual(0, rc)
+            self.assertEqual("pane_send_input", reply["result"]["type"])
+        self.assertEqual(["ESC", "^C"], self.result(session, "fixture.keys")["keys"])
+
+    def test_observe_frames_answer_the_width_the_client_asked_for(self):
+        """`terminal session observe` must stream frames, not a request/response reply.
+
+        The client opens this exec expecting newline-delimited records. Answering with a JSON
+        object made `PaneStream` end with zero frames and report `unsupported`, which silently
+        hid the takeover control — it is only offered while the stream is live.
+        """
+        session = fake.CannedSession()
+        frames = session.observe_frames("w1:p1", 38, 21)
+        self.assertEqual(2, len(frames))
+        for frame in frames:
+            self.assertIn("frame", frame["type"])
+            self.assertEqual("w1:p1", frame["pane_id"])
+            self.assertEqual(38, frame["cols"])
+            self.assertEqual(21, frame["rows"])
+        body = base64.b64decode(frames[0]["data"]).decode("utf-8")
+        self.assertIn("\r\n", body)
+        self.assertEqual("", base64.b64decode(frames[1]["data"]).decode("utf-8"))
+
+    def test_observe_writes_frames_to_the_channel_and_leaves_other_execs_alone(self):
+        """Drives the branch the device check depends on.
+
+        `_stream_observe` returns False for every exec that is not an observe, so the ordinary
+        reply path still runs; for an observe it writes the frames itself and reports success.
+        """
+        session = fake.CannedSession()
+        channel = _FakeChannel()
+        self.assertFalse(fake.Server._stream_observe(
+            types.SimpleNamespace(session=session), channel, "herdr remote-api-bridge"))
+        self.assertEqual(b"", channel.sent)
+
+        handled = fake.Server._stream_observe(
+            types.SimpleNamespace(session=session), channel,
+            "bash -lc 'herdr terminal session observe '\\''w1:p1'\\'' --cols 38 --rows 21'")
+        self.assertTrue(handled)
+        lines = [json.loads(line) for line in channel.sent.decode("utf-8").splitlines() if line]
+        self.assertTrue(lines)
+        self.assertIn("frame", lines[0]["type"])
+        self.assertEqual(38, lines[0]["cols"])
+        self.assertEqual(1, session._observers)
+
+    def test_observe_for_a_missing_pane_closes_instead_of_streaming(self):
+        session = fake.CannedSession()
+        channel = _FakeChannel()
+        handled = fake.Server._stream_observe(
+            types.SimpleNamespace(session=session), channel,
+            "herdr terminal session observe 'w9:pX' --cols 80 --rows 24")
+        self.assertTrue(handled)
+        self.assertEqual("terminal.closed", json.loads(channel.sent.decode("utf-8").splitlines()[0])["type"])
+
+    def test_pane_send_keys_refuses_a_pane_that_does_not_exist(self):
+        session = fake.CannedSession()
+        reply, rc = self.call(session, "pane.send_keys", pane_id="w9:p9", keys=["a"])
+        self.assertEqual(1, rc)
+        self.assertEqual("invalid_params", reply["error"]["code"])
+
+
+    def test_a_new_workspace_pane_belongs_to_the_workspace_it_was_made_in(self):
+        """The wire must add up: a pane's workspace_id is the workspace whose tab holds it.
+
+        It used to be the literal "w1", so a second workspace's shell claimed the first
+        workspace, and the summary stayed at "1 个工作区 · 1 个标签页 · 4 个分屏" while the
+        workspace really had five panes. Counts that disagree with their own payload are worse
+        than a missing row: nothing looks broken and the tree quietly lies.
+        """
+        session = fake.CannedSession()
+        created = self.result(session, "workspace.create")
+        self.assertEqual("w2", created["workspace"]["workspace_id"])
+        wire = session._wire()
+        tab_of = {t["tab_id"]: t["workspace_id"] for t in wire["tabs"]}
+        for pane in wire["panes"]:
+            if pane["pane_id"] == created["root_pane"]["pane_id"]:
+                self.assertEqual("w2", pane["workspace_id"])
+                self.assertEqual("w2", tab_of[pane["tab_id"]])
+                break
+        else:
+            self.fail("the new workspace's pane never reached the wire")
+
+
+    def test_an_unknown_key_name_is_refused_the_way_a_bridge_refuses_it(self):
+        """An unknown key NAME must fail, because that is the bug the 停 button shipped.
+
+        The strip used to send the name `ctrl-c` for stop; this fixture used to accept the name
+        and log nothing, so the sandbox went green while the real pane received no ^C at all.
+        """
+        session = fake.CannedSession()
+        reply, rc = self.call(session, "pane.send_keys", pane_id="w1:p1", keys=["ctrl-C"])
+        self.assertEqual(1, rc)
+        self.assertEqual("invalid_keys", reply["error"]["code"])
+        reply, rc = self.call(session, "pane.send_keys", pane_id="w1:p1", keys=["enter"])
+        self.assertEqual(0, rc)
+        self.assertEqual("ok", reply["result"]["type"])
 
 
 if __name__ == "__main__":

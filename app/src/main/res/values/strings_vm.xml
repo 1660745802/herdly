@@ -63,6 +63,10 @@
     <string name="vm_send_accepted_followup_failed">%1$s请求已接受，但后续处理失败：%2$s</string>
     <string name="vm_send_uncertain">%1$s结果不确定，请核对后再操作：%2$s</string>
     <string name="vm_send_not_sent">%1$s没有发送：%2$s</string>
+    <!-- The bridge answered and said no. That is not an uncertain write: nothing half-happened, and
+         telling the reader to check the remote state would send them looking for a change that was
+         never made. -->
+    <string name="vm_send_refused">%1$s被远端拒绝：%2$s</string>
     <string name="vm_pane_not_found">这个分屏已经不在了。</string>
     <string name="vm_label_input">终端输入</string>
     <string name="vm_trust_failed">接受新密钥失败，请重试。</string>

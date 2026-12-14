@@ -230,6 +230,7 @@ fun HerdwatchRoot(vm: AppViewModel) {
                                 StructureScreen(
                                     runtime = runtime,
                                     currentAgents = ui.repo.agents,
+                                    integrations = ui.repo.integrations[runtime.host.id].orEmpty(),
                                     onBack = vm::back,
                                     onRefresh = { vm.reconnect(runtime.host.id) },
                                     onCreateWorkspace = { vm.createWorkspace(runtime.host.id) },
@@ -293,7 +294,10 @@ fun HerdwatchRoot(vm: AppViewModel) {
                             onTypeBytesIntoPane = vm::typeBytesIntoPane,
                             onNextAttention = vm::openNextAttention,
                             onSendRawBytes = vm::sendRawBytes,
-                            onStop = { vm.sendRawKeys(listOf("ctrl-c")) },
+                            // `ctrl-c` is a bridge key *name*. A bridge that does not know that name
+                            // answers invalid_keys and nothing reaches the pane, which is exactly
+                            // what happened when 停 was tapped. ^C is the byte the terminal needs.
+                            onStop = { vm.sendRawBytes("\u0003") },
                             onChooseScreenRow = vm::chooseScreenRow,
                             onRename = vm::renameAgent,
                             onStartAgent = ui.detail.agent?.takeIf { !it.hasAgent }?.let { pane ->
@@ -303,6 +307,10 @@ fun HerdwatchRoot(vm: AppViewModel) {
                             paneControlling = paneLive?.controlling == true,
                             onToggleTakeover = vm::setPaneTakeover,
                             onPaneViewport = vm::resizePaneViewport,
+                            reading = ui.detail.reading,
+                            onSelectReading = vm::selectReading,
+                            onReloadChat = { vm.loadTranscript(force = true) },
+                            onToggleThinking = vm::setShowThinking,
                         )
                         is Screen.Terminal -> {
                             // Only panes we can see right now: a stale snapshot would offer doors to
@@ -353,6 +361,7 @@ fun HerdwatchRoot(vm: AppViewModel) {
                 initialPaneId = req.paneId,
                 onDismiss = vm::dismissStartAgent,
                 onStart = { pane, kind, name, args -> vm.startAgent(req, pane, kind, name, args) },
+                integrations = ui.repo.integrations[req.hostId].orEmpty(),
             )
         }
     }
@@ -361,6 +370,7 @@ fun HerdwatchRoot(vm: AppViewModel) {
         NewTaskSheet(
             hosts = ui.repo.hosts,
             currentAgents = ui.repo.agents,
+            integrations = ui.repo.integrations,
             initialHostId = null,
             onDismiss = { vm.showNewTask(false) },
             onStart = { hostId, workspaceId, kind, name, args ->

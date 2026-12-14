@@ -7,6 +7,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -207,4 +208,49 @@ fun Modifier.neoState(
             drawRecessEdge(corner, blur, offset * press, width, colors.shadowLight.copy(alpha = colors.shadowLight.alpha * press), topLeft = false)
         }
     }
+}
+
+/**
+ * A key cap drawn for a dark panel, instead of the app's light chassis.
+ *
+ * The key bar sits under a black terminal, and the light key caps that belong on the page surface
+ * looked like eight white boxes pasted under the shell — the loudest thing on a page whose subject
+ * is the text above. A dark cap with a faint rim reads as part of the instrument, keeps the
+ * terminal's black continuous to the bottom edge, and still lifts under a thumb (the same sink
+ * animation), so it is quieter and no less tappable.
+ *
+ * Colour is derived from the terminal's own background rather than a second black: the SSH page
+ * and this one must not disagree about how dark "terminal" is.
+ */
+fun Modifier.neoKeyLight(
+    cornerRadius: Dp,
+    background: Color,
+    accent: Color,
+    sink: Float,
+): Modifier = drawBehind {
+    val corner = cornerRadius.toPx()
+    val press = sink.coerceIn(0f, 1f)
+    // Resting: barely off the panel so the cap has an edge. Pressed: the panel's own colour plus a
+    // wash, so the key reads as pushed *into* the terminal rather than lit up.
+    val cap = lerp(background, Color.White, 0.07f - 0.04f * press)
+    drawRoundRect(cap, Offset.Zero, Size(size.width, size.height), CornerRadius(corner, corner))
+    if (press > 0.02f) {
+        drawRoundRect(
+            accent.copy(alpha = 0.18f * press),
+            Offset.Zero,
+            Size(size.width, size.height),
+            CornerRadius(corner, corner),
+        )
+    }
+    drawRoundRect(
+        brush = Brush.verticalGradient(
+            listOf(Color.White.copy(alpha = 0.10f - 0.05f * press), Color.Transparent),
+            0f,
+            size.height * 0.6f,
+        ),
+        topLeft = Offset.Zero,
+        size = Size(size.width, size.height),
+        cornerRadius = CornerRadius(corner, corner),
+        style = Stroke(width = 0.8.dp.toPx()),
+    )
 }

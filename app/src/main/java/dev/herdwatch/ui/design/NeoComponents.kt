@@ -69,6 +69,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
@@ -87,6 +89,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.herdwatch.ui.theme.LocalTerminalTokens
 import dev.herdwatch.R
 import dev.herdwatch.ui.motionMillis
 import dev.herdwatch.ui.theme.LocalReducedMotion
@@ -474,6 +477,10 @@ fun NeoChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     dot: Color? = null,
+    /** Spoken instead of the bare label when the label alone would not say what happens on tap. */
+    contentDescription: String? = null,
+    /** False only while an action is in flight: the chip stays visible so the layout does not jump. */
+    enabled: Boolean = true,
 ) {
     val colors = ds()
     val interaction = remember { MutableInteractionSource() }
@@ -510,9 +517,19 @@ fun NeoChip(
                     Modifier
                 },
             )
-            .clickable(interactionSource = interaction, indication = null, role = Role.Tab) { onClick() }
+            // The ripple belongs on the pill's full bounds, which is what a finger aims at.
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Tab,
+                enabled = enabled,
+            ) { onClick() }
             .padding(horizontal = DsSpace.l, vertical = 10.dp)
-            .semantics { this.role = Role.Tab; this.selected = selected },
+            .semantics {
+                this.role = Role.Tab
+                this.selected = selected
+                if (contentDescription != null) this.contentDescription = contentDescription
+            },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(DsSpace.s),
     ) {
@@ -560,8 +577,17 @@ fun NeoKey(
     wide: Boolean = false,
     stretch: Boolean = false,
     active: Boolean = false,
+    /**
+     * Draw for a dark panel instead of the page surface.
+     *
+     * The key bar is the bottom of a page whose subject is the black terminal above it. Light caps
+     * there read as white boxes stuck under the shell and pulled the eye away from the text; a dark
+     * cap keeps the terminal continuous to the bottom edge and still lifts under a thumb.
+     */
+    dark: Boolean = false,
 ) {
     val colors = ds()
+    val term = LocalTerminalTokens.current
     val haptics = LocalHapticFeedback.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -585,7 +611,13 @@ fun NeoKey(
             // Free-standing keys keep a fixed width (56dp when wide); inside a weighted row the
             // caller passes stretch so the key fills its slot instead of leaving dead space.
             .then(if (stretch) Modifier else Modifier.width(if (wide) 60.dp else 48.dp))
-            .neoState(DsRadius.key, DsElev.soft, fill, colors, sink)
+            .then(
+                if (dark) {
+                    Modifier.neoKeyLight(DsRadius.key, term.background, term.accent, sink)
+                } else {
+                    Modifier.neoState(DsRadius.key, DsElev.soft, fill, colors, sink)
+                },
+            )
             .clip(RoundedCornerShape(DsRadius.key))
             .clickable(interactionSource = interaction, indication = null, role = Role.Button) {
                 // Same tick as the SSH key bar: one key shape, one feel, on both pages.
@@ -597,7 +629,11 @@ fun NeoKey(
         Text(
             label,
             style = DsTypography.monoStrong.copy(fontSize = DsTypography.micro.fontSize),
-            color = if (active) colors.accent else colors.text,
+            color = when {
+                active -> term.accent
+                dark -> term.text
+                else -> colors.text
+            },
             maxLines = 1,
         )
     }
@@ -1009,7 +1045,12 @@ fun NeoMenuItem(
             .defaultMinSize(minHeight = 48.dp)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             // Same rule as NeoButton: a disabled menu item must announce itself, not just grey out.
-            .semantics { if (!enabled) disabled() }
+            // A row that carries a check is a switch, and a switch has to say whether it is on —
+            // otherwise the tick is a mark on the screen and not a state the reader can hear.
+            .semantics {
+                if (!enabled) disabled()
+                if (checked != null) this.toggleableState = ToggleableState(checked)
+            }
             .padding(horizontal = DsSpace.l, vertical = DsSpace.s),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(DsSpace.m),

@@ -62,6 +62,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.herdwatch.R
+import dev.herdwatch.domain.AgentSpec
 import dev.herdwatch.model.Agent
 import dev.herdwatch.model.AgentStatus
 import dev.herdwatch.model.ConnState
@@ -137,6 +138,8 @@ fun StructureScreen(
     onRenameTab: (String, String) -> Unit,
     onRenamePane: (String, String) -> Unit,
     currentAgents: List<Agent>? = null,
+    /** The CLIs this host reports it can run; empty means it has not answered yet. */
+    integrations: List<AgentSpec> = emptyList(),
     onOpenAgent: ((Agent) -> Unit)? = null,
     onOpenPane: (hostId: String, paneId: String) -> Unit = { _, _ -> },
     // This machine's own SSH shell, if the process is holding one. It is a different process from
@@ -1089,13 +1092,26 @@ fun StartAgentSheet(
     onDismiss: () -> Unit,
     onStart: (paneId: String, kind: String, name: String, args: List<String>) -> Unit,
     currentAgents: List<Agent>? = null,
+    /** The CLIs this host reports it can run; empty means it has not answered yet. */
+    integrations: List<AgentSpec> = emptyList(),
 ) {
     val candidates = host.structure.panes.filter { it.isAvailableShell(host, currentAgents) }
     var paneId by rememberSaveable(host.host.id, initialPaneId) { mutableStateOf(initialPaneId?.takeIf { id -> candidates.any { it.id == id } } ?: candidates.firstOrNull()?.id) }
     val selectedPane = candidates.firstOrNull { it.id == paneId }
     val workspace = host.structure.workspaces.firstOrNull { it.id == selectedPane?.workspaceId }
     val tab = host.structure.tabs.firstOrNull { it.id == selectedPane?.tabId }
-    var kind by rememberSaveable(host.host.id) { mutableStateOf("claude") }
+    // Same list as the new-task sheet: the host's own answer, with the known targets as a stated
+    // fallback. A kind that the host does not have is not offered as if it did.
+    val specs = remember(integrations) {
+        if (integrations.isNotEmpty()) AgentSpec.ordered(integrations) else AgentSpec.fallback()
+    }
+    var kind by rememberSaveable(host.host.id) { mutableStateOf(specs.firstOrNull()?.target ?: "claude") }
+    LaunchedEffect(specs) {
+        if (specs.isNotEmpty() && specs.none { it.target == kind && it.usable }) {
+            specs.firstOrNull { it.usable }?.let { kind = it.target }
+        }
+    }
+    fun resumeArgsFor(target: String) = AgentSpec.of(target, specs)?.resumeArgs() ?: emptyList()
     val usedNames = currentAgents.orEmpty().filter { it.hostId == host.host.id }.map { it.name }.toSet()
     // Same suggestion rule as NewTaskSheet: a second "claude" starts as claude-2, never as a
     // greyed-out dead end the user has to rename by hand.
@@ -1112,13 +1128,13 @@ fun StartAgentSheet(
 
     fun applyResume(on: Boolean) {
         resume = on
-        argsText = if (on) AppViewModel.resumeArgs(kind).joinToString("\n") else ""
+        argsText = if (on) resumeArgsFor(kind).joinToString("\n") else ""
     }
 
     fun applyKind(next: String) {
         kind = next
         name = suggestedAgentName(next, usedNames)
-        if (resume) argsText = AppViewModel.resumeArgs(next).joinToString("\n")
+        if (resume) argsText = resumeArgsFor(next).joinToString("\n")
     }
 
     NeoSheet(onDismissRequest = onDismiss) {
@@ -1179,8 +1195,18 @@ fun StartAgentSheet(
             Spacer(Modifier.height(DsSpace.s))
             Text(stringResource(R.string.common_agent), style = DsTypography.caption, color = colors.textFaint)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(DsSpace.s), modifier = Modifier.padding(vertical = DsSpace.xs)) {
-                items(dev.herdwatch.domain.AgentKinds.common) { k ->
-                    NeoChip(label = k, selected = kind == k, onClick = { applyKind(k) })
+                items(specs, key = { it.target }) { spec ->
+                    NeoChip(
+                        label = spec.label,
+                        selected = kind == spec.target,
+                        onClick = { applyKind(spec.target) },
+                        enabled = spec.usable,
+                        contentDescription = stringResource(
+                            if (spec.usable) R.string.agent_spec_a11y else R.string.agent_spec_unavailable_a11y,
+                            spec.label,
+                            spec.command.ifBlank { spec.target },
+                        ),
+                    )
                 }
             }
             NeoField(

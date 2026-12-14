@@ -53,6 +53,7 @@
     <string name="vm_send_accepted_followup_failed">%1$s request accepted, but the follow-up failed: %2$s</string>
     <string name="vm_send_uncertain">%1$s result uncertain; check before acting again: %2$s</string>
     <string name="vm_send_not_sent">%1$s was not sent: %2$s</string>
+    <string name="vm_send_refused">%1$s was refused by the host: %2$s</string>
     <string name="vm_pane_not_found">That pane is gone.</string>
     <string name="vm_label_input">terminal input</string>
     <string name="vm_trust_failed">Could not accept the new key. Try again.</string>

@@ -19,13 +19,14 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-ADB="${ADB:-C:/Users/likunhong/Documents/platform-tools/adb}"
+# adb comes from PATH; set ADB= to point at another one.
+ADB="${ADB:-adb}"
 PY="${PYTHON:-python}"
-OUT="${OUT:-C:/Users/likunhong/AppData/Local/Temp/herdly-sandbox}"
+OUT="${OUT:-${TMPDIR:-/tmp}/herdly-sandbox}"
 PKG_PROD="dev.herdwatch"
 PKG_TEST="dev.herdwatch.uxtest"
 PORT="${PORT:-2223}"
-KEY="${KEY:-C:/Users/likunhong/AppData/Local/Temp/herdwatch_fake_ssh_rsa}"
+KEY="${KEY:-$OUT/fake_ssh_rsa}"
 PIDFILE="$OUT/host.pid"
 
 mkdir -p "$OUT"
