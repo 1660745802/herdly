@@ -233,6 +233,39 @@ enum class AgentReading(val label: Int) {
 private val TerminalBackground: Color @Composable get() = LocalTerminalTokens.current.background
 private val TerminalText: Color @Composable get() = LocalTerminalTokens.current.text
 private val TerminalMuted: Color @Composable get() = LocalTerminalTokens.current.muted
+    /**
+     * Where the follow should put the list, or null while it must not move yet.
+     *
+     * Following a live pane is the page's default, and a wrong answer here is invisible and total:
+     * scrolled past the last row the canvas draws nothing at all, so a working agent's terminal
+     * reads as a black screen rather than as a list that went one step too far. Two numbers have to
+     * agree before the list moves - the row the follow aims at, and the ceiling the list itself was
+     * measured with - so the decision lives here, where it can be tested without a device.
+     *
+     * @param rowCount how many rows the canvas holds now (null before it has drawn once).
+     * @param rowsOnScreen how many of them fit in the viewport.
+     * @param rowHeightPx the height the page's scroll state uses for one row.
+     * @param maxValue the ceiling Compose measured for the current content, or 0 if unmeasured.
+     * @param followCeiling the last ceiling the canvas reported, used until it reports again.
+     */
+    internal fun followTargetPx(
+        rowCount: Int?,
+        rowsOnScreen: Int,
+        rowHeightPx: Int,
+        maxValue: Int,
+        followCeiling: Int,
+    ): Int? {
+        // The painted area is `rowsOnScreen + 1` rows tall with an offset inside the first one, so
+        // the last useful first-row index is `rowCount - rowsOnScreen - 1`.
+        val target = if (rowCount == null) followCeiling
+        else (rowCount - rowsOnScreen - 1).coerceAtLeast(0) * rowHeightPx
+        // A ceiling in rows outlives the snapshot that produced it, so until the list has been
+        // measured against THIS content the answer is "not yet": scrolling now would send the list
+        // past the end of the grid, which paints as nothing rather than as an overscroll.
+        if (maxValue > 0 && target > maxValue + 2) return null
+        return target
+    }
+
 @Composable
 fun AgentScreen(
     detail: DetailState,
@@ -383,6 +416,10 @@ fun AgentScreen(
     // blank grid - the page flashed empty for a moment on every open. Live output wins only once it
     // actually has something to show; until then the polled snapshot stays on screen.
     val liveSnapshot = paneLive?.snapshot?.takeIf { frame ->
+        // The frame must carry something a reader could see. A frame with rows but no glyphs is a
+        // blank screen, and preferring it replaced a perfectly readable polled snapshot with an empty
+        // grid: `runs` can be non-empty while every run's text is blank (padding, background-only
+        // spans), so counting runs said "this frame has content" about a frame with none.
         paneLive.streaming && frame.lines.any { line -> line.runs.any { it.text.isNotBlank() } }
     }
     val liveText = remember(liveSnapshot?.revision) { liveSnapshot?.let(::paneDumpText) }
@@ -404,15 +441,18 @@ fun AgentScreen(
     // screen, which stays true across a resize, the IME, or a snapshot that shrank. The grid reports
     // its own ceiling because only it knows the measured row height.
     var gridMaxScroll by remember(agent.key) { mutableFloatStateOf(0f) }
-    // The row the reader thinks of as "the bottom". A terminal's newest line is its prompt, and
-    // below the prompt there is nothing but the rest of the screen, so aiming at the last inked row
-    // left the bottom third of the page empty and put the newest output in the middle. The bottom
-    // is the end of the pane's content, which is the end of what was read: rows the host padded
-    // onto the viewport are still rows this pane occupies.
+    // The row the reader thinks of as "the bottom": the end of the pane's content, which is the end
+    // of what was read, since rows the host padded onto its viewport are still rows this pane
+    // occupies. Aimed at the last INKED row instead, the bottom third of the page stayed empty and
+    // the newest output sat in the middle. When the follow must wait, the list stays where it is.
     val followTarget = {
-        val scanner = gridScanner
-        if (scanner == null) gridMaxScroll.toInt()
-        else (scanner.rowCount - scanner.rowsOnScreen).coerceAtLeast(0) * scanner.rowHeightPx()
+        followTargetPx(
+            rowCount = gridScanner?.rowCount,
+            rowsOnScreen = gridScanner?.rowsOnScreen ?: 0,
+            rowHeightPx = gridScanner?.rowHeightPx() ?: 1,
+            maxValue = gridScroll.maxValue,
+            followCeiling = gridMaxScroll.toInt(),
+        ) ?: gridScroll.value.toInt()
     }
     LaunchedEffect(pendingScroll) {
         val target = pendingScroll ?: return@LaunchedEffect
@@ -448,7 +488,13 @@ fun AgentScreen(
     // tail is the content's own last line and the empty rows below it are honest padding.
     LaunchedEffect(gridMaxScroll, stickToBottom, gridScanner) {
         if (!stickToBottom) return@LaunchedEffect
+        // A ceiling in rows means nothing until the list has been measured against this content:
+        // `gridMaxScroll` survives a snapshot that changes the row count, so asking to scroll to last
+        // read's bottom before the new one is measured sends the list past the end of the grid and
+        // leaves a blank page. Until the ceiling catches up with what the canvas holds, the follow
+        // waits — one frame, not a state the reader ever sees.
         val target = followTarget()
+        if (gridScroll.maxValue > 0 && target > gridScroll.maxValue + 2) return@LaunchedEffect
         if (kotlin.math.abs(gridScroll.value - target) > 2) gridScroll.scrollTo(target)
     }
     // A working agent is the one case where a three-second gap is visible: the pane is scrolling
@@ -891,6 +937,13 @@ fun AgentScreen(
                             // A pane is a terminal, so it is drawn as one: fixed cells, no re-flow,
                             // the same ink as the SSH page. The old wrapped Text inside a padded
                             // column re-flowed column-aligned output and read as a document.
+                            // Keyed on the reading: the canvas measures its own geometry and parks
+                            // itself on the right edge the first time it lays out. Without the key,
+                            // coming back from 对话 reused the instance whose "already landed"
+                            // flag was set against a layout it no longer had, and the page drew an
+                            // empty grid. Switching readings is a new look at the pane, not a
+                            // recomposition of the old one.
+                            key(view) {
                             TerminalCanvas(
                                 text = visibleText,
                                 // A real pane is 100–230 columns because the host's terminal is wide,
@@ -933,6 +986,7 @@ fun AgentScreen(
                                     ({ col, row -> onGridTap(col, row) })
                                 },
                             )
+                            }
                         }
                         // Two edge cues, drawn only when there really is content that way. They sit
                         // over the grid's own edge rather than in a bar, so nothing is pushed around
