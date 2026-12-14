@@ -101,6 +101,8 @@ data class DetailState(
      */
     val transcript: Transcript? = null,
     val transcriptLoading: Boolean = false,
+    /** When the conversation on screen was read. 0 means nothing has been read yet. */
+    val transcriptReadAt: Long = 0L,
     /** Whether the reader asked to see the agent's reasoning; off by default, it is not the answer. */
     val showThinking: Boolean = false,
     /** Which reading of the pane the reader chose. Reset to terminal for panes with no agent. */
@@ -1289,7 +1291,13 @@ class AppViewModel(
             if (!matches(page) || page.agentKey != agent.key) return@launch
             // A failed read must still lower the flag: the follow tick skips while it is up, so one
             // lost read would silently stop the conversation from ever updating again.
-            updateDetail(page) { it.copy(transcript = result.getOrNull() ?: it.transcript, transcriptLoading = false) }
+            updateDetail(page) {
+                it.copy(
+                    transcript = result.getOrNull() ?: it.transcript,
+                    transcriptLoading = false,
+                    transcriptReadAt = if (result.isSuccess) System.currentTimeMillis() else it.transcriptReadAt,
+                )
+            }
         }
     }
 

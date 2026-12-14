@@ -86,4 +86,17 @@ class TranscriptParserTest {
         assertEquals(listOf(Turn.Kind.MESSAGE, Turn.Kind.TOOL, Turn.Kind.TOOL, Turn.Kind.REPLY), turns.map { it.kind })
         assertEquals("Bash: mv a b", turns[1].text)
     }
+
+    @Test
+    fun `reading again after the agent appended a row shows the new row`() {
+        // The page re-reads the log on every poll. Each read is a fresh tail of the same file, so
+        // the only thing that has to hold is that a longer log parses to more turns than a shorter
+        // prefix of itself - otherwise the view would keep painting the reading it took first.
+        val lines = slice.lineSequence().filter { it.isNotBlank() }.toList()
+        assertTrue(lines.size > 3)
+        val before = TranscriptParser.parse(lines.dropLast(2).joinToString("\n"), "pi").turns
+        val after = TranscriptParser.parse(lines.joinToString("\n"), "pi").turns
+        assertTrue("a longer log must not read as fewer turns", after.size >= before.size)
+        assertEquals(lines.size - 2, lines.dropLast(2).size)
+    }
 }

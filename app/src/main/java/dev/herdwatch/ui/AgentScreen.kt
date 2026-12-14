@@ -842,6 +842,9 @@ fun AgentScreen(
                 transcript = detail.transcript,
                 loading = detail.transcriptLoading,
                 showThinking = showThinking,
+                // The reading's own time, from the detail state: it is stamped when the read lands,
+                // not when the page recomposes, so the pill does not tick without a new read.
+                readAt = detail.transcriptReadAt,
                 onRefresh = onReloadChat,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )

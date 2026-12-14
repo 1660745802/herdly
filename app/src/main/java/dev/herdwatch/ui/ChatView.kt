@@ -78,6 +78,8 @@ internal fun ChatView(
     transcript: Transcript?,
     loading: Boolean,
     showThinking: Boolean,
+    /** When this reading was taken, so the pill cites a fact instead of promising a behaviour. */
+    readAt: Long = 0L,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -155,7 +157,9 @@ internal fun ChatView(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = if (loading) "正在读取…" else "跟随中",
+                // The pill carries the refresh itself, so the word next to it does not repeat
+                // the button: what the reader cannot see is WHEN this was read.
+                text = if (loading) "正在读取…" else if (readAt > 0) clockOf(readAt) else "会话日志",
                 style = TextStyle(fontSize = 11.sp),
                 color = colors.textFaint,
                 modifier = Modifier.padding(start = DsSpace.m, end = DsSpace.s),
@@ -177,6 +181,12 @@ private fun sourceLine(transcript: Transcript?, shown: Int): String {
     val file = path.substringAfterLast('/').ifBlank { path }
     return if (file.isBlank()) "$shown 条 · 来自会话日志" else "$shown 条 · $file"
 }
+
+/** "14:07:32" in the phone's own clock: the moment this reading was taken. */
+internal fun clockOf(millis: Long, zone: java.util.TimeZone = java.util.TimeZone.getDefault()): String =
+    java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
+        .apply { timeZone = zone }
+        .format(java.util.Date(millis))
 
 @Composable
 private fun ChatPlaceholder(
