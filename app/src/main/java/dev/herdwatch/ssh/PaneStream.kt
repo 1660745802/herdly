@@ -17,9 +17,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -52,6 +55,36 @@ data class PaneStreamState(
 internal class FrameChunk(val bytes: ByteArray, val cols: Int?, val rows: Int?)
 
 /**
+ * Raw transport events for the long-lived terminal session coordinator.
+ *
+ * [PaneStreamState.snapshot] remains during the UI migration so existing screens keep working, but
+ * new terminal state must consume these events instead of rebuilding state from rendered text.
+ */
+sealed interface PaneTransportEvent {
+    val generation: Long
+
+    data class LiveBytes(
+        override val generation: Long,
+        val bytes: ByteArray,
+        val cols: Int?,
+        val rows: Int?,
+    ) : PaneTransportEvent
+
+    data class Connection(
+        override val generation: Long,
+        val connecting: Boolean,
+        val streaming: Boolean,
+        val error: String? = null,
+        val unsupported: Boolean = false,
+    ) : PaneTransportEvent
+
+    data class Ownership(
+        override val generation: Long,
+        val controlling: Boolean,
+    ) : PaneTransportEvent
+}
+
+/**
  * A live, read-only view of one Herdr pane, streamed over a plain SSH exec channel.
  *
  * `pane.read` returns a rendered snapshot with a request in between, so a busy agent's screen moves
@@ -80,6 +113,13 @@ class PaneStream(
 
     private val _state = MutableStateFlow(PaneStreamState())
     val state: StateFlow<PaneStreamState> = _state.asStateFlow()
+
+    /**
+     * Raw terminal transport for the new session core. Unlike [state], this never turns PTY bytes
+     * back into rendered text, so VT semantics are interpreted exactly once by TerminalSessionCore.
+     */
+    private val eventChannel = Channel<PaneTransportEvent>(capacity = Channel.BUFFERED)
+    val events: Flow<PaneTransportEvent> = eventChannel.receiveAsFlow()
 
     /** Replaced on every dial: a reconnected stream must not paint over the dead session's screen. */
     @Volatile
@@ -249,6 +289,19 @@ class PaneStream(
         runCatching { session?.disconnect() }
         session = null
         _state.update { it.copy(connecting = false, streaming = false, controlling = false) }
+        eventChannel.trySend(
+            PaneTransportEvent.Connection(
+                generation = generation,
+                connecting = false,
+                streaming = false,
+            ),
+        )
+        eventChannel.trySend(
+            PaneTransportEvent.Ownership(
+                generation = generation,
+                controlling = false,
+            ),
+        )
     }
 
     private fun start() {
@@ -267,6 +320,13 @@ class PaneStream(
                 revision = it.revision + 1,
             )
         }
+        eventChannel.trySend(
+            PaneTransportEvent.Connection(
+                generation = gen,
+                connecting = true,
+                streaming = false,
+            ),
+        )
         startPump(gen, buffer)
         readJob = scope.launch(Dispatchers.IO) { read(gen, buffer) }
     }
@@ -341,6 +401,19 @@ class PaneStream(
             _state.update {
                 it.copy(connecting = false, streaming = true, controlling = owned, error = null)
             }
+            eventChannel.trySend(
+                PaneTransportEvent.Connection(
+                    generation = gen,
+                    connecting = false,
+                    streaming = true,
+                ),
+            )
+            eventChannel.trySend(
+                PaneTransportEvent.Ownership(
+                    generation = gen,
+                    controlling = owned,
+                ),
+            )
             val reader = exec.inputStream.bufferedReader(Charsets.UTF_8)
             while (currentCoroutineContext().isActive && gen == generation) {
                 val line = reader.readLine() ?: break
@@ -355,6 +428,14 @@ class PaneStream(
                     }
                 }
                 buffer.feed(chunk.bytes)
+                eventChannel.trySend(
+                    PaneTransportEvent.LiveBytes(
+                        generation = gen,
+                        bytes = chunk.bytes,
+                        cols = chunk.cols,
+                        rows = chunk.rows,
+                    ),
+                )
                 dirty = true
                 frames++
             }

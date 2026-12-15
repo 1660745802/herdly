@@ -21,6 +21,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -42,8 +43,12 @@ import androidx.compose.ui.Alignment
 import kotlin.math.ceil
 import dev.herdwatch.domain.CellStyle
 import dev.herdwatch.domain.GridRow
+import dev.herdwatch.domain.GridRun
 import dev.herdwatch.domain.GridSelection
 import dev.herdwatch.domain.TerminalGrid
+import dev.herdwatch.term.VtSnapshot
+import dev.herdwatch.term.VtLine
+import dev.herdwatch.term.VtRun
 import dev.herdwatch.ui.design.DsMono
 import dev.herdwatch.ui.theme.TerminalTokens
 
@@ -72,6 +77,8 @@ import dev.herdwatch.ui.theme.TerminalTokens
 internal fun TerminalCanvas(
     text: String,
     tokens: TerminalTokens,
+    /** Live VT snapshot; when present it is the sole source of styled terminal rows. */
+    snapshot: VtSnapshot? = null,
     fontSize: Float,
     modifier: Modifier = Modifier,
     /** Vertical position in rows: whole rows plus a fraction, so a drag moves without snapping. */
@@ -106,6 +113,8 @@ internal fun TerminalCanvas(
      * the page can show where it is. A pan gesture nobody can see is a pan gesture nobody finds.
      */
     onHorizontalOverflow: (left: Int, right: Int, visible: Int) -> Unit = { _, _, _ -> },
+    /** Visible row indices (0 = top of the viewport) whose text is cut off on that side. */
+    onRowsCut: (left: List<Int>, right: List<Int>, rowsOnScreen: Int) -> Unit = { _, _, _ -> },
     /**
      * The widest grid this pane is allowed to lay out, in columns; 0 means "however wide the host's
      * rows are". A host pads every row out to the pane's width, and a 190-column pane whose agent
@@ -192,9 +201,17 @@ internal fun TerminalCanvas(
     // the previous grid stays on screen until the next one exists, so a poll never shows a gap.
     val parsed = remember(text) { mutableStateOf(emptyList<GridRow>()) }
     LaunchedEffect(text) { parsed.value = TerminalGrid.parse(text) }
+    val liveRows = remember(snapshot) { snapshot?.lines?.map(::gridRowFromVt).orEmpty() }
     // A blank snapshot keeps the previous grid: `pane.read` legitimately returns nothing while a
     // full-screen program repaints, and replacing the screen with nothing is exactly the blink.
-    val rawRows = parsed.value.ifEmpty { lastRows }
+    // Once raw VT is available, it wins even when its current screen is blank: blank is a valid
+    // terminal state (clear screen), not permission to resurrect a stale rendered snapshot.
+    // The live VT snapshot is the current screen, not the host's scrollback. After a history
+    // read `pane.read` can hold hundreds of older rows that the live screen never carries; letting
+    // the 22-row live snapshot win hid that history and left the page with nothing to scroll.
+    // Prefer the live screen only when it is at least as tall as the rendered history; otherwise
+    // the rendered text is the better picture of the pane.
+    val rawRows = if (snapshot != null && liveRows.size >= parsed.value.size) liveRows else parsed.value.ifEmpty { lastRows }
     // Remembered, not assigned during composition: a write to state while composing is a recomposition
     // loop the lint rule is right to reject.
     LaunchedEffect(rawRows) { if (rawRows.isNotEmpty()) lastRows = rawRows }
@@ -219,12 +236,13 @@ internal fun TerminalCanvas(
         // sideways for them alone, which is the one case where panning says the truth — a table is
         // laid out in columns and must not be folded.
         val rows = remember(rawRows, columnsOnScreen, wrapProse) {
-            // The phone's column count, in characters. `columnsOnScreen` is the count of half-width
-            // cells a portrait phone shows (about 40), while the grid lays CJK out two cells wide —
-            // so reflowing to the cell count split `▐▛███▛█   Claude Code v2.1.346` after eleven
-            // characters, in the middle of the banner it was drawing. The renderer asks for a
-            // character width instead.
-            if (wrapProse) TerminalGrid.reflow(rawRows, (columnsOnScreen / 2).coerceAtLeast(12)) else rawRows
+            // `columnsOnScreen` is already the count of half-width cells the phone can show: the
+            // viewport width divided by one cell. Halving it again (an earlier attempt, meant to
+            // stop a CJK banner splitting) folded every line at half the width the phone has, so a
+            // 47-cell shell prompt became two rows and `AGENT_os_perf_test.md` became `…test.m` +
+            // `d`. `reflow` already measures each character in cells, so it needs cells, not a
+            // character estimate.
+            if (wrapProse) TerminalGrid.reflow(rawRows, columnsOnScreen.coerceAtLeast(12)) else rawRows
         }
         LaunchedEffect(selection, rows) {
             onSelectionText(selection?.text(rows).orEmpty())
@@ -263,19 +281,54 @@ internal fun TerminalCanvas(
         // reading it in the first one produced zero. Width in pixels minus viewport in pixels is the
         // honest figure, and it is right on the frame the content first exists.
         var landedRight by remember { mutableStateOf(false) }
+        LaunchedEffect(scrollToEnd) { landedRight = false }
         LaunchedEffect(scrollToEnd, columns, columnsOnScreen) {
-            if (!scrollToEnd || landedRight || columns <= columnsOnScreen) return@LaunchedEffect
+            // The left edge is the default and needs no effect: a page that wants to open at column
+            // zero simply leaves the scroll state alone. What used to go wrong is the reverse — the
+            // effect ran once for an agent page and `landedRight` then stayed true for the life of
+            // the canvas, so turning the switch afterwards left the reader stuck on the right edge.
+            if (!scrollToEnd || landedRight) return@LaunchedEffect
+            if (columns <= columnsOnScreen) return@LaunchedEffect
             val target = metrics.cellWidth * columns - viewportWidthPx
             if (target > 0f) {
                 landedRight = true
                 hScroll.scrollTo(target.toInt())
             }
         }
+        // The other direction of the same switch: a page that asks for column zero and is parked
+        // somewhere else gets moved back, once, rather than being left where the previous mode put it.
+        LaunchedEffect(scrollToEnd, columnsOnScreen) {
+            if (scrollToEnd || columnsOnScreen <= 0) return@LaunchedEffect
+            if (hScroll.value > 0) hScroll.scrollTo(0)
+        }
         val firstVisibleColumn = (hScroll.value / metrics.cellWidth).toInt().coerceAtLeast(0)
         val leftHidden = firstVisibleColumn.coerceAtMost(columns)
         val rightHidden = (columns - leftHidden - columnsOnScreen).coerceAtLeast(0)
+        // Which rows are actually cut off, not just whether any are. The page used to draw one cue
+        // pinned to the middle of the screen, so it pointed at whichever row happened to be at the
+        // halfway mark — often a blank one — instead of at the rows whose text continues. The
+        // scan is over the visible rows only, so its cost is bounded by the viewport.
+        val topRow = scrollRows.toInt()
+        // A row is cut on the left when its first span starts before the visible window; spans are
+        // in reading order, so the first one is the leftmost thing drawn. On the right, `cells` is
+        // the row's full width, which is the last column any span reaches. Both are computed from
+        // the scroll POSITION, floor included: using only the whole-row index left the row that is
+        // half scrolled off the top still counted as visible, and it is the one whose cue landed in
+        // the wrong place.
+        val rowsCutLeft = remember(rows, firstVisibleColumn, topRow, rowsOnScreen) {
+            val visible = rows.drop(topRow).take(rowsOnScreen)
+            visible.indices.filter { i -> (visible[i].runs.firstOrNull()?.col ?: Int.MAX_VALUE) < firstVisibleColumn }
+        }
+        val rowsCutRight = remember(rows, firstVisibleColumn, topRow, rowsOnScreen, columnsOnScreen) {
+            val end = firstVisibleColumn + columnsOnScreen
+            val visible = rows.drop(topRow).take(rowsOnScreen)
+            visible.indices.filter { i -> visible[i].cells > end }
+        }
         LaunchedEffect(leftHidden, rightHidden, columnsOnScreen, columns) {
             onHorizontalOverflow(leftHidden, rightHidden, minOf(columnsOnScreen, columns))
+        }
+        LaunchedEffect(rowsCutLeft, rowsCutRight) {
+            onRowsCut(rowsCutLeft, rowsCutRight, rowsOnScreen)
         }
 
         val scanner = remember(rows, metrics, columnsOnScreen, rowsOnScreen) {
@@ -286,34 +339,43 @@ internal fun TerminalCanvas(
         // can turn the end of a scroll into a tap, which used to type into the pane whenever the
         // reader stopped a flick over the grid. A drag moves by the finger's own distance in rows,
         // so the content tracks the thumb instead of jumping a row per event.
-        // The first row and the ceiling are part of the key, not the row position: re-creating the
-        // detector on every scroll tick destroyed the in-flight gesture, so a finger that kept
-        // moving stopped scrolling after the first frame. A drag reads where it started and adds
-        // the distance travelled, which is both stable across frames and exactly what a finger does.
-        val firstRowAtStart = scrollRows.toInt()
+        //
+        // The detector key is only the metrics: the callbacks, row position and ceiling change on
+        // every recomposition, and keying on them restarted the detector mid-gesture. The values
+        // are read through updated state instead, so a drag survives the recomposition it causes.
+        val currentScrollRows by rememberUpdatedState(scrollRows)
+        val currentMaxScrollRows by rememberUpdatedState(maxScrollRows)
+        val currentOnScrollRows by rememberUpdatedState(onScrollRows)
+        val currentOnTap by rememberUpdatedState(onTap)
+        val currentOnDoubleTap by rememberUpdatedState(onDoubleTap)
+        val currentOnLongPress by rememberUpdatedState(onLongPress)
+        val currentOnSelectDrag by rememberUpdatedState(onSelectDrag)
         val dragModifier = if (onScrollRows != null) {
-            Modifier.pointerInput(metrics, onScrollRows, firstRowAtStart, maxScrollRows) {
+            Modifier.pointerInput(metrics) {
                 val rowPx = metrics.rowHeight
-                var startRows = firstRowAtStart
+                var startRows = currentScrollRows.toInt()
                 detectVerticalDragGestures(
-                    onDragStart = { startRows = scrollRows.toInt() },
+                    onDragStart = { startRows = currentScrollRows.toInt() },
                 ) { change, dragAmount ->
                     change.consume()
-                    onScrollRows((startRows - dragAmount / rowPx).coerceIn(0f, maxScrollRows))
+                    currentOnScrollRows?.invoke(
+                        (startRows - (dragAmount * 20f) / rowPx)
+                            .coerceIn(0f, currentMaxScrollRows),
+                    )
                 }
             }
         } else {
             Modifier
         }
         val tapModifier = if (onTap != null || onDoubleTap != null) {
-            Modifier.pointerInput(metrics, scrollRows) {
+            Modifier.pointerInput(metrics) {
                 detectTapGestures(
                     onTap = { offset ->
                         val col = (offset.x / metrics.cellWidth).toInt()
-                        val row = (offset.y / metrics.rowHeight).toInt() + scrollRows.toInt()
-                        onTap?.invoke(col.coerceAtLeast(0), row.coerceAtLeast(0))
+                        val row = (offset.y / metrics.rowHeight).toInt() + currentScrollRows.toInt()
+                        currentOnTap?.invoke(col.coerceAtLeast(0), row.coerceAtLeast(0))
                     },
-                    onDoubleTap = { onDoubleTap?.invoke() },
+                    onDoubleTap = { currentOnDoubleTap?.invoke() },
                 )
             }
         } else {
@@ -324,15 +386,15 @@ internal fun TerminalCanvas(
         // pan the screen. `detectDragGesturesAfterLongPress` is exactly that shape, so it is tried
         // before the scroll detector and only exists when the page allows selecting.
         val selectModifier = if (onLongPress != null) {
-            Modifier.pointerInput(metrics, scrollRows) {
+            Modifier.pointerInput(metrics) {
                 fun cellAt(offset: Offset): Pair<Int, Int> {
                     val col = (offset.x / metrics.cellWidth).toInt()
-                    val row = (offset.y / metrics.rowHeight).toInt() + scrollRows.toInt()
+                    val row = (offset.y / metrics.rowHeight).toInt() + currentScrollRows.toInt()
                     return col.coerceAtLeast(0) to row.coerceAtLeast(0)
                 }
                 detectDragGesturesAfterLongPress(
-                    onDragStart = { offset -> cellAt(offset).let { (c, r) -> onLongPress.invoke(c, r) } },
-                    onDrag = { change, _ -> change.consume(); cellAt(change.position).let { (c, r) -> onSelectDrag?.invoke(c, r) } },
+                    onDragStart = { offset -> cellAt(offset).let { (c, r) -> currentOnLongPress?.invoke(c, r) } },
+                    onDrag = { change, _ -> change.consume(); cellAt(change.position).let { (c, r) -> currentOnSelectDrag?.invoke(c, r) } },
                 )
             }
         } else {
@@ -467,6 +529,32 @@ internal class GlyphScanner(
     }
 }
 
+internal fun gridRowFromVt(line: VtLine): GridRow {
+    var col = 0
+    val runs = ArrayList<GridRun>(line.runs.size)
+    for (run in line.runs) {
+        val cells = run.text.codePoints().toArray().sumOf { TerminalGrid.cellWidth(it) }
+        if (cells > 0 && run.text.isNotEmpty()) {
+            runs += GridRun(
+                col = col,
+                cells = cells,
+                text = run.text,
+                style = CellStyle(
+                    fg = run.fg,
+                    bg = run.bg,
+                    bold = run.bold,
+                    dim = run.dim,
+                    italic = run.italic,
+                    underline = run.underline,
+                    inverse = run.inverse,
+                ),
+            )
+        }
+        col += cells
+    }
+    return GridRow(cells = col, runs = runs, framed = false)
+}
+
 private fun DrawScope.drawGrid(
     rows: List<GridRow>,
     tokens: TerminalTokens,
@@ -483,14 +571,11 @@ private fun DrawScope.drawGrid(
     val firstRow = scrollRows.toInt().coerceAtLeast(0)
     // A pane whose content is shorter than the viewport starts at its own first line, the way a
     // terminal does, instead of hanging the text off the bottom edge and leaving the top of the
-    // frame blank. It is also what makes the first line readable: anchored at the bottom, the
-    // line above it is clipped by the header and the reader sees half a glyph.
-    val shortContent = if (rows.size + bottomGapRows <= rowsOnScreen) {
-        ((rowsOnScreen - rows.size - bottomGapRows) * rowHeight).coerceAtLeast(0f)
-    } else {
-        0f
-    }
-    val offsetPx = (scrollRows - firstRow) * rowHeight - shortContent
+    // frame blank. `shortContent` used to be SUBTRACTED from the offset, which pushed a short
+    // pane's rows down by the unused height — a one-line shell prompt landed at the bottom of the
+    // viewport under a full screen of black, the exact opposite of what this was for. The rows
+    // are drawn from the top and the page's own background takes the rest.
+    val offsetPx = (scrollRows - firstRow) * rowHeight
     val visible = rowsOnScreen + 1
 
     for (i in 0 until visible) {

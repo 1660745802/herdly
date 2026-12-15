@@ -30,7 +30,7 @@
     <string name="agent_host_disconnected">%1$s is not connected; the last screen and draft are kept.</string>
     <string name="agent_reconnecting">Reconnecting…</string>
     <string name="agent_reconnect_and_read">Reconnect and read</string>
-    <string name="agent_evidence_not_synced">Evidence on this page is not synced yet. Reload before deciding.</string>
+    <string name="agent_evidence_not_synced">Content may be outdated. Tap refresh to update.</string>
     <string name="agent_reread">Reload</string>
     <string name="agent_verify_remote">I verified the remote state…</string>
     <string name="agent_verify_remote_action">Verified</string>

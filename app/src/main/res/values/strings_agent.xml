@@ -30,7 +30,7 @@
     <string name="agent_host_disconnected">%1$s 尚未连接，保留上次屏幕和草稿。</string>
     <string name="agent_reconnecting">正在重连…</string>
     <string name="agent_reconnect_and_read">重连并读取</string>
-    <string name="agent_evidence_not_synced">此页证据尚未同步，请重新读取后再判断。</string>
+    <string name="agent_evidence_not_synced">内容可能已过期，点刷新更新。</string>
     <string name="agent_reread">重新读取</string>
     <string name="agent_verify_remote">我已核对远端状态…</string>
     <!-- The strip's button label has to survive being laid out beside a full sentence: at caption

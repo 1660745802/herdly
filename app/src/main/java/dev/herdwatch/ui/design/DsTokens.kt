@@ -219,7 +219,8 @@ private val Sans = FontFamily.SansSerif
  * `FontFamily.Monospace` has no CJK coverage, so the platform silently substituted system fonts
  * whose ideographs advance about 1em against our 0.5em ASCII cells: every column after the first
  * Chinese character drifted, and box-drawing frames broke. This face is exactly 0.5em / 1.0em
- * (LXGW WenKai Mono, subset to GB2312 + symbols, 3.4 MB), so two cells are always one ideograph.
+ * (Sarasa Mono SC — 等距更纱黑体, a sans-serif CJK monospace, subset to GB2312 + symbols,
+ * 2.0 MB), so two cells are always one ideograph and the ideographs read as 黑体, not 楷体.
  * Glyphs it does not carry (rare characters, dingbats) still fall back to the system font, which is
  * the right trade: a missed glyph is a cosmetic gap, a drifted column is a corrupted screen.
  */

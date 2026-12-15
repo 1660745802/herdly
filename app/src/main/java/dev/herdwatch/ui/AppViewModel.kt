@@ -39,6 +39,12 @@ import dev.herdwatch.model.Screen
 import dev.herdwatch.ssh.HerdrRpcException
 import dev.herdwatch.ssh.PaneStream
 import dev.herdwatch.ssh.PaneStreamState
+import dev.herdwatch.ssh.PaneTransportEvent
+import dev.herdwatch.terminal.FollowIntent
+import dev.herdwatch.terminal.InputOwnership
+import dev.herdwatch.terminal.TerminalCoreState
+import dev.herdwatch.terminal.TerminalSessionCore
+import dev.herdwatch.terminal.ViewportAnchor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -203,7 +209,7 @@ data class UpdateUi(
 )
 
 /** Agent detail always asks for the widest recent snapshot once; the bridge has no paging. */
-private const val PANE_READ_LINES = 1200
+private const val PANE_READ_LINES = 3000
 
 /** Monotonic id for local sends; only used to key list items. */
 private var nextSendId: Long = 1
@@ -282,6 +288,20 @@ class AppViewModel(
     private val paneStream = MutableStateFlow<PaneStream?>(null)
 
     /**
+     * Long-term terminal state for the pane page.
+     *
+     * Unlike [paneLive], this is driven by raw PTY bytes. The old rendered snapshot flow remains
+     * temporarily available while AgentScreen is migrated, but terminal semantics live here now and
+     * are interpreted exactly once by VtScreen inside TerminalSessionCore.
+     */
+    private val paneTerminalCore = TerminalSessionCore()
+    private val _paneTerminal = MutableStateFlow<TerminalCoreState?>(null)
+    val paneTerminal: StateFlow<TerminalCoreState?> = _paneTerminal.asStateFlow()
+    private var paneTerminalJob: Job? = null
+    /** App-local generation; transport generations restart when a new PaneStream instance is built. */
+    private var paneTerminalGeneration = 0L
+
+    /**
      * Live frames for the pane page, or null while it reads the polled snapshot.
      *
      * Read-only on purpose: `observe` cannot type into a session the desktop client may be driving.
@@ -337,6 +357,13 @@ class AppViewModel(
         val runtime = _ui.value.repo.hosts
             .firstOrNull { it.host.id == agent.hostId && it.conn == ConnState.Connected }
             ?: return
+
+        // PaneStream's own generation starts over for every new instance, so the ViewModel owns the
+        // generation that crosses reconnects. A late event from an old stream cannot mutate the new
+        // VtScreen even when both streams happened to call themselves generation 1.
+        val terminalGeneration = ++paneTerminalGeneration
+        _paneTerminal.value = paneTerminalCore.attach(agent.key, terminalGeneration)
+
         val stream = PaneStream(
             scope = viewModelScope,
             config = runtime.host,
@@ -345,6 +372,34 @@ class AppViewModel(
             takeover = takeoverRequested.value,
         )
         paneStream.value = stream
+        paneTerminalJob?.cancel()
+        paneTerminalJob = viewModelScope.launch {
+            stream.events.collect { event ->
+                // This collector belongs to exactly one PaneStream instance. Its local generation is
+                // intentionally translated to the app-wide generation established above.
+                val next = when (event) {
+                    is PaneTransportEvent.LiveBytes -> {
+                        if (event.cols != null && event.rows != null) {
+                            paneTerminalCore.resize(event.cols, event.rows)
+                        }
+                        paneTerminalCore.onLiveBytes(terminalGeneration, event.bytes)
+                    }
+
+                    is PaneTransportEvent.Connection -> paneTerminalCore.setConnection(
+                        generation = terminalGeneration,
+                        connected = event.streaming || event.connecting,
+                        streaming = event.streaming,
+                        unsupported = event.unsupported,
+                        error = event.error,
+                    )
+
+                    is PaneTransportEvent.Ownership -> paneTerminalCore.setOwnership(
+                        ownership = if (event.controlling) InputOwnership.OWNED else InputOwnership.OBSERVE_ONLY,
+                    )
+                }
+                _paneTerminal.value = next
+            }
+        }
         // The page measured its grid before the stream existed, and the layout does not change when
         // ownership does: without this the phone would own the keyboard and still draw the desktop's
         // width until the reader rotated the screen.
@@ -355,10 +410,13 @@ class AppViewModel(
     }
 
     private fun stopPaneStream() {
+        paneTerminalJob?.cancel()
+        paneTerminalJob = null
         // A controller that vanishes without `terminal.release` leaves the pane owned by a dead
         // client until Herdr notices; hand it back while we still can.
         paneStream.value?.let { stream -> if (stream.controls) stream.release() else stream.close() }
         paneStream.value = null
+        _paneTerminal.value = null
     }
 
     private fun restartPaneStream(agent: Agent) {
@@ -1265,8 +1323,26 @@ class AppViewModel(
         if (!paused && !_ui.value.detail.sending) _ui.value.detail.agent?.let { loadPane(it, quiet = true) }
     }
 
-    private fun applyPane(page: PageTicket, pane: PaneText, shownSeq: Long, paneOnly: Boolean = false) {
+    private fun applyPane(
+        page: PageTicket,
+        pane: PaneText,
+        shownSeq: Long,
+        paneOnly: Boolean = false,
+        requestedLines: Int = PANE_READ_LINES,
+    ) {
         if (!matches(page)) return
+        // Host-rendered reads remain a history/fallback window. They never enter VtScreen, but the
+        // core records the replacement and its fingerprint so viewport decisions have one owner.
+        if (paneTerminalCore.state().paneKey == page.agentKey) {
+            _paneTerminal.value = paneTerminalCore.onPaneSnapshot(
+                generation = paneTerminalCore.state().generation,
+                text = pane.text,
+                revision = pane.revision ?: 0L,
+                requestedLines = requestedLines,
+                truncated = pane.truncated,
+                loadedAt = System.currentTimeMillis(),
+            )
+        }
         operations.observe(page.agentKey, ApprovalPolicy.evidence(pane))
         updateDetail(page) { current ->
             val changed = current.text != pane.text
@@ -1395,10 +1471,19 @@ class AppViewModel(
         }
         loadJob = viewModelScope.launch {
             try {
+                if (history && paneTerminalCore.state().paneKey == agent.key) {
+                    _paneTerminal.value = paneTerminalCore.historyLoading(lines)
+                }
                 val pane = repository.readPane(agent, lines, history = history)
                 currentCoroutineContext().ensureActive()
                 if (request == readGeneration) {
-                    applyPane(page, pane, agent.stateChangeSeq, paneOnly = !agent.hasAgent)
+                    applyPane(
+                        page,
+                        pane,
+                        agent.stateChangeSeq,
+                        paneOnly = !agent.hasAgent,
+                        requestedLines = lines,
+                    )
                     // A history read that came back complete means the host had nothing older to
                     // give: the page should say "earliest" rather than silently ignoring the next
                     // swipe.
@@ -1423,20 +1508,29 @@ class AppViewModel(
                 // A timeout is an answer, not a supersession: the request was ours and it failed.
                 // It has to be caught before `CancellationException`, which it also is, or the page
                 // never learns that the wider read was too big and the retry row never appears.
-                if (request == readGeneration) updateDetail(page) {
-                    if (history) it.copy(loading = false, historyFailed = true, historyEnded = false)
-                    else it.copy(
-                        loading = false,
-                        stale = true,
-                        error = Str.get(R.string.vm_read_failed, dev.herdwatch.data.humanize(timedOut)),
-                    )
+                if (request == readGeneration) {
+                    if (history && paneTerminalCore.state().paneKey == agent.key) {
+                        _paneTerminal.value = paneTerminalCore.historyFailed(lines, dev.herdwatch.data.humanize(timedOut))
+                    }
+                    updateDetail(page) {
+                        if (history) it.copy(loading = false, historyFailed = true, historyEnded = false)
+                        else it.copy(
+                            loading = false,
+                            stale = true,
+                            error = Str.get(R.string.vm_read_failed, dev.herdwatch.data.humanize(timedOut)),
+                        )
+                    }
                 }
             } catch (cancelled: CancellationException) {
                 // Superseded, not broken: whoever replaced this read owns the page state now.
                 currentCoroutineContext().ensureActive()
                 throw cancelled
             } catch (t: Throwable) {
-                if (request == readGeneration) updateDetail(page) {
+                if (request == readGeneration) {
+                    if (history && paneTerminalCore.state().paneKey == agent.key) {
+                        _paneTerminal.value = paneTerminalCore.historyFailed(lines, dev.herdwatch.data.humanize(t))
+                    }
+                    updateDetail(page) {
                     if (history) {
                         // The screen keeps what it already shows and says so quietly; an error strip
                         // for "we could not fetch older lines" read as a broken connection. This is
@@ -1453,6 +1547,7 @@ class AppViewModel(
             }
         }
     }
+    }
 
     /**
      * Reads further back in the terminal buffer.
@@ -1466,6 +1561,15 @@ class AppViewModel(
      * dropping those requests is why scrolling up looked like it did nothing. An explicit tap
      * therefore wins the race — [loadPane] cancels the read it supersedes.
      */
+    fun setTerminalFollow(following: Boolean, bottomDistanceRows: Int) {
+        if (_paneTerminal.value == null) return
+        val intent = if (following) FollowIntent.FOLLOWING else FollowIntent.READING_OLDER
+        _paneTerminal.value = paneTerminalCore.setFollowIntent(
+            intent = intent,
+            anchor = ViewportAnchor(bottomDistanceRows = bottomDistanceRows.coerceAtLeast(0)),
+        )
+    }
+
     fun loadMoreHistory(force: Boolean = false) {
         val detail = _ui.value.detail
         val agent = detail.agent ?: return
@@ -1666,6 +1770,8 @@ class AppViewModel(
     fun sendRawKeys(keys: List<String>) {
         if (keys.isEmpty()) return
         val capturedKeys = keys.toList()
+        paneTerminalCore.setOwnership(InputOwnership.OWNED)
+        _paneTerminal.value = paneTerminalCore.state()
         paneStream.value?.takeIf { it.controls }?.let { stream ->
             stream.typeBytes(keyBytes(capturedKeys))
             return
@@ -1720,12 +1826,16 @@ class AppViewModel(
      */
     fun typeIntoPane(text: String) {
         if (text.isEmpty()) return
+        paneTerminalCore.setOwnership(InputOwnership.OWNED)
+        _paneTerminal.value = paneTerminalCore.state()
         paneStream.value?.takeIf { it.controls }?.typeText(text)
     }
 
     /** Control bytes from the IME bridge (DEL, arrows, Enter). No draft, no operation record. */
     fun typeBytesIntoPane(bytes: ByteArray) {
         if (bytes.isEmpty()) return
+        paneTerminalCore.setOwnership(InputOwnership.OWNED)
+        _paneTerminal.value = paneTerminalCore.state()
         paneStream.value?.takeIf { it.controls }?.typeBytes(bytes)
     }
 
@@ -1938,6 +2048,9 @@ class AppViewModel(
                 currentCoroutineContext().ensureActive()
                 if (page != null && matches(page) && foreground && repository.isHostReady(hostId)) {
                     _ui.value.detail.agent?.takeIf { it.hostId == hostId }?.let { agent ->
+                        // A fresh connection supersedes the failed-history banner. Without this the
+                        // page kept saying "读取失败，点一下重试" after the read had actually succeeded.
+                        _ui.update { it.copy(detail = it.detail.copy(historyFailed = false, historyEnded = false)) }
                         loadPane(agent)
                         // Retrying means the old channel is suspect: dial a fresh observer.
                         restartPaneStream(agent)

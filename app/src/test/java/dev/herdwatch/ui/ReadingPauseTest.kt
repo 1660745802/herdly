@@ -67,12 +67,12 @@ class ReadingPauseTest {
             vm.refreshPaneQuietly()
             runCurrent()
             // Reading is never something the user has to size: one request, the widest one.
-            assertEquals(listOf(1200, 1200), requests)
-            assertEquals("recent 1200", vm.ui.value.detail.text)
+            assertEquals(listOf(3000, 3000), requests)
+            assertEquals("recent 3000", vm.ui.value.detail.text)
             fail = true
             vm.reloadPane()
             runCurrent()
-            assertEquals("recent 1200", vm.ui.value.detail.text)
+            assertEquals("recent 3000", vm.ui.value.detail.text)
             assertTrue(vm.ui.value.detail.stale)
             assertTrue(vm.ui.value.detail.error!!.contains(TestStrings.text("vm_read_failed", "").trim()))
         } finally {

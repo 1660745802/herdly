@@ -45,6 +45,7 @@ fun HerdwatchRoot(vm: AppViewModel) {
     val seen by vm.seenMarks.collectAsStateWithLifecycle()
     val terminal by vm.terminalState.collectAsStateWithLifecycle()
     val paneLive by vm.paneLive.collectAsStateWithLifecycle()
+    val paneTerminal by vm.paneTerminal.collectAsStateWithLifecycle()
     val liveSessions by vm.liveSessionHostIds.collectAsStateWithLifecycle()
     val heldSessions by vm.heldSessions.collectAsStateWithLifecycle()
     val update by vm.update.collectAsStateWithLifecycle()
@@ -286,6 +287,9 @@ fun HerdwatchRoot(vm: AppViewModel) {
                             onLoadMoreChat = { vm.loadMoreChat() },
                             onLoadOlder = { vm.loadMoreHistory(force = true) },
                             onReadingPosition = vm::rememberReadingPosition,
+                            onTerminalFollow = { following, firstVisibleRow ->
+                                vm.setTerminalFollow(following, firstVisibleRow)
+                            },
                             onChoose = vm::choose,
                             onVerifyOperation = vm::confirmOperationVerified,
                             onDraftChange = vm::setDraft,
@@ -306,6 +310,7 @@ fun HerdwatchRoot(vm: AppViewModel) {
                                 { vm.openStartAgent(pane.hostId, pane.paneId) }
                             },
                             paneLive = paneLive,
+                            paneTerminal = paneTerminal,
                             paneControlling = paneLive?.controlling == true,
                             onToggleTakeover = vm::setPaneTakeover,
                             onPaneViewport = vm::resizePaneViewport,
