@@ -1,30 +1,15 @@
- [{"type":"text","text":"Tool 'M_saveComment' executed successfully\nExecution time: 281ms\nNumber of
- execution nodes: 1\n\nResult:\ntrue\n\nOutput Parameter Definition (Schema):\n{\n  \"type\" : \"object\",\n
- \"properties\" : {\n    \"header\" : {\n      \"type\" : \"object\"\n    }\n  }\n}"}]
-
- Took 0.4s
 
 
- Posted the merged comment. Confirm to user with the structure so they can delete the old 2nd/3rd comments.
+Demo agent output
 
- ✅ 合并版评论已发布（标题：补充：126ms 测量的耗时构成与 MiSans 加载次数收益测算），原 2、3 条你可以删了。
+Status: waiting for input
 
- 合并后的结构：
+A synthetic pane fixture keeps blank rows and visible rows together.
 
- 1. 耗时构成（按字体组）：MiSans 220 次约 48ms（38%）｜Noto/Roboto 等 38 次约 42ms（33%）｜排版开销约
-    36ms（29%）
- 2. 首次 / 重复拆分：首次物化（含读盘）54 个文件共 72.3ms——必付成本；重复实例物化 204 次仅 17.4ms（平均 85us/
-    次）
- 3. 三点说明：
-    ① 字体全量加载是应用行为，MiSans 只是链中一部分被一并触发；
-    ② 即使 MiSans 只加载 1 次，首次加载 72.3ms + 排版 36ms 照样发生，消耗依然很大；
-    ③ 降低 MiSans 加载次数收益不高：11→1 仅省约 17ms，单帧仍超 64ms 标准
- 4. 结论：风险低，暂不修复，持续观察指标。
+────────────────────────────────────────────────────────────────────────
 
- 逻辑链完整：构成 → 拆分 → 三个定性 → 结论，删掉旧两条后信息不丢。
+Ready.
 
-───────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-───────────────────────────────────────────────────────────────────────────────────────────────────────────────
-/mnt/data/hyper
-↑945k ↓269k R70M CH99.7% $0.898 42.8%/1.0M (auto)                     (magpie) mify/xiaomi/mimo-v2.6-pro • high
+
+The end.

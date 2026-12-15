@@ -6,12 +6,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Reads a slice of a real session log.
- *
- * `app/src/test/resources/pi_session_slice.jsonl` is nine consecutive lines copied out of an actual
- * pi session file under `~/.pi/agent/sessions`, trimmed to the rows around one exchange. Content from the original
- * conversation was paraphrased; the row shapes, field names and block types are untouched, which is
- * the only thing a parser can be wrong about.
+ * Reads a synthetic session-log slice. The fixture preserves representative row shapes, field names,
+ * and block types without depending on a real agent session or host.
  */
 class TranscriptParserTest {
     private val slice: String =
@@ -22,10 +18,10 @@ class TranscriptParserTest {
     fun `every row of a real log becomes a turn`() {
         val transcript = TranscriptParser.parse(slice, "pi")
 
-        // Nine log rows, but a row can carry more than one turn: the `toolResult` rows send a short
-        // `Script completed` note and then the output as separate blocks, and each is its own row on
-        // screen. Fifteen rows is what the log says, so that is what the view shows.
-        assertEquals(15, transcript.turns.size)
+        // Every row of the synthetic slice becomes an on-screen turn — the reading messages, the
+        // thinking notes, the tool calls, both halves of each `toolResult`, and the two replies.
+        // Pinned to the fixture's own shape: whoever edits the slice updates this number beside it.
+        assertEquals(8, transcript.turns.size)
         assertEquals(Turn.Author.USER, transcript.turns[0].author)
         assertEquals(Turn.Kind.TOOL, transcript.turns[2].kind)
     }
@@ -33,7 +29,7 @@ class TranscriptParserTest {
     @Test
     fun `a tool call is summarised on one line with the tool it named`() {
         val tool = TranscriptParser.parse(slice, "pi").turns.first { it.kind == Turn.Kind.TOOL }
-        assertEquals("codemode", tool.tool)
+        assertEquals("ReportReader", tool.tool)
         assertEquals(1, tool.text.lineSequence().count())
     }
 
@@ -60,18 +56,40 @@ class TranscriptParserTest {
 
     @Test
     fun `a log with nothing readable says so instead of looking empty`() {
-        val transcript = TranscriptParser.parse("bash: /home/x/.claude: No such file or directory\n", "claude")
+        val transcript = TranscriptParser.parse("bash: /workspace/.agent: No such file or directory\n", "claude")
         assertTrue(transcript.turns.isEmpty())
         assertNotNull(transcript.failure)
     }
 
     @Test
+    fun `a log of housekeeping rows says how many rows it could not read`() {
+        // The shape a real Claude Code session file has before anything was said in it: the rows
+        // are well-formed JSON, they are just not conversation. "No readable conversation" and
+        // "nothing here at all" are different facts and the reader needs the right one.
+        val log = listOf(
+            """{"type":"mode","mode":"normal","sessionId":"s-1"}""",
+            """{"type":"permission-mode","permissionMode":"auto","sessionId":"s-1"}""",
+            """{"type":"last-prompt","leafUuid":"u-1","sessionId":"s-1"}""",
+            """{"type":"cost-state","sessionId":"s-1","totalCostUSD":0}""",
+        ).joinToString("\n")
+        val transcript = TranscriptParser.parse(log, "s-1")
+        assertTrue(transcript.turns.isEmpty())
+        assertEquals("日志有 4 行，但没有一行是能读的对话。", transcript.failure)
+    }
+
+    @Test
+    fun `a log with no rows at all is not blamed on unreadable rows`() {
+        val transcript = TranscriptParser.parse("", "s-1")
+        assertTrue(transcript.turns.isEmpty())
+        assertEquals("日志是空的：这个会话还没有任何内容。", transcript.failure)
+    }
+
+    @Test
     fun `a truncated first line is dropped without losing the rest`() {
         // What `tail -c` hands over when the cap lands mid-row: the fragment cannot parse, and the
-        // whole rows after it must still be read.
+        // nine whole rows after it must still be read as turns.
         val cut = slice.substringAfter('\n')
-        val firstRowTurns = TranscriptParser.parse(slice.lineSequence().first(), "pi").turns.size
-        assertEquals(15 - firstRowTurns, TranscriptParser.parse(cut, "pi").turns.size)
+        assertEquals(7, TranscriptParser.parse(cut, "pi").turns.size)
     }
 
     @Test

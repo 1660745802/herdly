@@ -2,43 +2,8 @@
   "type": "session_snapshot",
   "version": 1,
   "protocol": 22,
-  "workspaces": [
-    {"workspace_id": "w1", "label": "perf-playground", "tab_count": 1, "pane_count": 1}
-  ],
-  "tabs": [
-    {"tab_id": "w1:t1", "workspace_id": "w1", "label": "1", "index": 1, "pane_count": 1, "agent_status": "idle"}
-  ],
-  "agents": [
-    {
-      "pane_id": "w1:p1",
-      "tab_id": "w1:t1",
-      "workspace_id": "w1",
-      "agent": "kiro",
-      "agent_status": "idle",
-      "cwd": "/home/user/perf-playground",
-      "foreground_cwd": "/home/user/perf-playground",
-      "terminal_id": "w1:p1",
-      "terminal_title": "user@workstation: ~/perf-playground",
-      "terminal_title_stripped": "user@workstation: ~/perf-playground",
-      "state_change_seq": 1,
-      "completion_seq": 0,
-      "revision": 1,
-      "agent_session": {"source": "path", "agent": "kiro", "kind": "path", "value": "/home/user/perf-playground"}
-    }
-  ],
-  "panes": [
-    {
-      "pane_id": "w1:p1",
-      "tab_id": "w1:t1",
-      "workspace_id": "w1",
-      "agent": "kiro",
-      "agent_status": "idle",
-      "cwd": "/home/user/perf-playground",
-      "foreground_cwd": "/home/user/perf-playground",
-      "terminal_id": "w1:p1",
-      "terminal_title": "user@workstation: ~/perf-playground",
-      "terminal_title_stripped": "user@workstation: ~/perf-playground",
-      "revision": 1
-    }
-  ]
+  "workspaces": [{"workspace_id":"ws-demo","label":"demo-space","tab_count":1,"pane_count":1}],
+  "tabs": [{"tab_id":"ws-demo:tab-main","workspace_id":"ws-demo","label":"main","index":1,"pane_count":1,"agent_status":"idle"}],
+  "agents": [{"pane_id":"ws-demo:p1","tab_id":"ws-demo:tab-main","workspace_id":"ws-demo","agent":"helper","agent_status":"idle","cwd":"/workspace/demo","foreground_cwd":"/workspace/demo","terminal_id":"term-demo","terminal_title":"helper shell","terminal_title_stripped":"helper shell","state_change_seq":1,"completion_seq":0,"revision":1,"agent_session":{"source":"path","agent":"helper","kind":"path","value":"/workspace/demo/session.jsonl"}}],
+  "panes": [{"pane_id":"ws-demo:p1","tab_id":"ws-demo:tab-main","workspace_id":"ws-demo","agent":"helper","agent_status":"idle","cwd":"/workspace/demo","foreground_cwd":"/workspace/demo","terminal_id":"term-demo","terminal_title":"helper shell","terminal_title_stripped":"helper shell","revision":1}]
 }

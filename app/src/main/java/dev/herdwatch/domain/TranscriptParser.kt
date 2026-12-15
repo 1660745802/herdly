@@ -34,14 +34,28 @@ object TranscriptParser {
      */
     fun parse(text: String, source: String, whole: Boolean = false): Transcript {
         val turns = ArrayList<Turn>()
+        var rows = 0
         for (line in text.lineSequence()) {
             val trimmed = line.trim()
             if (trimmed.length < 2 || trimmed[0] != '{') continue
             val obj = runCatching { json.parseToJsonElement(trimmed).jsonObject }.getOrNull() ?: continue
+            rows++
             readRow(obj)?.let(turns::addAll)
         }
         return if (turns.isEmpty()) {
-            Transcript(emptyList(), source, failure = "日志里没有可读的对话", whole = whole)
+            // Two failures wear one sentence otherwise. A log with nothing in it means the session
+            // has not been written yet — send the agent something and it will be. A log of
+            // housekeeping rows (`mode`, `cost-state`, `summary`) means the file exists but this
+            // build cannot read the conversation out of it, which is a defect here, not a missing
+            // message. Measured on a real host (2026-12-14): a Claude Code session file holding six
+            // such rows, and a pane whose session id had no file at all, both said "the log has no
+            // readable conversation" — so neither the reader nor I could tell which had happened.
+            val why = if (rows == 0) {
+                "日志是空的：这个会话还没有任何内容。"
+            } else {
+                "日志有 $rows 行，但没有一行是能读的对话。"
+            }
+            Transcript(emptyList(), source, failure = why, whole = whole)
         } else {
             Transcript(turns, source, whole = whole)
         }

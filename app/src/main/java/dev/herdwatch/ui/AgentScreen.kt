@@ -53,6 +53,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -78,6 +79,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.herdwatch.R
+import androidx.compose.runtime.derivedStateOf
+import dev.herdwatch.terminal.TerminalEvent
+import dev.herdwatch.terminal.TerminalInputState
+import dev.herdwatch.terminal.TerminalSessionReducer
+import dev.herdwatch.terminal.TerminalSessionState
 import dev.herdwatch.domain.requiresStandingConfirmation
 import dev.herdwatch.domain.AgentCli
 import dev.herdwatch.domain.AgentCommand
@@ -91,6 +97,7 @@ import dev.herdwatch.domain.replySnippets
 import dev.herdwatch.model.Agent
 import dev.herdwatch.domain.AgentMode
 import dev.herdwatch.domain.GridRow
+import dev.herdwatch.domain.GridSelection
 import dev.herdwatch.domain.TerminalGrid
 import dev.herdwatch.domain.detectAgentMode
 import dev.herdwatch.model.AgentStatus
@@ -360,6 +367,7 @@ fun AgentScreen(
     var previousOutput by remember(agent.key) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     val context = LocalContext.current
     val accessibility = remember(context) { context.getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager }
     var userPaused by rememberSaveable(agent.key) { mutableStateOf(initialPosition.paused) }
@@ -381,14 +389,15 @@ fun AgentScreen(
     val agentMode = remember(detail.text, paneOnly) {
         if (paneOnly) null else detectAgentMode(detail.text.lines())
     }
-    // Scrolling up IS the pause. A separate "pause updates" switch made the user manage a mode
-    // before they could read; now leaving the bottom holds the text and returning resumes it.
+    // Leaving the tail pauses viewport following, not remote reads. A reader must be able to inspect
+    // older content while fresh output continues arriving; otherwise "scroll up" silently turns into
+    // "stop observing the agent" and the page can no longer tell them that new content exists.
     val readingAway = !stickToBottom
-    val pauseUpdates = userPaused || accessibilityPaused || readingAway
+    val pauseUpdates = userPaused || accessibilityPaused
     val autoUpdateStateLabel = stringResource(
         when {
             accessibilityPaused -> R.string.agent_state_talkback_paused
-            userPaused || readingAway -> R.string.agent_state_autoupdate_paused
+            userPaused -> R.string.agent_state_autoupdate_paused
             else -> R.string.agent_state_autoupdate_on
         },
     )
@@ -425,7 +434,39 @@ fun AgentScreen(
         paneLive.streaming && frame.lines.any { line -> line.runs.any { it.text.isNotBlank() } }
     }
     val liveText = remember(liveSnapshot?.revision) { liveSnapshot?.let(::paneDumpText) }
-    val visibleText = remember(detail.text, liveText) { liveText ?: trimTrailingSpaces(detail.text) }
+    // Everything the terminal knows, in one place: the transcript as remote content plus anything
+    // typed and not yet acknowledged, and where the reader is. Declared before the first effect that
+    // feeds it, because an event sent in a `LaunchedEffect` has to have somewhere to land.
+    val terminalState = remember(agent.key) { mutableStateOf(TerminalSessionState(paneKey = agent.key)) }
+    fun terminalEvent(event: TerminalEvent) {
+        terminalState.value = TerminalSessionReducer.reduce(terminalState.value, event)
+    }
+    /**
+     * One control key, echoed locally and then sent.
+     *
+     * The echo is what the reader watches for; without it the page looked dead between the press and
+     * the remote pane's next frame — and on a busy pane that gap is long enough to press twice.
+     */
+    fun sendKeyBytes(bytes: String) {
+        terminalEvent(TerminalEvent.Keystroke(bytes))
+        onSendRawBytes(bytes)
+    }
+    LaunchedEffect(liveText) {
+        val text = liveText ?: return@LaunchedEffect
+        terminalEvent(
+            TerminalEvent.Snapshot(text = text, revision = liveSnapshot?.revision ?: 0L),
+        )
+    }
+    LaunchedEffect(detail.text, detail.loadedAt) {
+        // The polled snapshot is the second source of truth, so it only paints when the live stream
+        // has not already spoken for this revision. A reader's own echo is not proof of remote
+        // output: it lives in `pendingInputs`, which a snapshot leaves untouched.
+        if (liveText != null) return@LaunchedEffect
+        if (detail.text.isBlank()) return@LaunchedEffect
+        terminalEvent(
+            TerminalEvent.Snapshot(text = trimTrailingSpaces(detail.text), revision = detail.loadedAt ?: 0L),
+        )
+    }
     // The reader's row. A plain float, not a ScrollState: the grid is a Canvas with no scrollable
     // container to attach one to, so there was nothing to scroll it — the only writers were the
     // follow below, which is why the page could not be dragged at all.
@@ -438,6 +479,32 @@ fun AgentScreen(
     var hiddenLeft by remember(agent.key) { mutableIntStateOf(0) }
     var hiddenRight by remember(agent.key) { mutableIntStateOf(0) }
     var gridScanner by remember(agent.key) { mutableStateOf<GlyphScanner?>(null) }
+    // Everything the terminal knows, in one place: what the transcript says, what has been typed
+    // but not yet acknowledged, where the reader is. The page reduces events into this state and
+    // paints it; no handler here has to guess whether `detail.text` or the live frame is current.
+
+    val terminalText = remember(agent.key) {
+        derivedStateOf {
+            terminalState.value.rows.joinToString(separator = "\n") { row ->
+                row.runs.joinToString(separator = "") { run -> run.text }
+            }
+        }
+    }
+    // What the grid paints. The session's rows are the transcript as this page understands it —
+    // remote content plus anything typed and not yet echoed back — so the grid never has to choose
+    // between a live frame and a polled read. A blank session (first open, nothing read yet) falls
+    // back to the polled text so the page is never an empty well.
+    val sessionText = terminalText.value
+    val visibleText = if (sessionText.isNotBlank()) trimTrailingSpaces(sessionText) else trimTrailingSpaces(detail.text)
+    var gridSelection by remember(agent.key) { mutableStateOf<GridSelection?>(null) }
+    var gridSelectionText by remember(agent.key) { mutableStateOf("") }
+    val selectionRows = remember(visibleText) { TerminalGrid.parse(visibleText) }
+    LaunchedEffect(selectionRows.size) {
+        val current = gridSelection ?: return@LaunchedEffect
+        if (current.anchor.second !in selectionRows.indices || current.focus.second !in selectionRows.indices) {
+            gridSelection = null
+        }
+    }
     // Re-flowed by default; `rawLayout` is the escape hatch back to the host's own column layout for
     // the cases re-flow cannot serve (a table, a boxed TUI, a diff whose markers only line up at the
     // original width). It is a per-page preference, not a global one.
@@ -457,8 +524,11 @@ fun AgentScreen(
     // the newest output sat in the middle.
     val bottomRow = {
         val scanner = gridScanner
+        // The last position the content can actually be scrolled to. Asking for one row past it
+        // is asking for something that does not exist, and the page then has no way to say it is
+        // at the bottom — the follow never lands, so it never stops believing it is behind.
         if (scanner == null) gridMaxScroll
-        else (scanner.rowCount - scanner.rowsOnScreen - 1).coerceAtLeast(0).toFloat()
+        else (scanner.rowCount - scanner.rowsOnScreen).coerceAtLeast(0).toFloat()
     }
     fun stopFollowing() {
         if (stickToBottom) {
@@ -472,6 +542,17 @@ fun AgentScreen(
         val target = pendingScroll ?: return@LaunchedEffect
         gridRows = target.toInt().toFloat()
         pendingScroll = null
+    }
+    // The transport speaks exactly one language to this page now: a snapshot with a revision.
+    // Live frames and polled reads are both just newer or older content, and the reducer decides.
+    val liveRevision = liveSnapshot?.revision
+    LaunchedEffect(agent.key, liveRevision, detail.text, detail.loadedAt) {
+        val revision = liveRevision?.toLong() ?: (detail.loadedAt ?: 0L)
+        val incoming = if (liveText != null) liveText else detail.text
+        if (incoming.isNotBlank()) {
+            terminalEvent(TerminalEvent.Snapshot(incoming, revision = revision))
+        }
+        terminalEvent(TerminalEvent.Connection(connected = detail.hostConnected, streaming = paneLive?.streaming == true, error = detail.error))
     }
     LaunchedEffect(agent.key, detail.text, detail.loadedAt) {
         // The first snapshot on re-entry establishes a baseline; display-only changes must not
@@ -488,15 +569,25 @@ fun AgentScreen(
     // page so that its last third is empty said the wrong thing about where the pane's bottom is.
     // The one case that must NOT be followed to is a pane that does not fill the viewport: then the
     // tail is the content's own last line and the empty rows below it are honest padding.
-    LaunchedEffect(gridMaxScroll, stickToBottom, gridScanner) {
+    // `gridRows` is a key as well: a drag that stopped on the bottom has to be recognised as such
+    // by this effect, and an effect keyed only on the ceiling would never re-run for it.
+    LaunchedEffect(gridMaxScroll, stickToBottom, gridScanner, gridRows) {
         if (!stickToBottom) return@LaunchedEffect
         val target = bottomRow()
         // A row index means nothing until the grid has been measured against this content, and the
         // ceiling arrives one frame after the rows do. Asking for the bottom before then sent the
         // screen past the end of the grid, which paints nothing at all: a working agent's terminal
         // read as a black page. One frame of waiting is invisible; a blank screen is not.
-        if (gridMaxScroll > 0f && target > gridMaxScroll + 1f) return@LaunchedEffect
+        //
+        // A ceiling from EARLIER content is not a reason to wait, though: the pane grows, the grid
+        // grows with it, and refusing to move until the new ceiling arrived left the newest line cut
+        // in half at the bottom of the page while the content above had room to spare.
+        if (gridMaxScroll <= 0f && target > 0f) return@LaunchedEffect
         if (kotlin.math.abs(gridRows - target) > 0.5f) gridRows = target
+        // Landing on the newest line also means the reader is at the newest line. Without this
+        // the page opened on the tail and still believed it was reading somewhere in the past,
+        // so every arriving frame was counted as unseen output and the page sat still.
+        if (gridRows == target) unseenOutput = false
     }
     // The reader is not following, so their place is their own: hold it as a distance from the
     // bottom, which is the one number that survives a snapshot that grows, shrinks, or re-wraps.
@@ -558,7 +649,13 @@ fun AgentScreen(
         Box {
             NeoIconButton(
                 glyph = NeoGlyph.More,
-                onClick = { menu = true },
+                onClick = {
+                    // A menu is a navigation surface, not part of typing. Keeping the IME open left
+                    // only a narrow strip of the terminal visible and made the menu feel like a sheet
+                    // stacked on top of another sheet. Dismiss it before showing contextual actions.
+                    keyboard?.hide()
+                    menu = true
+                },
                 contentDescription = stringResource(R.string.agent_cd_more_actions),
             )
             NeoMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -809,12 +906,9 @@ fun AgentScreen(
                     // this line keeps only what changes: the status word, its age, and the mode.
                 }
             }
-            NeoIconButton(
-                glyph = NeoGlyph.Refresh,
-                onClick = onRefresh,
-                contentDescription = stringResource(R.string.agent_cd_reread_screen),
-                enabled = !detail.loading && !detail.sending,
-            )
+            // Routine refresh is automatic. Keeping a permanent refresh icon in the title bar made
+            // normal polling look like a manual responsibility and spent scarce header width on a
+            // recovery action. Explicit retry stays in the inline error state / contextual menu.
             overflowMenu()
         }
         // One fixed-height status strip instead of a variable notice stack.
@@ -844,15 +938,34 @@ fun AgentScreen(
         // per visit. The way back to the chat layout lives in the overflow menu.
         // While the reader is scrolled up the chip floats over the well; the content keeps a lane
         // free for it so the last line of output is never covered.
-        // Tapping the grid scrolls the page so the live tail is on screen: that is the whole of what
-        // a tap can mean here. The bridge has no "click this cell" request (it addresses keys and
-        // text, and its TUI is driven by keys), so a tap is not dressed up as one.
+        // A tap on a terminal means "I want to type here". The bridge has no "click this cell"
+        // request, so the honest reading of that intent is to ask for the keyboard — which in Herdr
+        // means taking the input the host lets only one client hold. Everywhere else a tap still
+        // means "go back to the newest line", because that is the other thing a reader wants when
+        // they have scrolled away from it.
         val onGridTap: (Int, Int) -> Unit = { _, _ ->
-            if (!stickToBottom) {
-                stickToBottom = true
-                unseenOutput = false
+            when {
+                // The whole row is the target: reading the pane and typing into it were two
+                // different gestures on a screen where a terminal has only one.
+                paneControlling -> {
+                    // Keyboard only. Jumping to the newest line on every touch turned scrolling
+                    // up into a fight: one tap to reach for the keyboard and the page snapped back
+                    // to the bottom before the keyboard appeared.
+                    paneInputView?.requestInput()
+                }
+                !readOnly && paneLive?.streaming == true -> takeoverConfirm = true
+                !stickToBottom -> {
+                    stickToBottom = true
+                    unseenOutput = false
+                }
             }
         }
+        // The 回到底部 pill floats over the grid rather than beside it, so the grid reserves a
+        // lane for it only while it is showing. Following the tail drops that lane to zero — and
+        // the composer sits below this Box, so a page that followed the tail put its newest line
+        // flush against the input field, reading as if the output had been cut off. The lane is
+        // therefore padded by the canvas itself as bottom padding on the scroll content, which
+        // keeps the last line whole without shrinking the viewport's row count.
         val chipLane = if (stickToBottom) 0.dp else 56.dp
         // Two readings of one pane, one at a time. This row costs 36dp of the grid, which is the
         // price of the conversation being reachable at all: a menu item three taps deep was never
@@ -903,6 +1016,7 @@ fun AgentScreen(
                 // The log is read from its tail, so "older" means "fetch a longer tail" - the same
                 // idea as the terminal's history, one window per page.
                 onLoadOlder = onLoadMoreChat,
+                paneOnly = paneOnly,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
         }
@@ -974,6 +1088,15 @@ fun AgentScreen(
                                 // nothing past the right edge to open on: landing there showed the
                                 // second half of every line first.
                                 scrollToEnd = rawLayout,
+                                // `fill = false`: a pane whose content is shorter than the page must
+                                // sit at the top of it. Filling the parent put the last few lines at
+                                // the bottom of a tall black box, which is not what a terminal does —
+                                // the grid gets exactly the height of its own rows and the page's
+                                // background takes the rest.
+                                fill = !rawLayout,
+                                // Room under the last line for the composer below this canvas, so
+                                // following the tail never leaves the newest line reading as cut.
+                                bottomGapRows = 1,
                                 modifier = Modifier.padding(bottom = chipLane),
                                 scrollRows = gridRows,
                                 onScrollRows = { target ->
@@ -985,6 +1108,12 @@ fun AgentScreen(
                                     }
                                     gridRows = target.coerceIn(0f, gridMaxScroll.coerceAtLeast(target))
                                     anchorRows = (bottomRow() - gridRows).coerceAtLeast(0f)
+                                    terminalEvent(
+                                        TerminalEvent.FollowChanged(
+                                            following = kotlin.math.abs(gridRows - bottomRow()) <= 1f,
+                                            firstVisibleRow = gridRows.toInt(),
+                                        ),
+                                    )
                                     // Holding at the top is the clearest signal that the reader
                                     // wants what is above it. The view model guards the request
                                     // (in flight, already ended, just failed), so asking on every
@@ -994,11 +1123,26 @@ fun AgentScreen(
                                         stickToBottom = true
                                         unseenOutput = false
                                         anchorRows = 0f
+                                        terminalEvent(
+                                            TerminalEvent.FollowChanged(following = true, firstVisibleRow = gridRows.toInt()),
+                                        )
                                     }
                                 },
                                 following = stickToBottom,
                                 onScanner = { gridScanner = it },
-                                onMaxScrollRows = { gridMaxScroll = it },
+                                onMaxScrollRows = { ceiling ->
+                                    // A page that believes it is following has to be told the
+                                    // ceiling moved, or it stops following the moment the keyboard
+                                    // opens: the IME shortens the pane, `rowsOnScreen` drops, the
+                                    // bottom row moves down — and the follow effect, keyed on the
+                                    // ceiling, never runs again because the ceiling unchanged in a
+                                    // number that is still one frame stale. Landing here keeps the
+                                    // newest line the newest line no matter who resized the page.
+                                    gridMaxScroll = ceiling
+                                    if (stickToBottom && kotlin.math.abs(gridRows - ceiling) > 0.5f) {
+                                        gridRows = ceiling
+                                    }
+                                },
                                 onHorizontalOverflow = { left, right, _ ->
                                     if (hiddenLeft != left) hiddenLeft = left
                                     if (hiddenRight != right) hiddenRight = right
@@ -1006,13 +1150,29 @@ fun AgentScreen(
                                 // Double tap is Tab, the key a phone keyboard never has. A single tap
                                 // means "type" while we own the input: it raises the IME bridge
                                 // rather than leaving the reader looking at a keyboard-less screen.
-                                onDoubleTap = if (readOnly) null else ({ onSendKeys(listOf("tab")) }),
+                                onDoubleTap = if (readOnly) null else ({
+                                    terminalEvent(TerminalEvent.Keystroke("	"))
+                                    onSendKeys(listOf("tab"))
+                                }),
                                 // Reading a phone-width screen is the page's default. The agent drew
                                 // its layout for a 230-column host terminal, and reproducing that on a
                                 // 400 dp phone at a legible size is not possible: the choice is panning
                                 // or re-flowing, and a reader wants to read. Re-flow is what this does
                                 // unless the reader explicitly asks for the raw layout.
                                 wrapProse = !rawLayout,
+                                selection = gridSelection,
+                                onLongPress = { col, row ->
+                                    gridSelection = GridSelection(col to row, col to row)
+                                },
+                                onSelectDrag = { col, row ->
+                                    val current = gridSelection
+                                    gridSelection = if (current == null) {
+                                        GridSelection(col to row, col to row)
+                                    } else {
+                                        current.copy(focus = col to row)
+                                    }
+                                },
+                                onSelectionText = { text -> gridSelectionText = text },
                                 onTap = if (paneControlling && !readOnly) {
                                     ({ _, _ -> paneInputView?.requestInput() })
                                 } else if (readOnly) {
@@ -1043,26 +1203,66 @@ fun AgentScreen(
                         if (detail.loading && detail.text.isNotBlank()) {
                             NeoSpinner(Modifier.align(Alignment.TopEnd).padding(12.dp).size(16.dp), color = TerminalMuted)
                         }
-                        Box(Modifier.align(Alignment.BottomCenter).padding(DsSpace.s)) {
-                            BackToBottomChip(
-                                visible = !stickToBottom,
-                                unseen = unseenOutput,
-                                onClick = {
-                                    stickToBottom = true
-                                    unseenOutput = false
-                                    followTick++
-                                },
-                            )
+                        Box(Modifier.align(Alignment.BottomEnd).padding(end = DsSpace.s, bottom = DsSpace.s)) {
+                            if (gridSelection != null) {
+                                Row(
+                                    Modifier
+                                        .clip(RoundedCornerShape(DsRadius.control))
+                                        .background(TerminalBackground.copy(alpha = 0.94f))
+                                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(DsRadius.control))
+                                        .padding(horizontal = DsSpace.xs, vertical = DsSpace.xxs),
+                                    horizontalArrangement = Arrangement.spacedBy(DsSpace.xs),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    NeoButton(
+                                        label = stringResource(R.string.common_copy),
+                                        onClick = {
+                                            if (gridSelectionText.isNotBlank()) {
+                                                clipboard.setText(AnnotatedString(gridSelectionText))
+                                                Toast.makeText(context, copiedToast, Toast.LENGTH_SHORT).show()
+                                            }
+                                            gridSelection = null
+                                        },
+                                        tone = NeoButtonTone.Ghost,
+                                        compact = true,
+                                        enabled = gridSelectionText.isNotBlank(),
+                                    )
+                                    NeoButton(
+                                        label = stringResource(R.string.common_cancel),
+                                        onClick = { gridSelection = null },
+                                        tone = NeoButtonTone.Ghost,
+                                        compact = true,
+                                    )
+                                }
+                            } else {
+                                BackToBottomChip(
+                                    visible = !stickToBottom,
+                                    unseen = unseenOutput,
+                                    onClick = {
+                                        stickToBottom = true
+                                        unseenOutput = false
+                                        followTick++
+                                    },
+                                )
+                            }
                         }
-                        // The same invisible IME endpoint the SSH page uses: the pane draws the
-                        // real cursor and echo, so a second visible input box would only duplicate
-                        // what the terminal already shows. Mounted only while we own the input.
-                        if (paneControlling) {
+                        // Mounted for the page's whole life and switched off with `isEnabled`,
+                        // never added on takeover. Mounting it at the moment of the tap asked a
+                        // view that had never been in the window to take the keyboard, and the
+                        // request was dropped without an error: the reader tapped a screen that
+                        // had just become theirs and nothing happened. Enabled whenever this page
+                        // may type at all, because who owns the pane is the host's answer, and by
+                        // the time it arrives the reader is often already mid-sentence.
+                        run {
                             AndroidView(
                                 factory = { context -> TerminalInputView(context).also { paneInputView = it } },
                                 update = { view ->
                                     view.isEnabled = !readOnly
                                     view.onBytes = { out ->
+                                        // Echoed locally before it leaves: the phone must show the
+                                        // character the moment the key is pressed, not when the
+                                        // remote pane's next frame happens to arrive.
+                                        terminalEvent(TerminalEvent.Keystroke(out))
                                         if (paneInputIsPlainText(out)) onTypeIntoPane(out)
                                         else onTypeBytesIntoPane(out.toByteArray(Charsets.UTF_8))
                                     }
@@ -1130,7 +1330,7 @@ fun AgentScreen(
             // The key bar is part of the terminal mode, not a switch: in 终端 you are driving a
             // shell, and the keys a shell needs are always the same. In 对话 there is nothing to
             // send keys to, so the bar is simply absent.
-            AnimatedVisibility(!readOnly) {
+            AnimatedVisibility(view == AgentReading.TERMINAL && paneControlling && !readOnly) {
                 Column {
                     // Same key material as the terminal key bar: NeoKey, not an outlined Material
                     // button, so a thumb learns one key shape across both pages. Two fixed rows
@@ -1278,11 +1478,10 @@ fun AgentScreen(
                     modifier = Modifier.padding(start = DsSpace.m, bottom = DsSpace.xxs),
                 )
             }
-            // Controlling means the keyboard types straight into the pane: a second input box
-            // would duplicate the terminal's own echo and split the reader's attention between
-            // two cursors. One caption line replaces the composer — shorter than it, so the grid
-            // gains room instead of losing it.
-            if (paneControlling) {
+            // Direct pane ownership only belongs to Terminal. Switching to Chat changes the reading,
+            // not ownership: keep the lease, dismiss the terminal IME, and show the natural-language
+            // composer so a controlled terminal never turns Chat into a keyboard hint.
+            if (view == AgentReading.TERMINAL && paneControlling) {
                 Text(
                     stringResource(R.string.agent_pane_direct_hint),
                     style = DsTypography.caption,
@@ -1318,7 +1517,9 @@ fun AgentScreen(
                         ),
                         keyboardActions = KeyboardActions(
                             onSend = {
-                                if (!readOnly && detail.draft.isNotBlank() && detail.canSend) onSendInput(detail.draft)
+                                if (!readOnly && detail.draft.isNotBlank() && detail.canSend) {
+                                    if (view == AgentReading.CHAT) onSendPrompt(detail.draft) else onSendInput(detail.draft)
+                                }
                             },
                         ),
                         modifier = Modifier
@@ -1582,6 +1783,7 @@ private fun StatusStrip(
                         compact = true,
                     )
                 }
+
             }
         }
 
@@ -2030,8 +2232,11 @@ private fun BoxScope.HorizontalOverflowEdge(
     Box(
         modifier
             .align(alignment)
-            .width(20.dp)
-            .fillMaxHeight()
+            // A gradient down the full height read as a scrollbar belonging to the page rather than
+            // a cue about one direction. The wash fades the text it covers instead: short enough to
+            // sit beside the line it is talking about, tall enough that the glyph never lands on a
+            // hard edge.
+            .height(48.dp)
             .background(
                 Brush.horizontalGradient(
                     if (pointsRight) listOf(Color.Transparent, tokens.background) else

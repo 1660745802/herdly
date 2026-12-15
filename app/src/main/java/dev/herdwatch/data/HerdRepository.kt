@@ -625,9 +625,24 @@ class HerdRepository internal constructor(
             ?: return Transcript(emptyList(), ref.value, failure = "还不认识 ${ref.agent} 的会话日志格式")
         return try {
             useHost(hostId) { it.execCaptured(command, maxBytes, capTail = false) }.let { out ->
-                // A log shorter than the window came whole, which is the only evidence that the
-                // reader has reached its beginning; a full window may or may not have cut one.
-                TranscriptParser.parse(out, ref.value, whole = out.length.toLong() < maxBytes)
+                val trimmed = out.trim()
+                if (trimmed.isEmpty()) {
+                    // Nothing printed at all. That is a different fact from "a file of housekeeping
+                    // rows", and it is the one the reader needs: the session id this pane reported
+                    // has no file on the host, so the way to a readable conversation is to send the
+                    // agent something. Measured on a real host (2026-12-14): a Claude Code pane
+                    // whose session file had never been written, and six housekeeping rows in
+                    // another, both came through here as "the log has no readable lines".
+                    Transcript(
+                        emptyList(),
+                        ref.value,
+                        failure = "这台机器上没有这个会话的日志：会话 ${ref.value} 还没写过任何对话。",
+                    )
+                } else {
+                    // A log shorter than the window came whole, which is the only evidence that the
+                    // reader has reached its beginning; a full window may or may not have cut one.
+                    TranscriptParser.parse(out, ref.value, whole = out.length.toLong() < maxBytes)
+                }
             }
         } catch (t: Throwable) {
             Transcript(emptyList(), ref.value, failure = "读取会话日志失败：${dev.herdwatch.data.humanize(t)}")

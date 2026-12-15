@@ -143,18 +143,35 @@ class PaneStream(
      * works, but the two write paths would interleave, and `--takeover` exists precisely so there is
      * one writer. Ownership is published as part of the state, never assumed from the request.
      */
+    /**
+     * Whether this stream may write to the pane right now.
+     *
+     * Input is not a rendering concern: a pane that has stopped pushing frames — its agent exited,
+     * or the observe half ended while the control half is still open — is still a pane the reader
+     * owns and can type into. Gating on [streaming] made the page claim `独占中` and then swallow
+     * every keystroke without a word.
+     */
     val controls: Boolean
-        get() = _state.value.controlling && _state.value.streaming
+        get() = _state.value.controlling && controlStdin != null
 
-    /** Types text as if it came from the keyboard. Control bytes go through [typeBytes]. */
+    /**
+     * Types text as if it came from the keyboard. Control bytes go through [typeBytes].
+     *
+     * Deliberately not gated on [controls]. That gate requires a frame to be flowing right now,
+     * and a pane whose last process has exited into a bare shell stops producing frames while the
+     * input channel stays open. On a real host that combination looked like this: the page showed
+     * `独占中`, the keyboard opened, a letter was typed, `InputConnection.commitText` reported it,
+     * and the shell printed nothing at all — the character was dropped by this function with no
+     * trace. Whether the input channel is open is the only question that matters here.
+     */
     fun typeText(text: String) {
-        if (!controls || text.isEmpty()) return
+        if (text.isEmpty() || controlStdin == null) return
         writeLine(controlInputLine(text))
     }
 
     /** Types raw bytes (arrow keys, Ctrl-C): base64 keeps the JSON line printable. */
     fun typeBytes(bytes: ByteArray) {
-        if (!controls || bytes.isEmpty()) return
+        if (bytes.isEmpty() || controlStdin == null) return
         writeLine(controlInputBytesLine(bytes))
     }
 

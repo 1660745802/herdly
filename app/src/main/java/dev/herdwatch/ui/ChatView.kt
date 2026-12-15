@@ -86,6 +86,8 @@ internal fun ChatView(
     onRefresh: () -> Unit,
     /** Fetch more of the session log than the tail currently on screen. */
     onLoadOlder: () -> Unit = {},
+    /** True when the pane holds a shell rather than an agent, which has no conversation at all. */
+    paneOnly: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val turns = transcript?.turns.orEmpty()
@@ -95,7 +97,7 @@ internal fun ChatView(
         return
     }
     if (turns.isEmpty()) {
-        ChatEmpty(transcript, loading, colors, onRefresh, modifier)
+        ChatEmpty(transcript, loading, paneOnly, colors, onRefresh, modifier)
         return
     }
 
@@ -167,34 +169,20 @@ internal fun ChatView(
             }
         }
 
-        // The reading is a record of what is on disk, not a live feed. A reader who just
-        // watched the agent type a paragraph in the terminal comes here to check the log
-        // caught up; without this they would have to leave the page and come back.
-        //
-        // A small pill anchored to the corner the thumb already rests near, overlaying the
-        // end of the list: the full-width strip it replaced cost ~50dp of conversation on
-        // every page for a button pressed once per visit.
-        Row(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = DsSpace.l, bottom = DsSpace.xs)
-                .background(colors.baseRaised, RoundedCornerShape(DsRadius.pill)),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        // Routine refresh is automatic and therefore invisible. A permanent refresh pill spent
+        // conversation space on an action the reader should never have to perform. While a read is
+        // actually in flight, keep only a tiny timestamp/progress hint at the edge; failures and empty
+        // states expose their own explicit retry controls below.
+        if (loading || readAt > 0L) {
             Text(
-                // The pill carries the refresh itself, so the word next to it does not repeat
-                // the button: what the reader cannot see is WHEN this was read.
-                text = if (loading) "正在读取…" else if (readAt > 0) clockOf(readAt) else "会话日志",
+                text = if (loading) "正在读取…" else clockOf(readAt),
                 style = TextStyle(fontSize = 11.sp),
                 color = colors.textFaint,
-                modifier = Modifier.padding(start = DsSpace.m, end = DsSpace.s),
-            )
-            NeoButton(
-                label = "刷新",
-                onClick = onRefresh,
-                tone = NeoButtonTone.Ghost,
-                compact = true,
-                enabled = !loading,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = DsSpace.l, bottom = DsSpace.xs)
+                    .background(colors.baseRaised, RoundedCornerShape(DsRadius.pill))
+                    .padding(horizontal = DsSpace.s, vertical = 3.dp),
             )
         }
     }
@@ -239,6 +227,7 @@ private fun ChatPlaceholder(
 private fun ChatEmpty(
     transcript: Transcript?,
     loading: Boolean,
+    paneOnly: Boolean,
     colors: DsColors,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
@@ -246,14 +235,28 @@ private fun ChatEmpty(
     val reason = transcript?.failure ?: if (loading) "正在读取会话…" else "会话日志里暂时没有内容"
     Box(modifier.fillMaxSize().padding(DsSpace.xl), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("这一个 agent 的对话读不到", style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Medium), color = colors.text)
+            // The headline and the sentence under it used to say the same thing twice, and the
+            // sentence prefixed a reason that already reads as a whole sentence ("日志读到了，但
+            // 没有…：日志是空的：这个会话还没有任何内容。" — a colon inside a colon, in a page whose
+            // whole job at that moment is to explain one fact clearly).
+            Text(
+                text = if (loading && transcript == null) "正在读取对话" else "这一页暂时没有对话",
+                style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Medium),
+                color = colors.text,
+            )
             Spacer(Modifier.height(DsSpace.s))
             Text(
                 text = when {
                     loading -> "正在读取会话…"
+                    // A shell has no conversation to keep. Saying "this agent has not reported its
+                    // session file" sent the reader looking for a missing file when the truth was
+                    // simpler: nothing here ever kept a log. The caller passes the distinction in,
+                    // because only it knows whether a CLI is running in the pane at all.
+                    paneOnly ->
+                        "这是一个 shell，不是 agent：它没有会话日志，所以没有可以整理的对话。"
                     reason == Transcript.NO_SESSION ->
                         "这个 agent 还没有向我们报告它的会话文件，所以我们无从知道它说了什么。终端视图里它写下的一切都在，只是没有结构可以整理。"
-                    else -> "日志读到了，但没有能整理成对话的行：$reason"
+                    else -> "$reason\n终端视图里这个 agent 打印的一切都在。"
                 },
                 style = TextStyle(fontSize = 12.sp, lineHeight = 19.sp, textAlign = TextAlign.Center),
                 color = colors.textSoft,
@@ -507,42 +510,90 @@ private fun CodeBlock(block: ProseBlock.Code, colors: DsColors) {
 @Composable
 private fun TableBlock(block: ProseBlock.Table, colors: DsColors) {
     val headers = remember(block.header) { block.header }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .background(colors.well, RoundedCornerShape(DsRadius.card))
-            .padding(DsSpace.s),
-        horizontalArrangement = Arrangement.spacedBy(DsSpace.m),
-    ) {
-        headers.forEachIndexed { column, header ->
-            val width = columnWidth(block, column)
-            Column(Modifier.width(width)) {
-                Text(
-                    text = header,
-                    style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
-                    color = colors.text,
-                )
-                Spacer(Modifier.height(4.dp))
-                for (row in block.rows) {
+    val scroll = rememberScrollState()
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(scroll)
+                .background(colors.well, RoundedCornerShape(DsRadius.card))
+                .padding(DsSpace.s),
+            horizontalArrangement = Arrangement.spacedBy(DsSpace.m),
+        ) {
+            headers.forEachIndexed { column, header ->
+                val width = columnWidth(block, column)
+                Column(Modifier.width(width)) {
                     Text(
-                        text = row.getOrElse(column) { "" },
-                        style = TextStyle(fontSize = 12.sp, lineHeight = 17.sp),
-                        color = colors.textSoft,
-                        modifier = Modifier.padding(bottom = 4.dp),
+                        text = header,
+                        style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                        color = colors.text,
                     )
+                    Spacer(Modifier.height(4.dp))
+                    for (row in block.rows) {
+                        Text(
+                            text = row.getOrElse(column) { "" },
+                            style = TextStyle(fontSize = 12.sp, lineHeight = 17.sp),
+                            color = colors.textSoft,
+                            modifier = Modifier.padding(bottom = 4.dp),
+                        )
+                    }
                 }
             }
+        }
+        // A table wider than the phone was cut off with nothing to say so, and a reader taking the
+        // screenshot at face value saw cells truncated mid-character ("持平 ("). The table does
+        // scroll sideways — but a scrollable row gives no hint that more columns exist, so the
+        // page said "the table ends here" when it did not. The line only appears when part of the
+        // table is outside the viewport, so a narrow table costs no vertical space.
+        if (scroll.maxValue > 0 && scroll.value < scroll.maxValue) {
+            Text(
+                text = "右侧还有没显示出来的列，横滑表格可看全 →",
+                style = TextStyle(fontSize = 11.sp),
+                color = colors.textFaint,
+                modifier = Modifier.padding(start = DsSpace.s, top = 4.dp),
+            )
         }
     }
 }
 
-/** A column is as wide as its longest cell, capped so one runaway cell cannot eat the screen. */
+/**
+ * A column is as wide as its longest cell.
+ *
+ * The width is a guess by character count, and Chinese counts the same as Latin here, so a column
+ * of Chinese text came out about half as wide as the text it had to hold and every cell wrapped.
+ * Counting CJK as two characters is what a monospace font does, so the same estimate holds for
+ * both scripts — and the cap is what stops one runaway cell from eating the screen.
+ */
 private fun columnWidth(block: ProseBlock.Table, column: Int): androidx.compose.ui.unit.Dp {
-    val longest = (block.rows.map { it.getOrElse(column) { "" } } + block.header.getOrElse(column) { "" })
-        .maxOfOrNull { it.length } ?: 8
+    fun widthOf(cell: String): Int {
+        var total = 0
+        for (ch in cell) total += if (ch.code in 0x2E80..0x9FFF || ch.code in 0xFF00..0xFFEF) 2 else 1
+        return total
+    }
+    val longest = (block.rows.map { widthOf(it.getOrElse(column) { "" }) } + widthOf(block.header.getOrElse(column) { "" }))
+        .maxOrNull() ?: 8
     return (longest.coerceIn(6, 28) * 9).dp
 }
+
+/**
+ * The index of the `>` that closes a tag starting at [start], or -1 if this is not a tag.
+ *
+ * Only a handful of tag names count, and an unclosed `<` or a comparison like `a < b` must stay
+ * literal: eating the rest of a sentence because it began with an angle bracket is worse than
+ * showing the bracket.
+ */
+private fun htmlTagEnd(text: String, start: Int): Int {
+    val close = text.indexOf('>', start + 1)
+    if (close < 0 || close - start > 40) return -1
+    val name = text.substring(start + 1, close).trimStart('/').substringBefore(' ')
+        .substringBefore('>').lowercase()
+    return if (name in HTML_TAGS) close else -1
+}
+
+private val HTML_TAGS = setOf(
+    "ul", "li", "ol", "b", "strong", "i", "em", "code", "pre", "br", "p", "div", "span",
+    "table", "tr", "td", "th", "thead", "tbody", "h1", "h2", "h3", "h4", "blockquote", "hr",
+)
 
 /**
  * Inline markdown: `code`, **bold**, *italic*, ~~struck~~ and links.
@@ -613,6 +664,29 @@ private fun inlineMarkdown(text: String, colors: DsColors, size: androidx.compos
                         plain.append(text[i]); i++
                     }
                 }
+                // Raw HTML tags. Agents that render their own markdown in the terminal write the
+                // tags it produced straight into the transcript, and a reader was looking at
+                // `<ul><li><b>首次物化</b>: 54 个文件…` — angle brackets instead of a sentence.
+                // Tags are dropped and their inner text kept; `<br>`/`<li>` also end a line.
+                text[i] == '<' && htmlTagEnd(text, i) > i -> {
+                    flush()
+                    val end = htmlTagEnd(text, i)
+                    val name = text.substring(i + 1, end).trimStart('/').substringBefore(' ')
+                        .substringBefore('>').lowercase()
+                    if (name == "br" || name == "li" || name == "p" || name == "div" ||
+                        name == "tr" || name == "h1" || name == "h2" || name == "h3"
+                    ) {
+                        if (plain.isNotEmpty() && plain.last() != '\n') plain.append('\n')
+                    }
+                    i = end + 1
+                }
+                // The five entities that actually appear in agent output. Left encoded they read
+                // as `&amp;` in the middle of a sentence.
+                text.startsWith("&amp;", i) -> { flush(); append('&'); i += 5 }
+                text.startsWith("&lt;", i) -> { flush(); append('<'); i += 4 }
+                text.startsWith("&gt;", i) -> { flush(); append('>'); i += 4 }
+                text.startsWith("&quot;", i) -> { flush(); append('"'); i += 6 }
+                text.startsWith("&nbsp;", i) -> { flush(); append(' '); i += 6 }
                 text.startsWith("http", i) -> {
                     val url = urlsIn(text.substring(i), limit = 1).firstOrNull()
                     if (url != null && text.startsWith(url, i)) {

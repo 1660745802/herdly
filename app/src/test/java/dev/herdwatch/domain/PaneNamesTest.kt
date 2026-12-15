@@ -13,7 +13,7 @@ import org.junit.Test
  */
 class PaneNamesTest {
 
-    private fun pane(id: String, cwd: String?, title: String = "user@host: ~") = HerdPane(
+    private fun pane(id: String, cwd: String?, title: String = "shell: ~") = HerdPane(
         id = id,
         terminalId = id,
         workspaceId = "w1",
@@ -33,10 +33,10 @@ class PaneNamesTest {
     @Test
     fun `an already unique last segment is not lengthened`() {
         val names = namesOf(
-            pane("w1:p1", "/srv/hyper"),
-            pane("w1:p2", "/srv/analytics"),
+            pane("w1:p1", "/workspace/demo"),
+            pane("w1:p2", "/workspace/analytics"),
         )
-        assertEquals("hyper", names["w1:p1"])
+        assertEquals("demo", names["w1:p1"])
         assertEquals("analytics", names["w1:p2"])
     }
 
@@ -44,22 +44,22 @@ class PaneNamesTest {
     fun `siblings differing only by a middle segment grow to the distinguishing depth`() {
         // Two panes whose last two segments are identical and whose third differs.
         val names = namesOf(
-            pane("w1:pA", "/srv/hyper/frameworks/base"),
-            pane("w1:pB", "/srv/hyper/miui/frameworks/base"),
+            pane("w1:pA", "/workspace/demo/frameworks/base"),
+            pane("w1:pB", "/workspace/demo/miui/frameworks/base"),
         )
         // `frameworks/base` is a suffix of both paths, so it would still read as the same row.
-        assertEquals("hyper/frameworks/base", names["w1:pA"])
+        assertEquals("demo/frameworks/base", names["w1:pA"])
         assertEquals("miui/frameworks/base", names["w1:pB"])
     }
 
     @Test
     fun `only the rows that collide grow`() {
         val names = namesOf(
-            pane("w1:pA", "/srv/hyper/frameworks/base"),
-            pane("w1:pB", "/srv/hyper/miui/frameworks/base"),
-            pane("w1:pC", "/srv/hyper/external/sqlite"),
+            pane("w1:pA", "/workspace/demo/frameworks/base"),
+            pane("w1:pB", "/workspace/demo/miui/frameworks/base"),
+            pane("w1:pC", "/workspace/demo/external/sqlite"),
         )
-        assertEquals("hyper/frameworks/base", names["w1:pA"])
+        assertEquals("demo/frameworks/base", names["w1:pA"])
         assertEquals("miui/frameworks/base", names["w1:pB"])
         assertEquals("sqlite", names["w1:pC"])
     }
@@ -67,23 +67,23 @@ class PaneNamesTest {
     @Test
     fun `three base rows in one tab all come out distinct`() {
         val names = namesOf(
-            pane("w1:p1", "/srv/hyper/frameworks/base"),
-            pane("w1:p2", "/srv/hyper/miui/frameworks/base"),
-            pane("w1:p3", "/srv/hyper/frameworks/native/base"),
+            pane("w1:p1", "/workspace/demo/frameworks/base"),
+            pane("w1:p2", "/workspace/demo/miui/frameworks/base"),
+            pane("w1:p3", "/workspace/demo/frameworks/native/base"),
         )
         assertEquals(3, names.values.toSet().size)
     }
 
     @Test
-    fun `panes in the very same directory get the whole path and stay identical`() {
-        // Nothing in a path can separate these; the row's pane id remains the only difference,
-        // and this test exists so that limit is written down rather than discovered later.
+    fun `panes in the very same directory fall back to their ids`() {
+        // Nothing in a path can separate these, so printing the same path twice would only pretend
+        // the rows differ. The id is the one thing that does differ, and it is what the row shows.
         val names = namesOf(
-            pane("w1:p1", "/srv/hyper"),
-            pane("w1:pK", "/srv/hyper"),
+            pane("w1:p1", "/workspace/demo"),
+            pane("w1:pK", "/workspace/demo"),
         )
-        assertEquals("srv/hyper", names["w1:p1"])
-        assertEquals("srv/hyper", names["w1:pK"])
+        assertEquals("w1:p1", names["w1:p1"])
+        assertEquals("w1:pK", names["w1:pK"])
     }
 
     @Test
@@ -92,18 +92,19 @@ class PaneNamesTest {
             pane("w1:p1", "/one/two/three/four/five/six/base"),
             pane("w1:p2", "/other/two/three/four/five/six/base"),
         )
-        assertEquals("four/five/six/base", names["w1:p1"])
-        assertEquals("four/five/six/base", names["w1:p2"])
+        // Four is the cap, so these two still read alike; the id beside the name is what differs.
+        assertEquals("w1:p1", names["w1:p1"])
+        assertEquals("w1:p2", names["w1:p2"])
     }
 
     @Test
     fun `a pane with no cwd falls back to its title`() {
         val names = namesOf(
             pane("w1:p1", null, title = "build"),
-            pane("w1:p2", "/srv/hyper"),
+            pane("w1:p2", "/workspace/demo"),
         )
         assertEquals("build", names["w1:p1"])
-        assertEquals("hyper", names["w1:p2"])
+        assertEquals("demo", names["w1:p2"])
     }
 
     @Test
@@ -116,15 +117,15 @@ class PaneNamesTest {
     fun `the root directory is no name at all`() {
         val names = namesOf(
             pane("w1:p1", "/", title = "scratch"),
-            pane("w1:p2", "/srv/hyper"),
+            pane("w1:p2", "/workspace/demo"),
         )
         assertEquals("scratch", names["w1:p1"])
-        assertEquals("hyper", names["w1:p2"])
+        assertEquals("demo", names["w1:p2"])
     }
 
     @Test
     fun `a trailing slash does not change the name`() {
-        assertEquals("hyper", namesOf(pane("w1:p1", "/srv/hyper/"))["w1:p1"])
+        assertEquals("demo", namesOf(pane("w1:p1", "/workspace/demo/"))["w1:p1"])
     }
 
     @Test

@@ -46,13 +46,20 @@ object PaneNames {
             while (depth < parts.size && depth < MAX_SEGMENTS && collides(panes, segments, pane.id, parts, depth)) {
                 depth++
             }
+            // Still indistinguishable at the depth a row can afford: two panes in the same directory
+            // have no different name to give, and the caller's id is the truth. A path repeated
+            // verbatim on both rows only pretends the rows differ.
+            if (collides(panes, segments, pane.id, parts, depth)) continue
             taken[pane.id] = depth
         }
         return panes.associate { pane ->
             val parts = segments[pane.id].orEmpty()
             val depth = taken[pane.id]
             pane.id to when {
-                parts.isEmpty() || depth == null -> pane.title.ifBlank { pane.id }
+                // No path is no name, but a path that could not be told apart is worse than an id:
+                // the title would be the same string on both rows again.
+                parts.isEmpty() -> pane.title.ifBlank { pane.id }
+                depth == null -> pane.id
                 else -> parts.takeLast(depth).joinToString("/")
             }
         }

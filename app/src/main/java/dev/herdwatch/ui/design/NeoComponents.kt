@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
@@ -47,6 +48,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -1013,19 +1015,28 @@ fun NeoMenu(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = ds()
+    // A menu that hugs its own text looks like a sticker dropped on the page: every row ends at a
+    // different width and the one-word action `重命名` beside the two-word `向右拆分` makes the
+    // column read as ragged. One floor width for the whole menu, enough to keep every label on a
+    // single line.
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismissRequest,
         modifier = modifier
+            .widthIn(min = MENU_MIN_WIDTH)
             .neoRaised(DsRadius.control, DsElev.deep, colors.baseRaised, colors)
             .clip(RoundedCornerShape(DsRadius.control)),
         containerColor = colors.baseRaised,
         shape = RoundedCornerShape(DsRadius.control),
         offset = DpOffset(0.dp, DsSpace.xs),
+        properties = PopupProperties(focusable = true),
     ) {
         Column(Modifier.padding(vertical = DsSpace.xs), content = content)
     }
 }
+
+/** Enough width for the longest label the app puts in a menu, so none of them wrap. */
+private val MENU_MIN_WIDTH = 200.dp
 
 /** One row of a [NeoMenu]. 48dp tall, body type, optional trailing check for toggles. */
 @Composable

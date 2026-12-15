@@ -63,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.herdwatch.R
 import dev.herdwatch.domain.AgentSpec
+import dev.herdwatch.domain.PaneNames
 import dev.herdwatch.model.Agent
 import dev.herdwatch.model.AgentStatus
 import dev.herdwatch.model.ConnState
@@ -134,6 +135,13 @@ fun StructureScreen(
     onFocusTab: (String) -> Unit,
     onFocusWorkspace: (String) -> Unit,
     onStartAgent: (String?) -> Unit,
+    /**
+     * Starts an agent in a container this page creates first.
+     *
+     * A host with no idle shell has nothing for [onStartAgent] to target, and the page used to say
+     * "create a tab first" without offering to. Null workspace means a fresh workspace.
+     */
+    onCreateTabStart: (workspaceId: String?) -> Unit = {},
     onRenameWorkspace: (String, String) -> Unit,
     onRenameTab: (String, String) -> Unit,
     onRenamePane: (String, String) -> Unit,
@@ -253,7 +261,14 @@ fun StructureScreen(
             verticalArrangement = Arrangement.spacedBy(spacing().block),
         ) {
             item {
-                SummaryCard(runtime, availablePaneIds.size, occupancyAvailable, onCreateWorkspace, onStartAgent)
+                SummaryCard(
+                    runtime = runtime,
+                    availableShellCount = availablePaneIds.size,
+                    occupancyAvailable = occupancyAvailable,
+                    onCreateWorkspace = onCreateWorkspace,
+                    onStartAgent = onStartAgent,
+                    onCreateTabAndStart = { onCreateTabStart(null) },
+                )
             }
             item(key = "shell-session") {
                 SessionPanel(
@@ -471,6 +486,8 @@ private fun SummaryCard(
     occupancyAvailable: Boolean,
     onCreateWorkspace: () -> Unit,
     onStartAgent: (String?) -> Unit,
+    /** Starts an agent in a pane this app creates first, for hosts with no idle shell to lend. */
+    onCreateTabAndStart: () -> Unit,
 ) {
     val s = runtime.structure
     val colors = ds()
@@ -518,11 +535,15 @@ private fun SummaryCard(
                     enabled = runtime.conn is ConnState.Connected,
                     compact = true,
                 )
+                // A disabled button that only a caption explains is a dead end: the caption tells
+                // the reader to create a tab, and this is the one place that can do it for them.
+                // With an idle shell it starts in that shell; without one it creates a tab on the
+                // host and starts the agent inside it, which is exactly what the caption says.
                 NeoButton(
                     label = stringResource(R.string.structure_start_agent),
-                    onClick = { onStartAgent(null) },
+                    onClick = if (availableShellCount > 0) ({ onStartAgent(null) }) else onCreateTabAndStart,
                     tone = NeoButtonTone.Quiet,
-                    enabled = availableShellCount > 0,
+                    enabled = runtime.conn is ConnState.Connected,
                     compact = true,
                 )
             }
@@ -539,7 +560,7 @@ private fun SummaryCard(
             if (runtime.conn is ConnState.Connected && availableShellCount == 0) {
                 Text(
                     if (!occupancyAvailable) stringResource(R.string.structure_occupancy_unverified)
-                    else stringResource(R.string.structure_no_available_shells),
+                    else stringResource(R.string.structure_no_shell_start_in_new_tab),
                     style = DsTypography.caption,
                     color = colors.textSoft,
                     modifier = Modifier.padding(top = DsSpace.s),
@@ -723,6 +744,7 @@ private fun WorkspaceCard(
                                 availablePaneIds = availablePaneIds,
                                 defaultExpanded = tab.focused || (tabs.none { it.focused } && index == 0),
                                 onFocusTab = { onFocusTab(tab.id) },
+                                onCreateTab = onCreateTab,
                                 onFocusPane = onFocusPane,
                                 onSplit = onSplit,
                                 onStartAgent = onStartAgent,
@@ -758,6 +780,8 @@ private fun TabBlock(
     availablePaneIds: Set<String>,
     defaultExpanded: Boolean,
     onFocusTab: () -> Unit,
+    /** Creates a tab in this workspace; the row carries it as its own control. */
+    onCreateTab: () -> Unit,
     onFocusPane: (String) -> Unit,
     onSplit: (String, String) -> Unit,
     onStartAgent: (String?) -> Unit,
@@ -834,7 +858,15 @@ private fun TabBlock(
                     )
                 }
             }
-            RotatingChevron(expanded = expanded, contentDescription = null)
+            // Creating a tab is the one action this page tells people to take most often ("no idle
+            // shell — make a tab"), so it sits on the row instead of one menu deep. The row's own
+            // tap still toggles the disclosure; this is a sibling, not a nested clickable.
+            NeoIconButton(
+                glyph = NeoGlyph.Plus,
+                onClick = onCreateTab,
+                contentDescription = stringResource(R.string.structure_new_tab),
+                tint = colors.textSoft,
+            )
             Box {
                 NeoIconButton(
                     glyph = NeoGlyph.More,
@@ -880,10 +912,17 @@ private fun TabBlock(
                     TreeRail()
                     Spacer(Modifier.width(DsSpace.m))
                     Column(Modifier.weight(1f)) {
+                        // Resolved against this tab's own panes, the same way the inbox does it: a
+                        // name grows just far enough into its path to stop reading like its
+                        // neighbour. Without it the real `hyper` tab listed three rows all called
+                        // `performance_test` and two called `w4:pT`/`w4:pW` — the id was the only
+                        // thing telling them apart, and it was the least meaningful string on the row.
+                        val paneNames = PaneNames.of(panes)
                         panes.forEach { pane ->
                             PaneRow(
                                 pane = pane,
                                 agent = currentAgents?.firstOrNull { it.hostId == hostId && it.paneId == pane.id },
+                                siblingName = paneNames[pane.id],
                                 availableShell = pane.id in availablePaneIds,
                                 occupancyAvailable = occupancyAvailable,
                                 pending = pane.id in pendingIds,
@@ -907,6 +946,8 @@ private fun TabBlock(
 private fun PaneRow(
     pane: HerdPane,
     agent: Agent?,
+    /** This pane's name, already made distinct from its siblings. Null falls back to the cwd tail. */
+    siblingName: String?,
     availableShell: Boolean,
     occupancyAvailable: Boolean,
     pending: Boolean,
@@ -923,7 +964,7 @@ private fun PaneRow(
     // useless prefix on every row; the directory is the name a person recognises.
     val shellDirectory = pane.cwd?.trimEnd('/')?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
     val paneLabel = if (agent == null && pane.agentKind.isNullOrBlank()) {
-        shellDirectory ?: pane.title.ifBlank { pane.id }
+        siblingName ?: shellDirectory ?: pane.title.ifBlank { pane.id }
     } else {
         pane.title.ifBlank { pane.id }
     }
@@ -985,12 +1026,18 @@ private fun PaneRow(
         )
         Spacer(Modifier.width(DsSpace.s))
         Column(Modifier.weight(1f).alpha(contentAlpha), verticalArrangement = Arrangement.spacedBy(DsSpace.xxs)) {
+            // The row leads with what differs from its siblings. A pane with no agent and no
+            // recognised title has no name to give, and the id — `w2:p9` — was printed in the
+            // headline's weight. That is the least meaningful string on the row taking the most
+            // prominent place on it, and it pushed the one fact a reader needs ("this split did
+            // not come up") down into a caption they have to decode. So: no agent and no name
+            // means the headline is the state, and the id goes back to being an id.
+            val unnamed = agent == null && pane.agentKind.isNullOrBlank() &&
+                (paneLabel.isBlank() || paneLabel == pane.id)
             Text(
-                // The row leads with what differs from its siblings: the agent (or shell),
-                // never the repeated word "pane".
-                stringResource(R.string.structure_pane_meta, displayName, kindLabel),
+                if (unnamed) kindLabel else stringResource(R.string.structure_pane_meta, displayName, kindLabel),
                 style = DsTypography.bodyStrong,
-                color = colors.text,
+                color = if (pane.restoreError != null) colors.danger else colors.text,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -999,7 +1046,9 @@ private fun PaneRow(
                     // A quiet receipt for a close/split still awaiting its snapshot round trip.
                     syncingLabel.takeIf { pending },
                     pane.id,
-                    paneStatusLabel,
+                    // The state is the headline for an unnamed pane, so repeating it here would
+                    // print the same words twice in one row.
+                    paneStatusLabel.takeUnless { unnamed },
                     // The directory is already the row's name when it is a shell, so repeating it
                     // here only added noise to every second line.
                     cwdBase.takeIf { it != paneLabel },
@@ -1089,6 +1138,13 @@ private fun FocusPill(text: String, active: Boolean = true) {
 fun StartAgentSheet(
     host: HostRuntime,
     initialPaneId: String?,
+    /**
+     * True when there is no shell to lend and the sheet's job is to create the tab it starts in.
+     *
+     * The alternative was a sheet that lists nothing and tells the reader to go somewhere else to
+     * make a tab — which is exactly the trip this page exists to save them.
+     */
+    createsTarget: Boolean = false,
     onDismiss: () -> Unit,
     onStart: (paneId: String, kind: String, name: String, args: List<String>) -> Unit,
     currentAgents: List<Agent>? = null,
@@ -1115,7 +1171,18 @@ fun StartAgentSheet(
     val usedNames = currentAgents.orEmpty().filter { it.hostId == host.host.id }.map { it.name }.toSet()
     // Same suggestion rule as NewTaskSheet: a second "claude" starts as claude-2, never as a
     // greyed-out dead end the user has to rename by hand.
+    // Seeded from the host's real history, not from the initial kind: a machine that already runs
+    // `claude` must open on `claude-2`, because the first thing a start sheet must never do is
+    // propose a name the server will refuse.
     var name by rememberSaveable(host.host.id) { mutableStateOf(suggestedAgentName("claude", usedNames)) }
+    // The name field starts before the host has answered which CLIs it has, so its seed is the
+    // default kind. Once the kind settles, re-seed only while the field still holds an untouched
+    // suggestion — a name the reader typed is never overwritten.
+    LaunchedEffect(kind, usedNames) {
+        val seededFrom = suggestedAgentName("claude", usedNames)
+        val seededNow = suggestedAgentName(kind, usedNames)
+        if (name == seededFrom && seededNow != name) name = seededNow
+    }
     var resume by rememberSaveable(host.host.id) { mutableStateOf(false) }
     var argsText by rememberSaveable(host.host.id) { mutableStateOf("") }
     val duplicateName = name.trim() in usedNames
@@ -1148,12 +1215,25 @@ fun StartAgentSheet(
         ) {
             Text(stringResource(R.string.structure_start_agent), style = DsTypography.title, color = colors.text)
             Text(
-                stringResource(R.string.structure_start_sheet_body),
+                stringResource(
+                    if (createsTarget) R.string.structure_start_sheet_body_new_tab
+                    else R.string.structure_start_sheet_body,
+                ),
                 style = DsTypography.body,
                 color = colors.textSoft,
             )
             Spacer(Modifier.height(DsSpace.l))
             // Section labels sit in the muted token, one step below body copy.
+            if (createsTarget) {
+                Text(stringResource(R.string.structure_target_new_tab), style = DsTypography.caption, color = colors.textFaint)
+                Text(
+                    // The tab does not exist yet, so the label is the only honest one: where it will be.
+                    stringResource(R.string.structure_target_new_tab_detail, host.host.label),
+                    style = DsTypography.body,
+                    color = colors.text,
+                    modifier = Modifier.padding(vertical = DsSpace.xs),
+                )
+            } else {
             Text(stringResource(R.string.structure_target_pane), style = DsTypography.caption, color = colors.textFaint)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(DsSpace.s), modifier = Modifier.padding(vertical = DsSpace.xs)) {
                 items(candidates, key = { it.id }) { pane ->
@@ -1191,6 +1271,7 @@ fun StartAgentSheet(
                     style = DsTypography.body,
                     color = colors.textSoft,
                 )
+            }
             }
             Spacer(Modifier.height(DsSpace.s))
             Text(stringResource(R.string.common_agent), style = DsTypography.caption, color = colors.textFaint)
@@ -1256,12 +1337,25 @@ fun StartAgentSheet(
             NeoButton(
                 label = stringResource(R.string.structure_start_named, name.ifBlank { kind }),
                 onClick = {
-                    val pane = host.structure.panes.firstOrNull { it.id == paneId && it.isAvailableShell(host, currentAgents) } ?: return@NeoButton
                     if (name.isBlank() || duplicateName) return@NeoButton
-                    onStart(pane.id, kind, name.trim(), if (resume) argsText.lines().filter { it.isNotBlank() } else emptyList())
+                    val args = if (resume) argsText.lines().filter { it.isNotBlank() } else emptyList()
+                    if (createsTarget) {
+                        // No pane to hand over: the start builds its own tab, so there is nothing to
+                        // look up and nothing to answer here. Returning early unless a pane was
+                        // found (the old body) made the enabled button do nothing at all.
+                        onStart("", kind, name.trim(), args)
+                        return@NeoButton
+                    }
+                    val pane = host.structure.panes
+                        .firstOrNull { it.id == paneId && it.isAvailableShell(host, currentAgents) }
+                        ?: return@NeoButton
+                    onStart(pane.id, kind, name.trim(), args)
                 },
                 tone = NeoButtonTone.Primary,
-                enabled = selectedPane != null && name.isNotBlank() && !duplicateName,
+                // When this start creates its own tab, there is no pane to have picked: the tab
+                // is the target, and requiring one left the primary action disabled with no
+                // explanation — the sheet looked broken at exactly the moment it was meant to help.
+                enabled = (createsTarget || selectedPane != null) && name.isNotBlank() && !duplicateName,
                 modifier = Modifier.fillMaxWidth(),
             )
         }

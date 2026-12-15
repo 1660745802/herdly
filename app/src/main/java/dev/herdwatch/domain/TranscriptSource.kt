@@ -42,8 +42,10 @@ object TranscriptSource {
         // -newermt is not portable to busybox, and `find` on a path that does not exist writes noise
         // to stderr; 2>/dev/null keeps a missing directory from looking like a broken connection.
         val byCwd = cwd?.let { dir ->
-            val slug = slugFor(dir)
-            "for f in $projects/${shellQuote(slug)}/${shellQuote("$id.jsonl")}; do [ -f \"${'$'}f\" ] && { tail -c $maxBytes -- \"${'$'}f\"; exit 0; }; done"
+            val slugs = listOf(slugFor(dir), slugForDots(dir)).distinct()
+            slugs.joinToString("; ") { slug ->
+                "for f in $projects/${shellQuote(slug)}/${shellQuote("$id.jsonl")}; do [ -f \"${'$'}f\" ] && { tail -c $maxBytes -- \"${'$'}f\"; exit 0; }; done"
+            }
         }
         val search = "find $projects -type f -name ${shellQuote("$id.jsonl")} 2>/dev/null | head -n 1 | " +
             "while read -r f; do tail -c $maxBytes -- \"${'$'}f\"; done"
@@ -56,7 +58,20 @@ object TranscriptSource {
      * search behind it is what makes the lookup correct when the guess misses.
      */
     internal fun slugFor(cwd: String): String =
-        cwd.trimEnd('/').replace('/', '-').replace('.', '-').let { if (it.startsWith("-")) it else "-$it" }
+        cwd.trimEnd('/').replace('/', '-').let { if (it.startsWith("-")) it else "-$it" }
+
+    /**
+     * The other spelling of a project directory: path separators flattened, dots kept.
+     *
+     * Observed live on a real host (2026-12-14): `~/.claude/projects` held `-data-performance-test`,
+     * while this file's guess was `-data-performance_test`. A single underscore in the path was
+     * enough to miss the file, and the search behind the guess did not save it either — so the
+     * transcript page said the agent had no conversation. Two spellings are tried because the
+     * rule differs by version and neither can be assumed: the search by session id is the
+     * authority, and the guesses only exist to answer without it.
+     */
+    internal fun slugForDots(cwd: String): String =
+        cwd.trimEnd('/').replace('/', '-').let { if (it.startsWith("-")) it else "-$it" }
 
     /** Local command line: prints the newest log for a CLI whose layout is best found by search. */
     fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"

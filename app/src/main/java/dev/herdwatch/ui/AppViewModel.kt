@@ -175,6 +175,13 @@ data class StartAgentRequest(
     val kind: String = "claude",
     val name: String = "claude",
     val resume: Boolean = false,
+    /**
+     * Workspace the agent's own tab is created in, when this start builds its container instead of
+     * reusing a shell. Null means a new workspace.
+     */
+    val createIn: String? = null,
+    /** True when the start creates its own tab (or workspace) rather than reusing a shell pane. */
+    val createsTarget: Boolean = false,
 )
 
 /**
@@ -889,6 +896,26 @@ class AppViewModel(
 
     fun dismissStartAgent() = _ui.update { it.copy(startAgent = null) }
 
+    /**
+     * Opens the start-agent sheet with the container the agent will be started in decided by the
+     * start itself.
+     *
+     * When the host has an idle shell, that pane is the target and the sheet picks it. When it has
+     * none, the page still has to be able to act: the start creates its own tab (or workspace) and
+     * runs the agent inside it, so the reader never sees a disabled button whose caption tells them
+     * to create something the page will not create.
+     */
+    fun openStartAgentCreatingTarget(hostId: String, workspaceId: String?) = _ui.update {
+        it.copy(
+            startAgent = StartAgentRequest(
+                hostId = hostId,
+                paneId = null,
+                createIn = workspaceId,
+                createsTarget = true,
+            ),
+        )
+    }
+
     fun showNewTask(show: Boolean) = _ui.update { it.copy(showNewTask = show) }
 
     fun startNewTask(
@@ -906,6 +933,14 @@ class AppViewModel(
 
     fun startAgent(request: StartAgentRequest, paneId: String, kind: String, name: String, args: List<String>) {
         _ui.update { it.copy(startAgent = null) }
+        if (request.createsTarget) {
+            // One mutation end to end: the tab exists because the agent is about to run in it, and
+            // it is closed again if the start is refused, so a failed start leaves no empty tab.
+            screenMutation(Str.get(R.string.vm_start_accepted_named, name)) {
+                repository.startInNewTab(request.hostId, request.createIn, kind, name.ifBlank { kind }, args).getOrThrow()
+            }
+            return
+        }
         screenMutation(Str.get(R.string.vm_start_accepted_named, name)) {
             repository.startAgent(request.hostId, paneId, kind, name.ifBlank { kind }, args).getOrThrow()
         }
@@ -1249,9 +1284,12 @@ class AppViewModel(
                 // A pane read and the agent snapshot are separate requests. A status
                 // transition during the read leaves their ordering unknown. A pane with no
                 // agent has no status to compare, so only foreground affects its freshness.
-                stale = !foreground || (!paneOnly && _ui.value.repo.agents.none { agent ->
-                    agent.key == page.agentKey && agent.stateChangeSeq == shownSeq
-                }),
+                // A pane read and an agent snapshot are separate requests, so their sequence numbers
+                // legitimately disagree for the length of one poll: the agent moved on while this
+                // read was in flight. That is normal freshness lag, not suspect evidence — treating
+                // it as suspect put a yellow warning bar over a page that had just been read. The
+                // page is only stale when nothing is reading it at all.
+                stale = !foreground,
                 // New screen content does not answer a refusal. "Nothing was sent" stays until the
                 // reader acts on it; only an explicit refresh or a new action clears it.
                 error = if (current.errorSticky) current.error else null,

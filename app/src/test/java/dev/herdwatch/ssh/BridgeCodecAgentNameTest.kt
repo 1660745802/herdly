@@ -41,8 +41,8 @@ class BridgeCodecAgentNameTest {
     @Test
     fun `a title that merely mentions an at sign is not mistaken for a prompt`() {
         // An email address or a scoped package name must not be rewritten on a guess.
-        assertEquals("user@example.com work", nameOf("claude", "user@example.com work"))
-        assertNotEquals("claude", nameOf("claude", "user@example.com work"))
+        assertEquals("person@example.invalid work", nameOf("claude", "person@example.invalid work"))
+        assertNotEquals("claude", nameOf("claude", "person@example.invalid work"))
     }
 
     @Test

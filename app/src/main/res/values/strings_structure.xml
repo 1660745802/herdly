@@ -57,6 +57,9 @@
     <string name="structure_summary_line">%1$s · %2$s · %3$s</string>
     <string name="structure_occupancy_unverified">暂无法核实分屏占用情况，已有分屏的启动入口不可用。可从收件箱创建新任务。</string>
     <string name="structure_no_available_shells">没有已核实的空 shell 分屏。新建标签页后再试；不会动已有 agent。</string>
+    <!-- Shown when the start button will create the tab itself, so the old "create a tab and
+         retry" wording would now describe a step the reader no longer has to take. -->
+    <string name="structure_no_shell_start_in_new_tab">没有已核实的空 shell 分屏。启动 agent 时会新建一个标签页在其中启动；不会动已有 agent。</string>
     <!-- %1$s：相对时间（刚刚 / Ns 前 / 时间） -->
     <string name="structure_last_sync">最后成功同步：%1$s</string>
 
@@ -95,6 +98,10 @@
 
     <!-- 启动 agent 面板 -->
     <string name="structure_start_sheet_body">仅列出已连接主机中可核实为空闲 shell 的分屏。请核对目标后启动。</string>
+    <!-- The sheet's own words when it is about to create the tab it starts in. -->
+    <string name="structure_start_sheet_body_new_tab">这台机器没有已核实的空 shell 分屏，所以会新建一个标签页，在其中启动。已有分屏不会被改动。</string>
+    <string name="structure_target_new_tab">目标</string>
+    <string name="structure_target_new_tab_detail">%1$s · 新标签页</string>
     <string name="structure_target_pane">目标分屏</string>
     <string name="structure_no_candidates_no_agents">暂无法核实分屏占用情况。新建标签页后再试。</string>
     <string name="structure_no_candidates_no_shells">没有已核实可用的空 shell 分屏。返回会话结构，新建标签页并刷新；不会向已有 agent 或未识别分屏发送启动命令。</string>

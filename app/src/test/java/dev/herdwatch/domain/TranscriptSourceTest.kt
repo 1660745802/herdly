@@ -18,32 +18,32 @@ class TranscriptSourceTest {
     @Test
     fun `a path source is read tail-first under the byte cap`() {
         val command = TranscriptSource.commandFor(
-            TranscriptSource.Ref("pi", "path", "/home/u/.pi/agent/sessions/--mnt--/a.jsonl"),
+            TranscriptSource.Ref("agent", "path", "/var/lib/agent/sessions/sample.jsonl"),
             cwd = null,
             maxBytes = 1000,
         )!!
         assertTrue(command, command.startsWith("tail -c 1000 -- "))
-        assertTrue(command, command.contains("'/home/u/.pi/agent/sessions/--mnt--/a.jsonl'"))
+        assertTrue(command, command.contains("'/var/lib/agent/sessions/sample.jsonl'"))
     }
 
     @Test
     fun `a claude id is looked up in the project directory first, then anywhere`() {
         val command = TranscriptSource.commandFor(
-            TranscriptSource.Ref("claude", "id", "97aa4c42-0a61-4c9e-a394-da28d3d31c77"),
-            cwd = "/data/performance_test",
+            TranscriptSource.Ref("claude", "id", "session-0001"),
+            cwd = "/work/sample_project",
             maxBytes = 2048,
         )!!
-        assertTrue(command, command.contains("\"${'$'}HOME/.claude/projects\"/'-data-performance_test'/'97aa4c42-0a61-4c9e-a394-da28d3d31c77.jsonl'"))
+        assertTrue(command, command.contains("\"${'$'}HOME/.claude/projects\"/'-work-sample_project'/'session-0001.jsonl'"))
         assertTrue(command.contains("find"))
-        assertTrue(command.contains("97aa4c42-0a61-4c9e-a394-da28d3d31c77"))
+        assertTrue(command.contains("session-0001"))
     }
 
     @Test
     fun `a project slug is the cwd with its path separators and dots flattened`() {
         // Underscores survive: Claude Code only rewrites the separators and the dots, and the
         // earlier expectation here was my guess, not its behaviour.
-        assertEquals("-data-performance_test", TranscriptSource.slugFor("/data/performance_test"))
-        assertEquals("-mnt-data-hyper", TranscriptSource.slugFor("/mnt/data/hyper/"))
+        assertEquals("-srv-sample_project", TranscriptSource.slugFor("/srv/sample_project"))
+        assertEquals("-opt-demo-app", TranscriptSource.slugFor("/opt/demo/app/"))
         // A slug is a directory name, so it must not smuggle a separator back in.
         val awkward = TranscriptSource.slugFor("/media/sf robot/x (1)")
         assertFalse(awkward, awkward.contains('/'))

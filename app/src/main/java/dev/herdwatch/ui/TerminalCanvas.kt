@@ -1,15 +1,18 @@
 package dev.herdwatch.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -35,8 +38,11 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.Alignment
+import kotlin.math.ceil
 import dev.herdwatch.domain.CellStyle
 import dev.herdwatch.domain.GridRow
+import dev.herdwatch.domain.GridSelection
 import dev.herdwatch.domain.TerminalGrid
 import dev.herdwatch.ui.design.DsMono
 import dev.herdwatch.ui.theme.TerminalTokens
@@ -82,6 +88,16 @@ internal fun TerminalCanvas(
     /** True while the reader is following the tail; drawn as a hairline so the state is visible. */
     following: Boolean = true,
     onScanner: (GlyphScanner) -> Unit = {},
+    /**
+     * Whether the grid takes the whole height it is given.
+     *
+     * True for a live stream, whose content is the bottom of a screen that keeps being repainted
+     * and must line up with the pane it mirrors. False for a re-laid-out reading, which is a
+     * transcript: a transcript shorter than the page starts at the top of it, the way it would in
+     * any terminal — filling the page pressed the last lines against the composer and left a wall
+     * of black above them.
+     */
+    fill: Boolean = true,
     onMaxScrollRows: (Float) -> Unit = {},
     onTap: ((col: Int, row: Int) -> Unit)? = null,
     onDoubleTap: (() -> Unit)? = null,
@@ -127,6 +143,42 @@ internal fun TerminalCanvas(
      * lining up with their headings.
      */
     wrapProse: Boolean = false,
+    /**
+     * Empty rows kept below the oldest visible line, so the newest line is never flush against
+     * whatever the page floats at the bottom of this canvas.
+     *
+     * This is padding on the content, not on the viewport: reserving the space outside the canvas
+     * shrinks the height the row count is derived from, and the page then loses a whole row off the
+     * top — a fix that hides the bottom edge by eating the top one. Adding rows here costs nothing
+     * when the content already overflows, and keeps the last line whole when it does not.
+     */
+    bottomGapRows: Int = 0,
+    /**
+     * The highlighted range, in absolute (row, column) cells, or null when nothing is selected.
+     *
+     * A selectable terminal has to be told what is selected, not asked to remember it: the pane is
+     * re-read every few seconds and the rows under a selection can be replaced wholesale, so the
+     * owner of the selection is also the only one that can republish it.
+     */
+    selection: GridSelection? = null,
+    /**
+     * A long press inside the grid, in absolute cell coordinates. The page uses it to start a
+     * selection at the glyph the reader actually put their finger on.
+     */
+    onLongPress: ((col: Int, row: Int) -> Unit)? = null,
+    /**
+     * A selection drag, in absolute cell coordinates. Called continuously while the finger moves so
+     * the range follows it, which is what makes a phone selection feel like one.
+     */
+    onSelectDrag: ((col: Int, row: Int) -> Unit)? = null,
+    /**
+     * Text represented by [selection] in the grid that is actually being drawn.
+     *
+     * This intentionally lives at the renderer boundary: when prose reflow is enabled, displayed row
+     * numbers no longer match the raw `pane.read` rows. Extracting from the raw snapshot would copy
+     * different text from what the reader highlighted on screen.
+     */
+    onSelectionText: (String) -> Unit = {},
 ) {
     val density = LocalDensity.current
     var lastRows by remember { mutableStateOf(emptyList<GridRow>()) }
@@ -147,7 +199,17 @@ internal fun TerminalCanvas(
     // loop the lint rule is right to reject.
     LaunchedEffect(rawRows) { if (rawRows.isNotEmpty()) lastRows = rawRows }
 
-    BoxWithConstraints(modifier.fillMaxSize().padding(horizontal = 6.dp)) {
+    BoxWithConstraints(
+        // Height is asked for with `fillMaxHeight` rather than `fillMaxSize` when [fill] is on, and
+        // `wrapContentHeight` when it is off. Making the canvas itself only as tall as its own rows
+        // is not enough — the box it lives in is `weight(1f)`, so a short transcript sat at the
+        // BOTTOM of a full-height well with a wall of black above it. A terminal draws its first
+        // line at the top edge; this is what makes a three-line pane look like one.
+        modifier.then(
+            if (fill) Modifier.fillMaxSize()
+            else Modifier.fillMaxWidth().wrapContentHeight(Alignment.Top),
+        ).padding(horizontal = 6.dp),
+    ) {
         val viewportWidthPx = with(density) { maxWidth.toPx() }
         val viewportHeightPx = with(density) { maxHeight.toPx() }
         val hScroll = rememberScrollState()
@@ -157,14 +219,30 @@ internal fun TerminalCanvas(
         // sideways for them alone, which is the one case where panning says the truth — a table is
         // laid out in columns and must not be folded.
         val rows = remember(rawRows, columnsOnScreen, wrapProse) {
-            if (wrapProse) TerminalGrid.reflow(rawRows, columnsOnScreen) else rawRows
+            // The phone's column count, in characters. `columnsOnScreen` is the count of half-width
+            // cells a portrait phone shows (about 40), while the grid lays CJK out two cells wide —
+            // so reflowing to the cell count split `▐▛███▛█   Claude Code v2.1.346` after eleven
+            // characters, in the middle of the banner it was drawing. The renderer asks for a
+            // character width instead.
+            if (wrapProse) TerminalGrid.reflow(rawRows, (columnsOnScreen / 2).coerceAtLeast(12)) else rawRows
+        }
+        LaunchedEffect(selection, rows) {
+            onSelectionText(selection?.text(rows).orEmpty())
         }
         val widest = remember(rows) { rows.maxOfOrNull { it.cells } ?: 0 }
         // The most this content can scroll to, in rows. The page owns the scroll position, so it
         // needs the ceiling to know when "following the tail" has been reached; derived here because
         // only the renderer knows the measured row height.
-        val maxScrollRows = (rows.size - rowsOnScreen).coerceAtLeast(0).toFloat()
+        val maxScrollRows = (rows.size + bottomGapRows - rowsOnScreen).coerceAtLeast(0).toFloat()
         LaunchedEffect(maxScrollRows) { onMaxScrollRows(maxScrollRows) }
+        // Announced before the scanner below: the page follows the tail by asking the scanner how
+        // many rows exist, and on the frame the content first arrives that scanner had not been
+        // reported yet — so the follow was computed against a null scanner, fell back to the old
+        // ceiling, and left the newest row cut in half at the bottom of the screen. One nullable
+        // fact reported a frame late is a whole row of output lost.
+        LaunchedEffect(rows, columnsOnScreen, rowsOnScreen, metrics) {
+            onScanner(GlyphScanner(rows, metrics, columnsOnScreen, rowsOnScreen))
+        }
         // A cap below what the viewport already shows would force a horizontal scroll to see the
         // right edge of the screen, so the viewport is always the floor.
         // A cap never widens the grid beyond the content, and never narrows it below one phone
@@ -203,17 +281,25 @@ internal fun TerminalCanvas(
         val scanner = remember(rows, metrics, columnsOnScreen, rowsOnScreen) {
             GlyphScanner(rows, metrics, columnsOnScreen, rowsOnScreen)
         }
-        LaunchedEffect(scanner) { onScanner(scanner) }
 
         // Two detectors, in this order: the vertical drag swallows a drag before the tap detector
         // can turn the end of a scroll into a tap, which used to type into the pane whenever the
         // reader stopped a flick over the grid. A drag moves by the finger's own distance in rows,
         // so the content tracks the thumb instead of jumping a row per event.
+        // The first row and the ceiling are part of the key, not the row position: re-creating the
+        // detector on every scroll tick destroyed the in-flight gesture, so a finger that kept
+        // moving stopped scrolling after the first frame. A drag reads where it started and adds
+        // the distance travelled, which is both stable across frames and exactly what a finger does.
+        val firstRowAtStart = scrollRows.toInt()
         val dragModifier = if (onScrollRows != null) {
-            Modifier.pointerInput(metrics, scrollRows) {
-                detectVerticalDragGestures { change, dragAmount ->
+            Modifier.pointerInput(metrics, onScrollRows, firstRowAtStart, maxScrollRows) {
+                val rowPx = metrics.rowHeight
+                var startRows = firstRowAtStart
+                detectVerticalDragGestures(
+                    onDragStart = { startRows = scrollRows.toInt() },
+                ) { change, dragAmount ->
                     change.consume()
-                    onScrollRows(scrollRows - dragAmount / metrics.rowHeight)
+                    onScrollRows((startRows - dragAmount / rowPx).coerceIn(0f, maxScrollRows))
                 }
             }
         } else {
@@ -233,14 +319,39 @@ internal fun TerminalCanvas(
         } else {
             Modifier
         }
-        val gestureModifier = dragModifier.then(tapModifier)
+        // A long press starts a selection and keeps the finger: every move after it extends the
+        // range instead of scrolling, which is the one gesture in a terminal that must not also
+        // pan the screen. `detectDragGesturesAfterLongPress` is exactly that shape, so it is tried
+        // before the scroll detector and only exists when the page allows selecting.
+        val selectModifier = if (onLongPress != null) {
+            Modifier.pointerInput(metrics, scrollRows) {
+                fun cellAt(offset: Offset): Pair<Int, Int> {
+                    val col = (offset.x / metrics.cellWidth).toInt()
+                    val row = (offset.y / metrics.rowHeight).toInt() + scrollRows.toInt()
+                    return col.coerceAtLeast(0) to row.coerceAtLeast(0)
+                }
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { offset -> cellAt(offset).let { (c, r) -> onLongPress.invoke(c, r) } },
+                    onDrag = { change, _ -> change.consume(); cellAt(change.position).let { (c, r) -> onSelectDrag?.invoke(c, r) } },
+                )
+            }
+        } else {
+            Modifier
+        }
+        val gestureModifier = selectModifier.then(dragModifier).then(tapModifier)
 
         // The gestures wrap the scroller, not the other way round. A scrollable container consumes
         // vertical drags as soon as it is an ancestor of the pointer, so a drag detector placed
         // inside it never saw a finger move up or down at all.
+        //
+        // The background is painted for the whole viewport, not just the grid. The grid is as wide
+        // as its longest row, so a pane whose output is narrower than the screen left the page's
+        // own surface showing through at both edges — two vertical bands of a different black,
+        // reading as a frame the content does not fill. A terminal is a rectangle of one colour.
         Box(
             Modifier
                 .fillMaxSize()
+                .background(tokens.background)
                 .then(gestureModifier)
                 .horizontalScroll(hScroll),
         ) {
@@ -254,6 +365,8 @@ internal fun TerminalCanvas(
                     following = following,
                     viewportHeight = viewportHeightPx,
                     rowsOnScreen = rowsOnScreen,
+                    selection = selection,
+                    bottomGapRows = bottomGapRows,
                 )
             }
         }
@@ -363,10 +476,21 @@ private fun DrawScope.drawGrid(
     following: Boolean,
     viewportHeight: Float,
     rowsOnScreen: Int,
+    selection: GridSelection? = null,
+    bottomGapRows: Int = 0,
 ) {
     val rowHeight = metrics.rowHeight
     val firstRow = scrollRows.toInt().coerceAtLeast(0)
-    val offsetPx = (scrollRows - firstRow) * rowHeight
+    // A pane whose content is shorter than the viewport starts at its own first line, the way a
+    // terminal does, instead of hanging the text off the bottom edge and leaving the top of the
+    // frame blank. It is also what makes the first line readable: anchored at the bottom, the
+    // line above it is clipped by the header and the reader sees half a glyph.
+    val shortContent = if (rows.size + bottomGapRows <= rowsOnScreen) {
+        ((rowsOnScreen - rows.size - bottomGapRows) * rowHeight).coerceAtLeast(0f)
+    } else {
+        0f
+    }
+    val offsetPx = (scrollRows - firstRow) * rowHeight - shortContent
     val visible = rowsOnScreen + 1
 
     for (i in 0 until visible) {
@@ -375,6 +499,18 @@ private fun DrawScope.drawGrid(
         val baseline = top + metrics.baseline
         drawRowBackgrounds(row, tokens, metrics, top)
         drawRowText(row, tokens, metrics, measurer, baseline)
+        if (selection != null) {
+            // The highlight is drawn after the glyphs so it reads as a mark ON the text rather than
+            // the pane's own background colour, which a run's SGR can very well be.
+            val abs = firstRow + i
+            for ((from, to) in selection.cellsOn(abs)) {
+                drawRect(
+                    color = tokens.accent.copy(alpha = 0.30f),
+                    topLeft = Offset(from * metrics.cellWidth, top),
+                    size = Size((to - from) * metrics.cellWidth, rowHeight),
+                )
+            }
+        }
     }
 
     if (!following && rows.isNotEmpty()) {
@@ -411,6 +547,11 @@ private fun DrawScope.drawRowText(
     measurer: TextMeasurer,
     baseline: Float,
 ) {
+    // Where the next run's first glyph goes. Not `run.col * cellWidth`: that is the width table's
+    // opinion, and the font that actually draws the glyphs disagrees with it for emoji and
+    // private-use icons often enough to matter — on a real Claude Code pane it stacked three
+    // lines of text on top of each other.
+    var pen = 0f
     for (run in row.runs) {
         if (run.text.isEmpty()) continue
         val paint = run.paint(tokens)
@@ -428,8 +569,14 @@ private fun DrawScope.drawRowText(
         drawText(
             textLayoutResult = layout,
             color = paint.ink,
-            topLeft = Offset(run.col * metrics.cellWidth, baseline - layout.firstBaseline),
+            topLeft = Offset(pen, baseline - layout.firstBaseline),
         )
+        // Advance by what was actually drawn, in whole cells so the next glyph lands on the
+        // terminal's own grid instead of a fraction of a cell off it. A glyph wider than the
+        // width table claimed pushes the rest of the row right; one narrower leaves the gap the
+        // font itself chose, which is still better than a fixed guess that overprints.
+        val drawn = layout.size.width / metrics.cellWidth
+        pen += (if (drawn > run.cells) ceil(drawn) else run.cells.toFloat()) * metrics.cellWidth
     }
 }
 
