@@ -39,6 +39,7 @@
     <string name="settings_version_footnote">Herdly %1$s · Everything stays on this device</string>
     <string name="settings_update_title">Update</string>
     <string name="settings_update_summary">Fetch the latest release from GitHub and install it without leaving the app</string>
+    <string name="settings_update_notes">What\'s new</string>
     <string name="settings_update_check">Check</string>
     <string name="settings_update_checking">Checking…</string>
     <string name="settings_update_current">Up to date (%1$s)</string>

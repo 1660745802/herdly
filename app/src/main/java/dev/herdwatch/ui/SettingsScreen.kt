@@ -2,6 +2,7 @@ package dev.herdwatch.ui
 
 import android.os.Build
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -59,8 +60,10 @@ import dev.herdwatch.ui.design.NeoButtonTone
 import dev.herdwatch.ui.design.NeoCard
 import dev.herdwatch.ui.design.NeoGlyph
 import dev.herdwatch.ui.design.NeoIcon
+import dev.herdwatch.ui.design.NeoIconButton
 import dev.herdwatch.ui.design.NeoSection
 import dev.herdwatch.ui.design.NeoSegmented
+import dev.herdwatch.ui.design.NeoSpinner
 import dev.herdwatch.ui.design.NeoWell
 import dev.herdwatch.ui.design.ds
 import kotlin.math.roundToInt
@@ -161,8 +164,7 @@ fun SettingsScreen(
         // Updating lives here rather than behind a website link: the release page is a download
         // button, and a phone that opens a browser to fetch an APK has already lost the user.
         SettingsGroup(stringResource(R.string.settings_group_about)) {
-            UpdateRow(
-                version = version,
+            UpdatePanel(
                 update = update,
                 onCheck = onCheckUpdate,
                 onInstall = onInstallUpdate,
@@ -453,15 +455,14 @@ private fun RowChevron() {
 }
 
 /**
- * The whole update flow in one row.
+ * The whole update flow on one panel.
  *
- * States are ordered by what the user can do next, not by what the code is doing: nothing known yet
- * offers 「检查」, a newer release offers the download, a download offers its percentage, and a
- * finished download offers the installer (or the one-time permission it needs).
+ * The left medallion carries the state at a glance (idle, checking, available, current, failed),
+ * the body says what can happen next, and the controls stay in one stable column so a check never
+ * rearranges the page under the reader's finger.
  */
 @Composable
-private fun UpdateRow(
-    version: String,
+private fun UpdatePanel(
     update: UpdateUi,
     onCheck: () -> Unit,
     onInstall: () -> Unit,
@@ -473,105 +474,182 @@ private fun UpdateRow(
     val current = update.result as? UpdateChecker.Result.Current
     val failed = update.result as? UpdateChecker.Result.Failed
     val downloading = update.downloading
-    // One line for "what this is" and "what I can do about it": the title on the left, its actions
-    // on the right. Stacking title, status and a button row made a five-line block out of a row
-    // that is, most of the time, just "up to date — check again".
+    val busy = update.checking || downloading || update.installing
+    val hasError = update.error != null || failed != null
+    val available = newer != null || update.readyVersion != null
+    val notes = newer?.release?.notes.orEmpty()
+        .lineSequence()
+        .map(String::trim)
+        .filter { it.isNotEmpty() && !it.startsWith("#") }
+        .take(4)
+        .joinToString(" ")
+
+    val icon = when {
+        hasError -> NeoGlyph.AlertTriangle
+        update.needsPermission -> NeoGlyph.Warning
+        newer != null && update.readyVersion == null -> NeoGlyph.ArrowDownToLine
+        update.readyVersion != null -> NeoGlyph.CheckCircle
+        current != null -> NeoGlyph.CheckCircle
+        else -> NeoGlyph.Refresh
+    }
+    val iconColor = when {
+        hasError -> colors.danger
+        update.needsPermission -> colors.warn
+        available -> colors.accent
+        current != null -> colors.ok
+        else -> colors.textSoft
+    }
+    val title = when {
+        update.readyVersion != null -> stringResource(R.string.settings_update_ready, update.readyVersion)
+        newer != null -> stringResource(R.string.settings_update_available, newer.release.version)
+        else -> stringResource(R.string.settings_update_title)
+    }
+    val detail: String? = when {
+        update.error != null -> update.error
+        update.installing -> stringResource(R.string.settings_update_installing)
+        downloading -> stringResource(R.string.settings_update_downloading, update.progress)
+        update.needsPermission -> stringResource(R.string.settings_update_permission)
+        update.readyVersion != null -> stringResource(R.string.settings_update_ready, update.readyVersion)
+        newer != null -> stringResource(R.string.settings_update_summary)
+        current != null -> stringResource(R.string.settings_update_current, current.version)
+        failed != null -> failureText(failed.reason)
+        update.checking -> stringResource(R.string.settings_update_checking)
+        else -> stringResource(R.string.settings_update_summary)
+    }
+    val detailColor = when {
+        hasError -> colors.danger
+        update.needsPermission -> colors.warn
+        else -> colors.textSoft
+    }
+
     Column(Modifier.fillMaxWidth().padding(vertical = DsSpace.m)) {
-        val actions: @Composable RowScope.() -> Unit = {
-            when {
-                update.needsPermission -> NeoButton(
-                    label = stringResource(R.string.settings_update_permission_action),
-                    onClick = onPermission,
-                    tone = NeoButtonTone.Primary,
-                    compact = true,
-                )
-
-                newer != null || update.readyVersion != null -> NeoButton(
-                    label = if (update.readyVersion != null) {
-                        stringResource(R.string.settings_update_install)
+        Row(verticalAlignment = Alignment.Top) {
+            NeoWell(
+                Modifier.size(44.dp),
+                corner = DsRadius.control,
+                fill = if (available || update.needsPermission) colors.accentWash else colors.well,
+            ) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    if (update.checking) {
+                        NeoSpinner(size = 20.dp, color = iconColor)
                     } else {
-                        stringResource(R.string.settings_update_download)
-                    },
-                    onClick = onInstall,
-                    tone = NeoButtonTone.Primary,
-                    enabled = !downloading && !update.installing && !update.checking,
-                    compact = true,
-                )
-
-                else -> NeoButton(
-                    label = stringResource(R.string.settings_update_check),
-                    onClick = onCheck,
-                    tone = NeoButtonTone.Quiet,
-                    enabled = !update.checking,
-                    compact = true,
-                )
+                        NeoIcon(icon, modifier = Modifier.size(22.dp), tint = iconColor)
+                    }
+                }
             }
-            // Anything known can be put away. Without this the row kept the last answer for the
-            // rest of the session, including a cancelled install.
+            Spacer(Modifier.width(DsSpace.m))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(DsSpace.xxs)) {
+                Text(
+                    title,
+                    style = DsTypography.bodyStrong,
+                    color = if (available) colors.accent else colors.text,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (detail != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (downloading) {
+                            NeoSpinner(size = 13.dp, color = colors.accent)
+                            Spacer(Modifier.width(DsSpace.s))
+                        }
+                        Text(
+                            detail,
+                            style = DsTypography.caption,
+                            color = detailColor,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
             if (update.result != null || update.error != null || update.readyVersion != null) {
-                NeoButton(
-                    label = stringResource(R.string.settings_update_dismiss),
+                Spacer(Modifier.width(DsSpace.xs))
+                NeoIconButton(
+                    glyph = NeoGlyph.Close,
                     onClick = onDismiss,
-                    tone = NeoButtonTone.Ghost,
-                    enabled = !downloading && !update.installing && !update.checking,
-                    compact = true,
+                    contentDescription = stringResource(R.string.settings_update_dismiss),
+                    enabled = !busy,
                 )
             }
         }
-        Text(
-            if (newer != null) {
-                stringResource(R.string.settings_update_available, newer.release.version)
-            } else {
-                stringResource(R.string.settings_update_title)
-            },
-            style = DsTypography.bodyStrong,
-            color = if (newer != null) colors.accent else colors.text,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.height(DsSpace.xs))
-        Row(
-            Modifier.fillMaxWidth(),
-            // 8dp rhythm gap; NeoShadowBleed is shadow geometry, not spacing (6dp was off-grid).
-            horizontalArrangement = Arrangement.spacedBy(DsSpace.s, Alignment.End),
-            content = actions,
-        )
-        val detail = when {
-            update.error != null -> update.error
-            update.installing -> stringResource(R.string.settings_update_installing)
-            downloading -> stringResource(R.string.settings_update_downloading, update.progress)
-            update.needsPermission -> stringResource(R.string.settings_update_permission)
-            update.readyVersion != null && newer != null ->
-                stringResource(R.string.settings_update_ready, newer.release.version)
-            newer != null -> newer.release.notes.lineSequence()
-                .map(String::trim)
-                .filter { it.isNotEmpty() && !it.startsWith("#") }
-                .take(3)
-                .joinToString(" ")
 
-            current != null -> stringResource(R.string.settings_update_current, current.version)
-            failed != null -> failureText(failed.reason)
-            update.checking -> stringResource(R.string.settings_update_checking)
-            else -> stringResource(R.string.settings_update_summary)
+        if (newer != null && notes.isNotBlank()) {
+            Spacer(Modifier.height(DsSpace.m))
+            NeoWell(Modifier.fillMaxWidth(), corner = DsRadius.control) {
+                Column(
+                    Modifier.padding(horizontal = DsSpace.m, vertical = DsSpace.s),
+                    verticalArrangement = Arrangement.spacedBy(DsSpace.xxs),
+                ) {
+                    Text(
+                        stringResource(R.string.settings_update_notes),
+                        style = DsTypography.micro,
+                        color = colors.textFaint,
+                    )
+                    Text(
+                        notes,
+                        style = DsTypography.caption,
+                        color = colors.textSoft,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
-        Spacer(Modifier.height(DsSpace.xs))
-        Text(
-            detail.orEmpty(),
-            style = DsTypography.caption,
-            color = if (failed != null || update.error != null) colors.danger else colors.textSoft,
-            maxLines = 3,
-            overflow = TextOverflow.Ellipsis,
-        )
+
         if (downloading) {
-            Spacer(Modifier.height(DsSpace.s))
-            // Track height on the spacing scale; fraction clamped because fillMaxWidth throws
-            // outside [0,1] and progress arrives from an unchecked Int.
-            NeoWell(Modifier.fillMaxWidth().height(DsSpace.xs), corner = DsRadius.pill) {
+            Spacer(Modifier.height(DsSpace.m))
+            val fraction by animateFloatAsState(
+                targetValue = update.progress.coerceIn(0, 100) / 100f,
+                animationSpec = tween(DsMotion.quick),
+                label = "updateProgress",
+            )
+            NeoWell(
+                Modifier.fillMaxWidth().height(DsSpace.s),
+                corner = DsRadius.pill,
+            ) {
                 Box(
-                    Modifier.fillMaxWidth(update.progress.coerceIn(0, 100) / 100f).fillMaxSize()
+                    Modifier.fillMaxWidth(fraction.coerceIn(0f, 1f)).fillMaxSize()
                         .background(colors.accent, RoundedCornerShape(DsRadius.pill)),
                 )
             }
+        }
+
+        Spacer(Modifier.height(DsSpace.m))
+        when {
+            update.needsPermission -> NeoButton(
+                label = stringResource(R.string.settings_update_permission_action),
+                onClick = onPermission,
+                modifier = Modifier.fillMaxWidth(),
+                tone = NeoButtonTone.Primary,
+                icon = NeoGlyph.Key,
+            )
+
+            update.readyVersion != null -> NeoButton(
+                label = stringResource(R.string.settings_update_install),
+                onClick = onInstall,
+                modifier = Modifier.fillMaxWidth(),
+                tone = NeoButtonTone.Primary,
+                enabled = !busy,
+                icon = NeoGlyph.ArrowDownToLine,
+            )
+
+            newer != null -> NeoButton(
+                label = stringResource(R.string.settings_update_download),
+                onClick = onInstall,
+                modifier = Modifier.fillMaxWidth(),
+                tone = NeoButtonTone.Primary,
+                enabled = !busy,
+                icon = NeoGlyph.ArrowDownToLine,
+            )
+
+            else -> NeoButton(
+                label = stringResource(R.string.settings_update_check),
+                onClick = onCheck,
+                modifier = Modifier.fillMaxWidth(),
+                tone = NeoButtonTone.Quiet,
+                enabled = !busy,
+                icon = NeoGlyph.Refresh,
+            )
         }
     }
 }

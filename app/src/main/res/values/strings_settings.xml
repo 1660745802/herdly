@@ -39,6 +39,7 @@
     <string name="settings_version_footnote">Herdly %1$s · 数据留在本机，不上传</string>
     <string name="settings_update_title">更新</string>
     <string name="settings_update_summary">从 GitHub Releases 取最新版本，下载和安装都在应用内完成</string>
+    <string name="settings_update_notes">更新内容</string>
     <string name="settings_update_check">检查</string>
     <string name="settings_update_checking">正在检查…</string>
     <string name="settings_update_current">已是最新版本 %1$s</string>
