@@ -47,10 +47,8 @@ class HostKeyMismatchException(val expected: String, val actual: String) : Excep
 class HerdrRequestTimeoutException : Exception(Str.get(R.string.ssh_request_timeout))
 
 /** Methods tried, in order, when looking for the host's agent-manifest status call. */
-private val MANIFEST_METHODS = listOf("agent.manifest_status", "server.agent_manifests")
 
 /** The RPC code a bridge uses when it will not take a key name it does not know. */
-private const val KEY_REJECTED_CODE = "invalid_keys"
 
 /**
  * One SSH connection to a Herdr host.
@@ -82,11 +80,6 @@ class HerdrClient internal constructor(
 
     @Volatile
     private var lastSeenType: String? = null
-
-    /** Learned from `ping` and from each successful or refused probe; see [probeCapabilities]. */
-    @Volatile
-    override var capabilities: BridgeCapabilities? = null
-        private set
 
     /** `host:port` the live session is on; updated on every successful connect. */
     @Volatile
@@ -206,97 +199,12 @@ class HerdrClient internal constructor(
 
     override suspend fun ping(): Pair<String?, Int?> = withContext(Dispatchers.IO) {
         val result = request("ping")
-        capabilities = BridgeCapabilities.fromPing(result)
         BridgeCodec.parsePing(result)
-    }
-
-    /**
-     * What this bridge can do, probing the optional surface once per connection.
-     *
-     * Every probe is a real call, because the schema documents reply shapes without pinning the
-     * request methods that serve them (`manifest_status` has no request method at all). A method
-     * the bridge does not know answers `unknown_method`, and that answer is recorded as "absent"
-     * rather than raised: feature detection here must not be able to fail a connection.
-     */
-    override suspend fun probeCapabilities(): BridgeCapabilities {
-        val known = capabilities ?: run {
-            ping()
-            capabilities ?: BridgeCapabilities()
-        }
-        var next = known
-        val pruned = next.copy(
-            integrationList = probe("integration.list") { it["integrations"] != null },
-            agentWait = probe("agent.wait") { true },
-            agentExplain = probe("agent.explain") { true },
-        )
-        next = pruned
-        // The request method for agent manifests is not defined by the schema — only the reply
-        // arms are. Try the server-prefixed forms and remember which one answered, so a later
-        // refresh does not have to guess again.
-        for (method in MANIFEST_METHODS) {
-            if (probe(method) { it["manifests"] != null }) {
-                next = next.copy(manifestStatus = true, manifestMethod = method)
-                break
-            }
-        }
-        capabilities = next
-        return next
-    }
-
-    /**
-     * Runs one probe. `false` covers every way of not having the method: `unknown_method`, a
-     * malformed reply, a timeout. None of them is worth surfacing — the UI asks "can this host do
-     * X", and a probe that cannot confirm X answers that question with no.
-     */
-    private suspend fun probe(method: String, accepts: (JsonObject) -> Boolean): Boolean = try {
-        accepts(request(method))
-    } catch (cancel: CancellationException) {
-        throw cancel
-    } catch (_: Exception) {
-        false
-    }
-
-    /**
-     * Asks whether the bridge takes [key] by name, learning from its answer.
-     *
-     * A bridge that rejects the name is remembered as rejecting it (so the caller stops asking);
-     * a bridge that accepts it is remembered as accepting it. Anything else — a timeout, a closed
-     * connection — leaves the question open, because an infrastructure failure says nothing about
-     * the key vocabulary.
-     */
-    override suspend fun probeKeyName(paneId: String, key: String): KeyNameSupport {
-        val known = capabilities?.acceptedKeys.orEmpty()
-        if (key in known) return KeyNameSupport.ACCEPTED
-        return try {
-            request(
-                "pane.send_keys",
-                buildJsonObject {
-                    put("pane_id", paneId)
-                    put("keys", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive(key)) })
-                },
-            )
-            capabilities = (capabilities ?: BridgeCapabilities()).copy(acceptedKeys = known + key)
-            KeyNameSupport.ACCEPTED
-        } catch (cancel: CancellationException) {
-            throw cancel
-        } catch (rpc: HerdrRpcException) {
-            // A rejected key name is an answer about the vocabulary; any other RPC failure is an
-            // answer about the host and must not be recorded as "this key does not exist".
-            if (rpc.code == KEY_REJECTED_CODE) {
-                capabilities = (capabilities ?: BridgeCapabilities()).copy(acceptedKeys = known - key)
-                KeyNameSupport.REJECTED
-            } else {
-                KeyNameSupport.UNKNOWN
-            }
-        } catch (_: Exception) {
-            KeyNameSupport.UNKNOWN
-        }
     }
 
     override suspend fun listIntegrations(): IntegrationsResult = withContext(Dispatchers.IO) {
         try {
             val result = request("integration.list")
-            capabilities = capabilities?.copy(integrationList = true)
             IntegrationsResult.parse(result)
         } catch (cancel: CancellationException) {
             throw cancel

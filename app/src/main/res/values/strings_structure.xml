@@ -56,8 +56,7 @@
     <!-- %1$s/%2$s/%3$s：工作区、标签页、分屏的数量短语 -->
     <string name="structure_summary_line">%1$s · %2$s · %3$s</string>
     <string name="structure_occupancy_unverified">暂无法核实分屏占用情况，已有分屏的启动入口不可用。可从收件箱创建新任务。</string>
-    <string name="structure_no_available_shells">没有已核实的空 shell 分屏。新建标签页后再试；不会动已有 agent。</string>
-    <!-- Shown when the start button will create the tab itself, so the old "create a tab and
+<!-- Shown when the start button will create the tab itself, so the old "create a tab and
          retry" wording would now describe a step the reader no longer has to take. -->
     <string name="structure_no_shell_start_in_new_tab">没有已核实的空 shell 分屏。启动 agent 时会新建一个标签页在其中启动；不会动已有 agent。</string>
     <!-- %1$s：相对时间（刚刚 / Ns 前 / 时间） -->

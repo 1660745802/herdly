@@ -5,14 +5,12 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Box
@@ -26,18 +24,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.herdwatch.R
 import dev.herdwatch.i18n.Str
-import dev.herdwatch.model.ConnState
 import dev.herdwatch.ui.design.DsMotion
 import dev.herdwatch.ui.design.NeoGlyph
 import dev.herdwatch.ui.design.NeoIcon
 import dev.herdwatch.ui.design.ds
 import dev.herdwatch.ui.theme.LocalReducedMotion
-import dev.herdwatch.ui.theme.statusPalette
-import dev.herdwatch.ui.theme.connStatusColor
 
 /**
  * Motion duration that respects the platform "remove animations" setting: 0 means snap.
@@ -96,20 +90,6 @@ fun LazyItemScope.animateItemMotion(): Modifier {
         placementSpec = if (ms == 0) null else tween(ms, easing = FastOutSlowInEasing),
         fadeOutSpec = if (fadeOutMs == 0) null else tween(fadeOutMs),
     )
-}
-
-/** Connectivity dot that fades between connected/failed/idle colors instead of snapping. */
-@Composable
-fun AnimatedConnDot(state: ConnState, modifier: Modifier = Modifier, size: Dp = 8.dp) {
-    val p = statusPalette()
-    val colors = ds()
-    val target = connStatusColor(state)
-    val color by animateColorAsState(
-        targetValue = target,
-        animationSpec = tween(motionMillis(220)),
-        label = "conn-dot",
-    )
-    Box(modifier.size(size).background(color, CircleShape))
 }
 
 @Composable

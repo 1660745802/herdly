@@ -35,14 +35,6 @@ object BridgeCodec {
         explicitNulls = false
     }
 
-    fun errorOf(line: String): String? = runCatching {
-        val root = json.parseToJsonElement(line).jsonObject
-        val err = root["error"]?.jsonObject ?: return null
-        val code = err["code"]?.jsonPrimitive?.contentOrNull
-        val msg = err["message"]?.jsonPrimitive?.contentOrNull ?: Str.get(R.string.codec_unknown_error)
-        if (code.isNullOrBlank()) msg else "$msg ($code)"
-    }.getOrNull()
-
     /** Returns the `result` object, or throws a readable exception. */
     fun resultOf(line: String, expectedId: String? = null): JsonObject {
         val root = json.parseToJsonElement(line).jsonObject

@@ -66,11 +66,6 @@ class HostStore internal constructor(
         }
     }
 
-    /** Remove a cache durably; used when a host is deleted. */
-    fun deleteAgents(hostId: String) {
-        check(prefs.edit().remove(agentsKey(hostId)).commit()) { Str.get(R.string.store_cache_delete_failed) }
-    }
-
     /**
      * Save hosts and, optionally, delete caches in the same preferences transaction.
      * Both recovery copies contain the current trust/credential state. Rolling back to

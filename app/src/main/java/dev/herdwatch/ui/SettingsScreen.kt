@@ -38,8 +38,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.disabled
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.herdwatch.R
@@ -385,33 +383,6 @@ private fun ChosenRow(options: List<Int>, onSelect: (Int) -> Unit) {
             ) {
                 Text("$size", style = DsTypography.mono, color = colors.textSoft, maxLines = 1)
             }
-        }
-    }
-}
-
-@Composable
-private fun StepKey(label: String, contentDescription: String, enabled: Boolean, onClick: () -> Unit) {
-    val colors = ds()
-    NeoCard(
-        modifier = Modifier
-            .size(48.dp)
-            // Disabled must read as disabled: no shadow (spec state 3) and a disabled flag for
-            // TalkBack, matching NeoButton/NeoIconButton. A lifted key that does nothing lies.
-            .semantics {
-                this.contentDescription = contentDescription
-                if (!enabled) disabled()
-            },
-        corner = DsRadius.control,
-        depth = if (enabled) DsElev.soft else DsElev.flat,
-        onClick = if (enabled) onClick else null,
-    ) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text(
-                label,
-                style = DsTypography.monoStrong,
-                color = if (enabled) colors.text else colors.textFaint,
-                maxLines = 1,
-            )
         }
     }
 }

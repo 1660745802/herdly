@@ -22,10 +22,7 @@
     <!-- Group 2: terminal -->
     <string name="settings_font_title">Font size</string>
     <string name="settings_font_summary">Text size in the terminal and key caps</string>
-    <string name="settings_font_decrease">Decrease font size</string>
-    <string name="settings_font_increase">Increase font size</string>
-
-    <!-- Group 3: connection and security -->
+<!-- Group 3: connection and security -->
     <string name="settings_reset_fp_title">Reset fingerprints</string>
     <string name="settings_reset_fp_summary">Clears the saved host keys for every host.</string>
     <string name="settings_reset_fp_action">Reset keys</string>

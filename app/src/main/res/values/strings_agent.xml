@@ -2,14 +2,12 @@
 <resources>
     <!-- Agent 详情：顶部栏 -->
     <string name="agent_cd_back">返回</string>
-    <string name="agent_cd_reread_screen">重新读取屏幕</string>
-    <string name="agent_cd_more_actions">更多操作</string>
+<string name="agent_cd_more_actions">更多操作</string>
 
     <!-- Agent 详情：更多菜单 -->
     <string name="agent_rename">重命名</string>
     <string name="agent_menu_raw_layout">按原始布局显示</string>
-    <string name="agent_menu_wrap">按手机宽度换行</string>
-    <string name="agent_menu_copy_screen">复制完整屏幕</string>
+<string name="agent_menu_copy_screen">复制完整屏幕</string>
     <string name="agent_toast_copied_screen">已复制完整屏幕</string>
     <string name="agent_menu_select_copy">选择并复制屏幕</string>
     <string name="agent_menu_stop">中断 Agent</string>
@@ -43,9 +41,7 @@
     <!-- Agent 详情：不确定态 -->
 
     <!-- Agent 详情：终端面板 -->
-    <string name="agent_state_on">已开启</string>
-    <string name="agent_state_off">已关闭</string>
-    <string name="agent_reading_screen">正在读取屏幕…</string>
+<string name="agent_reading_screen">正在读取屏幕…</string>
 
     <!-- Agent 详情：审批区 -->
     <string name="agent_need_decision">需要你决定</string>
@@ -129,13 +125,11 @@
     <string name="agent_mode_bypass">跳过权限确认</string>
     <string name="agent_mode_a11y">%1$s。从屏幕底部的模式行读到；按 ⇧Tab 切换</string>
     <string name="agent_menu_read_only_on">只读旁观</string>
-    <string name="agent_menu_read_only_off">恢复输入</string>
-    <string name="agent_read_only_banner">旁观中：按键与输入已隐藏，避免误触打进这台机器</string>
+<string name="agent_read_only_banner">旁观中：按键与输入已隐藏，避免误触打进这台机器</string>
     <string name="agent_read_only_resume">恢复输入</string>
     <string name="agent_replies_title">常用回复（只填进输入框，不发送）</string>
     <string name="agent_menu_takeover_on">独占输入</string>
-    <string name="agent_menu_takeover_off">释放输入</string>
-    <string name="agent_takeover_title">把这格终端的键盘接到手机上？</string>
+<string name="agent_takeover_title">把这格终端的键盘接到手机上？</string>
     <string name="agent_takeover_body">Herdr 同一时刻只允许一个输入方。开启后，桌面端的这一格将无法输入，直到你在手机上释放或离开这个页面。页头会显示“独占中”。</string>
     <string name="agent_takeover_confirm">接管输入</string>
     <string name="agent_takeover_cancel">只读就好</string>

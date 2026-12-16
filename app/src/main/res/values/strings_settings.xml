@@ -22,10 +22,7 @@
     <!-- 组 2 终端 -->
     <string name="settings_font_title">字号</string>
     <string name="settings_font_summary">终端与按键帽的文字大小</string>
-    <string name="settings_font_decrease">减小字号</string>
-    <string name="settings_font_increase">增大字号</string>
-
-    <!-- 组 3 连接与安全 -->
+<!-- 组 3 连接与安全 -->
     <string name="settings_reset_fp_title">重置主机指纹</string>
     <string name="settings_reset_fp_summary">清空所有机器已保存的指纹。</string>
     <string name="settings_reset_fp_action">重置指纹</string>

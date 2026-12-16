@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,7 +29,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
@@ -54,7 +52,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -100,7 +97,6 @@ import dev.herdwatch.ui.design.NeoIconButton
 import dev.herdwatch.ui.design.NeoLamp
 import dev.herdwatch.ui.design.NeoPageHeader
 import dev.herdwatch.ui.design.NeoSkeleton
-import dev.herdwatch.ui.design.NeoSection
 import dev.herdwatch.ui.design.NeoSpinner
 import dev.herdwatch.ui.design.NeoWell
 import dev.herdwatch.ui.design.ds
@@ -863,181 +859,6 @@ private fun HostBlockHeader(runtime: HostRuntime, agents: List<Agent>, panes: Li
     }
 }
 
-/**
- * The agent queue, emitted into whichever list is hosting it. Machines are the outer block:
- * heading, its cards, then a weak hairline before the next machine.
- */
-private fun LazyListScope.agentQueueItems(
-    agentGroup: List<Agent>,
-    hosts: List<HostRuntime>,
-    now: State<Long>,
-    showHeader: Boolean,
-    showHostHeadings: Boolean,
-    onOpenAgent: (Agent) -> Unit,
-) {
-    if (agentGroup.isEmpty()) return
-    if (showHeader) {
-        val waitingTotal = agentGroup.count { isAttention(it) }
-        item(key = "agents-header") {
-            val colors = ds()
-            NeoSection(
-                title = pluralStringResource(R.plurals.inbox_group_agents, agentGroup.size, agentGroup.size),
-                trailing = if (waitingTotal > 0) ({
-                    Text(
-                        pluralStringResource(R.plurals.inbox_group_waiting, waitingTotal, waitingTotal),
-                        style = DsTypography.micro,
-                        color = colors.warn,
-                    )
-                }) else null,
-            )
-        }
-    }
-    val byHost = agentGroup.groupBy { it.hostId }
-    byHost.entries.forEachIndexed { hostIndex, (hostId, hostAgents) ->
-        val hostRuntime = hosts.firstOrNull { it.host.id == hostId }
-        if (showHostHeadings) {
-            val waitingForHost = hostAgents.count { isAttention(it) }
-            item(key = "agents-host:$hostId") {
-                val colors = ds()
-                NeoSection(
-                    title = hostAgents.first().hostLabel,
-                    trailing = if (waitingForHost > 0) ({
-                        Text(
-                            pluralStringResource(R.plurals.inbox_group_waiting, waitingForHost, waitingForHost),
-                            style = DsTypography.micro,
-                            color = colors.warn,
-                        )
-                    }) else null,
-                )
-            }
-        }
-        val byWorkspace = hostAgents.groupBy { it.workspaceLabel ?: it.repo ?: "" }
-        byWorkspace.forEach { (workspaceLabel, workspaceAgents) ->
-            if (workspaceLabel.isNotBlank()) {
-                item(key = "agents-ws:$hostId:$workspaceLabel") {
-                    TreeHeading(workspaceLabel, NeoGlyph.Workspace)
-                }
-            }
-            item(key = "agents-card:$hostId:$workspaceLabel") {
-                NeoCard(modifier = Modifier.fillMaxWidth(), depth = DsElev.soft) {
-                    Column(Modifier.fillMaxWidth()) {
-                        workspaceAgents.forEachIndexed { index, agent ->
-                            AgentRow(
-                                agent,
-                                now,
-                                hostRuntime,
-                                hostScoped = true,
-                                compact = true,
-                            ) { onOpenAgent(agent) }
-                            if (index != workspaceAgents.lastIndex) NeoDivider(inset = DsSpace.l)
-                        }
-                    }
-                }
-            }
-        }
-        if (hostIndex != byHost.size - 1) {
-            item(key = "agents-host-divider:$hostId") {
-                NeoDivider(Modifier.padding(vertical = DsSpace.s))
-            }
-        }
-    }
-}
-
-/** The pane tree. Machines are the outer block here too: heading, its panes, a weak hairline. */
-private fun LazyListScope.paneItems(
-    scopedHosts: List<HostRuntime>,
-    panes: List<Pair<HostRuntime, HerdPane>>,
-    scopedAgents: List<Agent>,
-    showHeader: Boolean,
-    showHostHeadings: Boolean = true,
-    onOpenPane: ((String, String) -> Unit)?,
-    onOpenAgent: (Agent) -> Unit,
-) {
-    if (showHeader) {
-        item(key = "panes-header") {
-            NeoSection(
-                title = pluralStringResource(R.plurals.inbox_group_panes, panes.size, panes.size),
-            )
-        }
-    }
-    val perHost = scopedHosts.mapNotNull { runtime ->
-        val hostPanes = panes.filter { it.first.host.id == runtime.host.id }.map { it.second }
-        if (hostPanes.isEmpty()) null else runtime to hostPanes
-    }
-    perHost.forEachIndexed { hostIndex, (runtime, hostPanes) ->
-        val tabs = runtime.structure.tabs
-        if (showHostHeadings) {
-            item(key = "host:" + runtime.host.id) {
-                val colors = ds()
-                NeoSection(
-                    title = runtime.host.label + "  ·  " +
-                        pluralStringResource(R.plurals.inbox_group_panes, hostPanes.size, hostPanes.size),
-                    trailing = {
-                        Text(
-                            stringResource(
-                                if (runtime.conn is ConnState.Connected) R.string.inbox_host_up
-                                else R.string.inbox_host_down,
-                            ),
-                            style = DsTypography.micro,
-                            color = if (runtime.conn is ConnState.Connected) colors.ok else colors.danger,
-                        )
-                    },
-                )
-            }
-        }
-        // Group by tab so the path and the tab a pane belongs to are structural facts, not
-        // three dots of text squeezed into a caption.
-        // Workspace first, then its tabs: repeating "hyper" above every tab made the same
-        // level look like three different machines.
-        val byWorkspace = hostPanes.groupBy { it.workspaceId }
-        byWorkspace.forEach { (workspaceId, workspacePanes) ->
-            val workspace = runtime.structure.workspaces.firstOrNull { it.id == workspaceId }
-            if (workspace?.label != null) {
-                item(key = "ws:" + runtime.host.id + ":" + workspaceId) {
-                    TreeHeading(workspace.label, NeoGlyph.Workspace, top = DsSpace.m)
-                }
-            }
-            val groups = workspacePanes.groupBy { it.tabId }
-            groups.forEach { (tabId, group) ->
-                // Names are resolved against the tab's own panes, so a row grows just far enough
-                // into its path to stop looking like its neighbour. See PaneNames.
-                val paneNames = PaneNames.of(group)
-                val tab = tabs.firstOrNull { it.id == tabId }
-                // Same heading as the workspace above; depth alone says it is one level in.
-                val tabLabel = tab?.label ?: tabId.substringAfterLast(':')
-                item(key = "tab:" + runtime.host.id + ":" + tabId) {
-                    TreeHeading(tabLabel, NeoGlyph.Tab, depth = 1)
-                }
-                item(key = "panes:" + runtime.host.id + ":" + tabId) {
-                    NeoCard(modifier = Modifier.fillMaxWidth(), depth = DsElev.soft) {
-                        Column(Modifier.fillMaxWidth()) {
-                            group.forEachIndexed { index, pane ->
-                                PaneRow(
-                                    pane = pane,
-                                    runtime = runtime,
-                                    agent = scopedAgents.firstOrNull { it.hostId == runtime.host.id && it.paneId == pane.id },
-                                    hostScoped = true,
-                                    name = paneNames[pane.id],
-                                ) {
-                                    if (onOpenPane != null) onOpenPane(runtime.host.id, pane.id)
-                                    else runtimeHostAgent(scopedAgents, pane, runtime)
-                                        ?.let { onOpenAgent(it) }
-                                }
-                                if (index != group.lastIndex) NeoDivider(inset = DsSpace.l)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if (hostIndex != perHost.lastIndex) {
-            item(key = "host-divider:" + runtime.host.id) {
-                NeoDivider(Modifier.padding(vertical = DsSpace.s))
-            }
-        }
-    }
-}
-
 /** Wide-screen queue column with nothing in it: one line, not a full empty-state card. */
 @Composable
 private fun QueueEmptyLine() {
@@ -1404,9 +1225,6 @@ private fun PaneRow(
         }
     }
 }
-
-private fun runtimeHostAgent(agents: List<Agent>, pane: HerdPane, runtime: HostRuntime): Agent? =
-    agents.firstOrNull { it.paneId == pane.id && it.hostId == runtime.host.id }
 
 @Composable
 private fun AgentRow(

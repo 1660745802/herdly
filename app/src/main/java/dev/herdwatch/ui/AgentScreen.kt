@@ -4,8 +4,6 @@ import android.content.Context
 import android.widget.Toast
 import android.view.accessibility.AccessibilityManager
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -13,10 +11,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.shape.CircleShape
@@ -34,7 +28,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,21 +48,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.TextStyle
@@ -82,7 +70,6 @@ import dev.herdwatch.R
 import androidx.compose.runtime.derivedStateOf
 import dev.herdwatch.terminal.TerminalCoreState
 import dev.herdwatch.terminal.TerminalEvent
-import dev.herdwatch.terminal.TerminalInputState
 import dev.herdwatch.terminal.TerminalSessionReducer
 import dev.herdwatch.terminal.TerminalSessionState
 import dev.herdwatch.domain.requiresStandingConfirmation
@@ -97,19 +84,16 @@ import dev.herdwatch.domain.discoverCommands
 import dev.herdwatch.domain.replySnippets
 import dev.herdwatch.model.Agent
 import dev.herdwatch.domain.AgentMode
-import dev.herdwatch.domain.GridRow
 import dev.herdwatch.domain.GridSelection
 import dev.herdwatch.domain.TerminalGrid
 import dev.herdwatch.domain.detectAgentMode
 import dev.herdwatch.model.AgentStatus
 import dev.herdwatch.term.VtRun
 import dev.herdwatch.term.VtSnapshot
-import dev.herdwatch.ui.SentMessage
 import dev.herdwatch.model.Ask
 import dev.herdwatch.model.AskConfidence
 import dev.herdwatch.model.AskOption
 import dev.herdwatch.ui.design.DsElev
-import dev.herdwatch.ui.design.DsMotion
 import dev.herdwatch.ui.design.DsRadius
 import dev.herdwatch.ui.design.DsSpace
 import dev.herdwatch.ui.design.DsTypography
@@ -135,13 +119,10 @@ import dev.herdwatch.ui.design.NeoShadowBleed
 import dev.herdwatch.ui.design.PageBarSpec
 import dev.herdwatch.ui.design.NeoWell
 import dev.herdwatch.ui.design.ds
-import dev.herdwatch.ui.theme.LocalReducedMotion
 import dev.herdwatch.ui.theme.LocalTerminalTokens
 import dev.herdwatch.ui.theme.MonoStyle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import dev.herdwatch.ui.theme.agentStatusColor
 import dev.herdwatch.ui.motionMillis
 import dev.herdwatch.ui.design.spacing
@@ -445,18 +426,7 @@ fun AgentScreen(
     val terminalState = remember(agent.key) { mutableStateOf(TerminalSessionState(paneKey = agent.key)) }
     fun terminalEvent(event: TerminalEvent) {
         terminalState.value = TerminalSessionReducer.reduce(terminalState.value, event)
-    }
-    /**
-     * One control key, echoed locally and then sent.
-     *
-     * The echo is what the reader watches for; without it the page looked dead between the press and
-     * the remote pane's next frame — and on a busy pane that gap is long enough to press twice.
-     */
-    fun sendKeyBytes(bytes: String) {
-        terminalEvent(TerminalEvent.Keystroke(bytes))
-        onSendRawBytes(bytes)
-    }
-    // The reader's row. A plain float, not a ScrollState: the grid is a Canvas with no scrollable
+    }    // The reader's row. A plain float, not a ScrollState: the grid is a Canvas with no scrollable
     // container to attach one to, so there was nothing to scroll it — the only writers were the
     // follow below, which is why the page could not be dragged at all.
     var gridRows by remember(agent.key) { mutableFloatStateOf(0f) }
@@ -539,14 +509,6 @@ fun AgentScreen(
         // at the bottom — the follow never lands, so it never stops believing it is behind.
         if (scanner == null) gridMaxScroll
         else (scanner.rowCount - scanner.rowsOnScreen).coerceAtLeast(0).toFloat()
-    }
-    fun stopFollowing() {
-        if (stickToBottom) {
-            stickToBottom = false
-            // Whatever the follow had revealed is now the reader's place; start the anchor from
-            // where the screen actually is, not from where the follow was aiming.
-            anchorRows = (bottomRow() - gridRows).coerceAtLeast(0f)
-        }
     }
     LaunchedEffect(pendingScroll) {
         val target = pendingScroll ?: return@LaunchedEffect
@@ -2373,24 +2335,6 @@ private fun ElapsedLabel(since: Long) {
     Text(formatElapsed(since, now), style = DsTypography.mono, color = colors.textFaint, maxLines = 1)
 }
 
-/** Coarse, human durations: "3 秒", "2 分钟". Nobody wants 137 秒. */
-internal fun relativeSeconds(millis: Long): String = when {
-    millis < 60_000L -> (millis / 1_000L).toString()
-    else -> (millis / 60_000L).toString()
-}
-
-private val OPTION_LINE = Regex("^[^\\p{L}\\p{N}]*\\d+[.)]\\s+\\S.*$")
-
-/** Above this a single turn is folded: one agent dump should not bury the next exchange. */
-
-/**
- * Fold budget measured the way the reader sees it: a column is one Latin glyph or half a CJK one,
- * and a phone line holds about 30 of them.
- */
-private const val COLUMNS_PER_LINE = 30
-private const val COLLAPSED_COLUMNS = COLUMNS_PER_LINE * 18
-
-
 /**
  * The pane's own selector, offered as a list.
  *
@@ -2752,22 +2696,6 @@ private fun sgrColour(value: Int, background: Boolean): String {
     } else {
         "$base;5;$value"
     }
-}
-
-/** Says out loud that this page owns the pane's keyboard, because the desktop window cannot type. */
-@Composable
-private fun TakeoverChip() {
-    val colors = ds()
-    Text(
-        text = stringResource(R.string.agent_takeover_chip),
-        style = DsTypography.micro,
-        color = colors.danger,
-        maxLines = 1,
-        modifier = Modifier
-            .clip(RoundedCornerShape(DsRadius.pill))
-            .background(colors.danger.copy(alpha = 0.12f))
-            .padding(horizontal = DsSpace.s + 2.dp, vertical = 2.dp),
-    )
 }
 
 /**

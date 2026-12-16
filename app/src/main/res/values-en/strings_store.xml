@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="store_cache_save_failed">Could not persist the host cache</string>
-    <string name="store_cache_delete_failed">Could not delete the host cache</string>
-    <string name="store_unavailable">Credential storage is unavailable; host settings cannot be saved or read</string>
+<string name="store_unavailable">Credential storage is unavailable; host settings cannot be saved or read</string>
     <string name="store_config_save_failed">Could not persist host settings</string>
 </resources>

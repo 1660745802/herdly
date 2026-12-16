@@ -5,7 +5,6 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -15,7 +14,7 @@ import org.junit.Test
  * the ones worth pinning: an unknown word must never read as "fine", and an unreadable list must
  * never read as an empty but convincing one.
  */
-class BridgeCapabilitiesTest {
+class IntegrationsTest {
     @Before
     fun setUp() {
         TestStrings.install()
@@ -81,30 +80,4 @@ class BridgeCapabilitiesTest {
         assertEquals("omp", list.single().label)
     }
 
-    @Test
-    fun `ping without capabilities is an old bridge, not an error`() {
-        val caps = BridgeCapabilities.fromPing(obj("""{"type":"pong","version":"0.9.5","protocol":22}"""))
-        assertEquals(22, caps.protocol)
-        assertEquals("0.9.5", caps.version)
-        assertFalse(caps.liveHandoff)
-        // Nothing optional may be turned on by the protocol number alone.
-        assertFalse(caps.integrationList)
-        assertFalse(caps.manifestStatus)
-        assertNull(caps.manifestMethod)
-        assertTrue(caps.acceptedKeys.isEmpty())
-    }
-
-    @Test
-    fun `ping reads the advertised capabilities`() {
-        val caps = BridgeCapabilities.fromPing(
-            obj("""{"type":"pong","version":"0.9.5","protocol":22,"capabilities":{"live_handoff":true}}"""),
-        )
-        assertTrue(caps.liveHandoff)
-    }
-
-    @Test
-    fun `a malformed protocol number leaves the protocol unknown`() {
-        val caps = BridgeCapabilities.fromPing(obj("""{"type":"pong","version":"x","protocol":"old"}"""))
-        assertNull(caps.protocol)
-    }
 }

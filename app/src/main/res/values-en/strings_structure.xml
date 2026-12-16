@@ -56,8 +56,7 @@
     <!-- %1$s/%2$s/%3$s: workspace, tab and pane counts -->
     <string name="structure_summary_line">%1$s · %2$s · %3$s</string>
     <string name="structure_occupancy_unverified">Pane occupancy cannot be verified right now, so starting agents in existing panes is unavailable. Create a new task from the inbox instead.</string>
-    <string name="structure_no_available_shells">No verified idle shell pane. Create a tab and retry; existing agents are never touched.</string>
-    <string name="structure_no_shell_start_in_new_tab">No verified idle shell pane. Starting an agent opens a new tab for it; existing agents are never touched.</string>
+<string name="structure_no_shell_start_in_new_tab">No verified idle shell pane. Starting an agent opens a new tab for it; existing agents are never touched.</string>
     <!-- %1$s: relative time (just now / Ns ago / clock time) -->
     <string name="structure_last_sync">Last successful sync: %1$s</string>
 

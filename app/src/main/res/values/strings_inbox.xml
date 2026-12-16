@@ -72,9 +72,7 @@
         <item quantity="one">%1$d 台已连接</item>
         <item quantity="other">%1$d 台已连接</item>
     </plurals>
-    <string name="inbox_host_up">已连接</string>
-    <string name="inbox_host_down">未连接</string>
-    <plurals name="inbox_group_agents">
+<plurals name="inbox_group_agents">
         <item quantity="one">%1$d 个 agent</item>
         <item quantity="other">%1$d 个 agent</item>
     </plurals>
@@ -87,9 +85,7 @@
         <item quantity="one">%1$d 个分屏</item>
         <item quantity="other">%1$d 个分屏</item>
     </plurals>
-    <string name="inbox_block_agents">Agent</string>
-    <string name="inbox_block_panes">分屏</string>
-    <!-- 工作区标题：编号 + 名字。编号是 Herdr 自己编的，和结构页的 W1/W2 是同一个数。 -->
+<!-- 工作区标题：编号 + 名字。编号是 Herdr 自己编的，和结构页的 W1/W2 是同一个数。 -->
     <string name="inbox_workspace_heading">W%1$d · %2$s</string>
             <string name="inbox_cd_open_host">打开 %1$s 的会话</string>
     <string name="inbox_waiting_for">等 %1$s</string>

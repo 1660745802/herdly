@@ -33,25 +33,10 @@ interface HostConnection : AutoCloseable {
         get() = null
     val isConnected: Boolean
 
-    /**
-     * Bridge features learned so far, or null before the first `ping`.
-     *
-     * Lives on the connection rather than in the UI because it describes *this* host's bridge
-     * version, and a second host on another version must not inherit the first one's answer.
-     */
-    val capabilities: BridgeCapabilities?
-        get() = null
-
     fun updateConfig(updated: HostConfig)
     suspend fun connect()
     suspend fun ping(): Pair<String?, Int?>
     suspend fun snapshot(): Snapshot
-
-    /** Probes the optional bridge surface once; see [BridgeCapabilities]. */
-    suspend fun probeCapabilities(): BridgeCapabilities = capabilities ?: BridgeCapabilities()
-
-    /** Whether the bridge takes [key] by name; raw bytes work regardless, so callers may skip. */
-    suspend fun probeKeyName(paneId: String, key: String): KeyNameSupport = KeyNameSupport.UNKNOWN
 
     /** The CLIs this host can drive; [IntegrationsResult.Unavailable] when it will not say. */
     suspend fun listIntegrations(): IntegrationsResult = IntegrationsResult.Unavailable("", settled = false)

@@ -30,7 +30,6 @@ data class TerminalSessionState(
 
 sealed interface TerminalInputState {
     data object ReadOnly : TerminalInputState
-    data object TakeoverAvailable : TerminalInputState
     data class TakeoverActive(val keyboardVisible: Boolean) : TerminalInputState
     data class Lost(val reason: String?) : TerminalInputState
 }

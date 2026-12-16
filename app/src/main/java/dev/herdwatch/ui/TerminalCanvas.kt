@@ -18,7 +18,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -48,7 +47,6 @@ import dev.herdwatch.domain.GridSelection
 import dev.herdwatch.domain.TerminalGrid
 import dev.herdwatch.term.VtSnapshot
 import dev.herdwatch.term.VtLine
-import dev.herdwatch.term.VtRun
 import dev.herdwatch.ui.design.DsMono
 import dev.herdwatch.ui.theme.TerminalTokens
 
@@ -473,9 +471,6 @@ internal data class GridMetrics(
     }
 }
 
-internal fun GridMetrics.columnsFor(widthPx: Float): Int =
-    (widthPx / cellWidth).toInt().coerceAtLeast(1)
-
 /**
  * Turns rows back into text the way the reader sees them.
  *
@@ -499,8 +494,6 @@ internal class GlyphScanner(
         val end = (start + count).coerceAtMost(rows.size)
         return rows.subList(start, end).joinToString("\n") { clipped(it) }
     }
-
-    fun allText(): String = rows.joinToString("\n") { row -> row.runs.joinToString("") { it.text } }
 
     /**
      * The last row with something on it, or null for an all-blank screen.

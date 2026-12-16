@@ -854,9 +854,6 @@ class AppViewModel(
         openTerminal(hostId, pushPage = false)
     }
 
-    /** Leave the terminal page without ending anything behind it. */
-    fun leaveTerminal() = back()
-
     /** End one session by host, from the session list. */
     fun endSession(hostId: String) {
         sessions.close(hostId)

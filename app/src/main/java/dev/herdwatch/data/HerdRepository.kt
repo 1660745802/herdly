@@ -17,7 +17,6 @@ import dev.herdwatch.model.HostRuntime
 import dev.herdwatch.model.KeyMismatch
 import dev.herdwatch.model.PaneText
 import dev.herdwatch.model.PendingHostKey
-import dev.herdwatch.ssh.BridgeCapabilities
 import dev.herdwatch.ssh.HostConnection
 import dev.herdwatch.ssh.IntegrationsResult.Companion.toSpec
 import dev.herdwatch.ssh.HerdrClient
@@ -39,7 +38,6 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -418,24 +416,6 @@ class HerdRepository internal constructor(
     }
 
     suspend fun refreshHost(hostId: String) = connectHost(hostId, silent = true)
-
-    /**
-     * What the host's bridge can do, or null when it cannot be reached right now.
-     *
-     * Capacities are learned per connection (they describe the bridge version on *this* host), so
-     * this asks the live client instead of caching a global answer. A failure to answer is not an
-     * error the caller has to handle: every optional feature is additive, and null means "treat
-     * them as absent".
-     */
-    suspend fun capabilities(hostId: String): BridgeCapabilities? = withContext(dispatcher) {
-        try {
-            useHost(hostId) { it.capabilities ?: it.ping().let { _ -> it.capabilities } }
-        } catch (cancel: CancellationException) {
-            throw cancel
-        } catch (_: Exception) {
-            null
-        }
-    }
 
     /**
      * The CLIs this host reports it can drive.

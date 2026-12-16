@@ -2,14 +2,12 @@
 <resources>
     <!-- Agent detail: header -->
     <string name="agent_cd_back">Back</string>
-    <string name="agent_cd_reread_screen">Reload screen</string>
-    <string name="agent_cd_more_actions">More actions</string>
+<string name="agent_cd_more_actions">More actions</string>
 
     <!-- Agent detail: overflow menu -->
     <string name="agent_rename">Rename</string>
     <string name="agent_menu_raw_layout">Show raw layout</string>
-    <string name="agent_menu_wrap">Wrap to phone width</string>
-    <string name="agent_menu_copy_screen">Copy full screen</string>
+<string name="agent_menu_copy_screen">Copy full screen</string>
     <string name="agent_toast_copied_screen">Full screen copied</string>
     <string name="agent_menu_select_copy">Select and copy screen</string>
     <string name="agent_menu_stop">Stop agent</string>
@@ -40,9 +38,7 @@
     <!-- Agent detail: uncertain state -->
 
     <!-- Agent detail: terminal pane -->
-    <string name="agent_state_on">On</string>
-    <string name="agent_state_off">Off</string>
-    <string name="agent_reading_screen">Reading screen…</string>
+<string name="agent_reading_screen">Reading screen…</string>
 
     <!-- Agent detail: approval area -->
     <string name="agent_need_decision">Your decision is needed</string>
@@ -123,13 +119,11 @@
     <string name="agent_mode_bypass">bypass permissions</string>
     <string name="agent_mode_a11y">%1$s — read from the mode line at the bottom of the screen; Shift+Tab cycles it</string>
     <string name="agent_menu_read_only_on">Watch only (no input)</string>
-    <string name="agent_menu_read_only_off">Allow input</string>
-    <string name="agent_read_only_banner">Watching only — keys and input are hidden so nothing is sent by accident</string>
+<string name="agent_read_only_banner">Watching only — keys and input are hidden so nothing is sent by accident</string>
     <string name="agent_read_only_resume">Allow input</string>
     <string name="agent_replies_title">Common replies (fills the box, never sends)</string>
     <string name="agent_menu_takeover_on">Own the keyboard</string>
-    <string name="agent_menu_takeover_off">Release the keyboard</string>
-    <string name="agent_takeover_title">Type into this pane from the phone?</string>
+<string name="agent_takeover_title">Type into this pane from the phone?</string>
     <string name="agent_takeover_body">Herdr allows one input owner per pane. While this is on, the desktop window cannot type into this pane until you release it here or leave this page. The header shows “Owned”.</string>
     <string name="agent_takeover_confirm">Take over</string>
     <string name="agent_takeover_cancel">Stay read-only</string>
