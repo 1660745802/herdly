@@ -439,10 +439,6 @@ class ShellSession(
         return fingerprintOf(Base64.getDecoder().decode(encoded))
     }
 
-    /** Key type of the key we actually negotiated, for display next to the fingerprint. */
-    val hostKeyType: String?
-        get() = synchronized(stateGate) { session?.hostKey?.type }
-
     private fun fingerprintOf(key: ByteArray): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(key)
         return "SHA256:" + Base64.getEncoder().withoutPadding().encodeToString(digest)

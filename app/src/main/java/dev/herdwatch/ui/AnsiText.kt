@@ -75,7 +75,6 @@ private object Csi {
 
     const val BEL = 0x07
     const val ST_BACKSLASH = 0x5C
-    const val PARAM_END = 0x6D // 'm'
 }
 
 /** Index of the byte that ends a CSI sequence (its final character), starting at [escapeIndex]. */

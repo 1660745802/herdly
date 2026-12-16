@@ -4,6 +4,7 @@ import com.jcraft.jsch.JSchException
 import dev.herdwatch.R
 import dev.herdwatch.domain.AgentSpec
 import dev.herdwatch.domain.AskParser
+import dev.herdwatch.domain.ScrollbackAssembler
 import dev.herdwatch.i18n.Str
 import dev.herdwatch.domain.Transcript
 import dev.herdwatch.domain.TranscriptParser
@@ -17,6 +18,7 @@ import dev.herdwatch.model.HostRuntime
 import dev.herdwatch.model.KeyMismatch
 import dev.herdwatch.model.PaneText
 import dev.herdwatch.model.PendingHostKey
+import dev.herdwatch.model.ScrollbackRead
 import dev.herdwatch.ssh.HostConnection
 import dev.herdwatch.ssh.IntegrationsResult.Companion.toSpec
 import dev.herdwatch.ssh.HerdrClient
@@ -590,10 +592,83 @@ class HerdRepository internal constructor(
     // "recent_unwrapped" asks the bridge to undo the TUI's hard wrapping before we get the text.
     // Reading prose on a phone means every wrapped line otherwise becomes its own line, which is
     // what made both the raw view and the chat segmentation look shredded.
-    suspend fun readPane(agent: Agent, lines: Int = 400, history: Boolean = false): PaneText =
+    suspend fun readPane(
+        agent: Agent,
+        lines: Int = 400,
+        history: Boolean = false,
+        unwrapped: Boolean = true,
+        visible: Boolean = false,
+    ): PaneText =
         useHost(agent.hostId, failFast = !history) {
-            it.readPane(agent.paneId, lines, "recent_unwrapped")
+            val source = when {
+                visible -> "visible"
+                unwrapped -> "recent_unwrapped"
+                else -> "recent"
+            }
+            it.readPane(agent.paneId, lines, source)
         }
+
+    /**
+     * Reads rows older than [heldRows] by paging the host pane's own scrollback.
+     *
+     * `pane.read recent` is capped at 1000 rows, so widening it can never reach older output on a
+     * pane whose scrollback is longer. `pane.scroll` addresses the whole buffer instead. Each page
+     * is read from the visible viewport and checked against the rows already held; the host pane's
+     * original scroll position is restored afterwards even when a page fails.
+     *
+     * Returns null when the connection does not support scrolling, so the caller can fall back to
+     * the older widening read.
+     */
+    suspend fun readScrollback(
+        agent: Agent,
+        heldRows: List<String>,
+        maxPages: Int = 12,
+    ): ScrollbackRead? = useHost(agent.hostId, failFast = false) { host ->
+        val first = try {
+            host.paneScroll(agent.paneId)
+        } catch (unsupported: UnsupportedOperationException) {
+            return@useHost null
+        }
+        val overlap = minOf(8, maxOf(1, first.viewportRows / 6))
+        val original = first.offsetFromBottom
+        var info = first
+        var rows = heldRows
+        var moved = false
+        var pages = 0
+        var reachedTop = false
+        try {
+            var offset = maxOf(0, rows.size - overlap)
+            while (pages < maxPages && !reachedTop) {
+                val target = offset.coerceAtMost(info.maxOffsetFromBottom)
+                val after = try {
+                    host.scrollPane(agent.paneId, target)
+                } catch (unsupported: UnsupportedOperationException) {
+                    return@useHost null
+                }
+                moved = true
+                info = after
+                val viewport = after.viewportRows.coerceAtLeast(1)
+                val view = host.readPane(agent.paneId, viewport + 2, "visible")
+                val pageLines = ScrollbackAssembler.lines(view.text)
+                val next = ScrollbackAssembler.prepend(rows, pageLines, target)
+                    ?: throw IllegalStateException("pane changed while reading scrollback")
+                val added = next.size - rows.size
+                rows = next
+                pages++
+                if (target >= after.maxOffsetFromBottom) {
+                    reachedTop = true
+                    break
+                }
+                val step = maxOf(1, pageLines.size - overlap)
+                offset = if (added > 0) rows.size - overlap else target + step
+                offset = offset.coerceAtMost(after.maxOffsetFromBottom)
+            }
+            val older = rows.subList(0, rows.size - heldRows.size).toList()
+            ScrollbackRead(older, reachedTop)
+        } finally {
+            if (moved) runCatching { host.scrollPane(agent.paneId, original) }
+        }
+    }
 
     /**
      * How much of the end of a session log is read.
@@ -620,36 +695,98 @@ class HerdRepository internal constructor(
         ref: TranscriptSource.Ref?,
         cwd: String?,
         maxBytes: Int = TRANSCRIPT_BYTES,
+        agentKind: String? = null,
+        afterPath: String = "",
+        afterBytes: Long = 0L,
     ): Transcript {
-        if (ref == null) return Transcript(emptyList(), "", failure = "这个 agent 没有报告会话文件")
-        val command = TranscriptSource.commandFor(ref, cwd, maxBytes)
-            ?: return Transcript(emptyList(), ref.value, failure = "还不认识 ${ref.agent} 的会话日志格式")
+        val source = ref?.value ?: agentKind.orEmpty()
+        val agent = ref?.agent ?: agentKind
+        val command = TranscriptSource.readCommandFor(ref, cwd, maxBytes, agentKind, afterPath, afterBytes)
+        if (command == null) {
+            return if (ref == null) {
+                Transcript(emptyList(), "", failure = Transcript.NO_SESSION)
+            } else {
+                Transcript(emptyList(), ref.value, failure = "还不认识 ${ref.agent} 的会话日志格式")
+            }
+        }
         return try {
-            useHost(hostId) { it.execCaptured(command, maxBytes, capTail = false) }.let { out ->
-                val trimmed = out.trim()
-                if (trimmed.isEmpty()) {
-                    // Nothing printed at all. That is a different fact from "a file of housekeeping
-                    // rows", and it is the one the reader needs: the session id this pane reported
-                    // has no file on the host, so the way to a readable conversation is to send the
-                    // agent something. Measured on a real host (2026-12-14): a Claude Code pane
-                    // whose session file had never been written, and six housekeeping rows in
-                    // another, both came through here as "the log has no readable lines".
-                    Transcript(
-                        emptyList(),
-                        ref.value,
-                        failure = "这台机器上没有这个会话的日志：会话 ${ref.value} 还没写过任何对话。",
-                    )
-                } else {
-                    // A log shorter than the window came whole, which is the only evidence that the
-                    // reader has reached its beginning; a full window may or may not have cut one.
-                    TranscriptParser.parse(out, ref.value, whole = out.length.toLong() < maxBytes)
+            useHost(hostId) { it.execCaptured(command, maxBytes + 1024, capTail = false) }.let { out ->
+                TranscriptReadParser.parse(out, source, maxBytes, agent) ?: run {
+                    val trimmed = out.trim()
+                    if (trimmed.isEmpty()) {
+                        // Nothing printed at all. That is a different fact from "a file of housekeeping
+                        // rows", and it is the one the reader needs: the session id this pane reported
+                        // has no file on the host, so the way to a readable conversation is to send the
+                        // agent something.
+                        Transcript(
+                            emptyList(),
+                            source,
+                            failure = "这台机器上没有这个会话的日志：会话 ${ref?.value ?: agentKind.orEmpty()} 还没写过任何对话。",
+                        )
+                    } else {
+                        // A host without the header protocol (or a test fake) printed raw log text.
+                        TranscriptParser.parse(out, source, whole = out.length.toLong() < maxBytes, agent = agent)
+                    }
                 }
             }
         } catch (c: kotlinx.coroutines.CancellationException) {
             throw c
         } catch (t: Exception) {
-            Transcript(emptyList(), ref.value, failure = "读取会话日志失败：${dev.herdwatch.data.humanize(t)}")
+            Transcript(emptyList(), source, failure = "读取会话日志失败：${dev.herdwatch.data.humanize(t)}")
         }
+    }
+
+    /**
+     * Parses the header + bounded content produced by [TranscriptSource.readCommandFor].
+     *
+     * Returns null when the output carries no header, so callers can keep supporting a plain log
+     * tail from an older host or a fake connection.
+     */
+    internal object TranscriptReadParser {
+    fun parse(out: String, source: String, maxBytes: Int, agent: String?): Transcript? {
+        val marker = "@@HERDWATCH\t"
+        if (!out.startsWith(marker)) return null
+        val nl = out.indexOf('\n')
+        val header = if (nl >= 0) out.substring(0, nl).trimEnd('\r') else out.trimEnd('\r')
+        val body = if (nl >= 0) out.substring(nl + 1) else ""
+        val parts = header.split('\t', limit = 4)
+        if (parts.size < 4) return null
+        val fileSize = parts[1].toLongOrNull() ?: return null
+        val delta = parts[2] == "delta"
+        val filePath = parts[3]
+        // Do not consume a half-written final JSONL row: leave the cursor before it so the next
+        // poll reads it from its first byte once the agent has finished writing the line.
+        val lastNl = body.lastIndexOf('\n')
+        val trailing = if (lastNl >= 0) body.substring(lastNl + 1) else body
+        val trailingComplete = trailing.isBlank() || TranscriptParser.isCompleteRecord(trailing)
+        val trailingBytes = if (trailingComplete) 0L else trailing.toByteArray(Charsets.UTF_8).size.toLong()
+        val cursor = (fileSize - trailingBytes).coerceAtLeast(0L)
+        val parseBody = if (trailingComplete) body else body.substring(0, lastNl + 1)
+        val parsed = TranscriptParser.parse(
+            parseBody,
+            source,
+            whole = !delta && fileSize <= maxBytes,
+            agent = agent,
+        )
+        return if (delta && parsed.turns.isEmpty()) {
+            Transcript(
+                emptyList(),
+                source,
+                failure = null,
+                whole = false,
+                filePath = filePath,
+                fileBytes = cursor,
+                delta = true,
+            )
+        } else {
+            parsed.copy(
+                whole = if (delta) false else parsed.whole,
+                filePath = filePath,
+                fileBytes = cursor,
+                delta = delta,
+            )
+        }
+    }
     }
     suspend fun sendKeys(agent: Agent, keys: List<String>): Result<Unit> = accepted {
         mutate(agent.hostId) { it.sendKeys(agent.paneId, keys) }

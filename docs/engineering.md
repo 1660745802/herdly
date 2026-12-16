@@ -12,7 +12,7 @@
 | SSH | JSch 0.2.20，纯 JVM |
 | 序列化 | kotlinx.serialization JSON 1.7.3 |
 | 存储 | SharedPreferences + Android Keystore AES-GCM |
-| 字体 | 随包 `res/font/terminal_mono.ttf`（等宽 + CJK 等宽回退），不依赖系统等宽字体 |
+| 字体 | 随包 Inter（界面）与 JetBrains Mono（终端/代码），SIL OFL，许可证在 `assets/licenses/`；CJK 回退到系统字体 |
 | 测试 | JUnit4、coroutines-test；Python unittest / Paramiko |
 
 应用名 Herdly，包名 `dev.herdwatch`。`uxTest` 构建用独立包名 `dev.herdwatch.uxtest`，不覆盖正式应用数据。
@@ -68,7 +68,7 @@ BridgeCodec 映射 `blocked → WAITING`、`unknown → UNKNOWN`、`done → REV
 
 `pane.read` 没有宽度参数，`pane.resize` 改的是分屏布局而不是列数（见 `docs/herdr-api-schema.json`），所以远端 pty 永远按它自己的宽度渲染，手机拿到的行可能比屏幕宽得多。`ui/TerminalDump.kt` 因此分两类画：散文行按视口宽度折行（否则右侧内容直接看不见），含制表符框线（`hasBoxDrawing`）的行保持原宽、单行裁剪并可横向平移（`horizontalScroll` 常开），整行都是框线（`isBoxRule`）时当作一条线画出来。早先统一折行会把一条 `──────` 折成三四行、并给每一行加上幻影 `│`。
 
-读取是静默的：`pane.read(recent_unwrapped, lines, format=ansi, strip_ansi=false)`。`lines` 从 `PANE_READ_LINES = 3000` 起步，上滑到顶按 `historyLines` 翻倍，直到 `truncated=false` 或触到 `MAX_HISTORY_LINES = 48_000`（与 `TerminalGrid.MAX_ROWS = 48_000` 对齐，避免渲染层截掉已取回的尾部）。`ReadSource` 没有历史游标，"更早"只能请求更长的尾部，每次响应都是上一次的超集；所以唯一的天然终点是主机自己说"没有了"，或产品护栏 48k 行。读取失败保留旧原文并标注错误与过期状态；重试按上次成功宽度重发。
+读取是静默的：终端页显示用 `pane.read(recent, lines, format=ansi, strip_ansi=false)`，保留主机实际渲染的行结构；审批/菜单解析等证据读取仍用 `recent_unwrapped`。`lines` 从 `PANE_READ_LINES = 3000` 起步，上滑到顶按 `historyLines` 翻倍，直到 `truncated=false` 或触到 `MAX_HISTORY_LINES = 48_000`（与 `TerminalGrid.MAX_ROWS = 48_000` 对齐，避免渲染层截掉已取回的尾部）。`ReadSource` 没有历史游标，"更早"只能请求更长的尾部，每次响应都是上一次的超集；所以唯一的天然终点是主机自己说"没有了"，或产品护栏 48k 行。读取失败保留旧原文并标注错误与过期状态；重试按上次成功宽度重发。
 
 两种读法的历史长度不同：终端视图读主机分屏缓冲区（`pane.read`，受主机缓冲限制，最多 48k 行）；对话视图读磁盘上的会话日志尾部（`transcriptBytes` 从 `MAX_TRANSCRIPT_BYTES = 16 * 1024 * 1024` 中从 256KB 翻倍到 16MB）。因此对话页通常能上滑看到比终端页更早的内容。终端渲染（`ui/TerminalCanvas.kt`）只有跟随底部时才用实时 VT 快照；离开底部阅读时用 `detail.text`（含已取回历史）渲染，否则历史会被 22 行的实时快照盖掉。
 

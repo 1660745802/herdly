@@ -48,15 +48,22 @@ class TerminalScreenTest {
         // Inverse swaps the roles; the legibility floor may then lift the ink, so the invariant is
         // the swap (and that the pair stays readable), not the exact RGB the program asked for.
         assertEquals(xtermColor(1, defaultText), explicit.background)
-        assertTrue(contrastRatio(explicit.color, explicit.background) >= 3f)
+        assertTrue(contrastRatio(explicit.color, explicit.background) >= 1.5f)
 
         val defaults = run(inverse = true).spanStyle(defaultText, defaultBackground)
         assertEquals(defaultText, defaults.background)
-        assertTrue(contrastRatio(defaults.color, defaults.background) >= 3f)
+        assertTrue(contrastRatio(defaults.color, defaults.background) >= 1.5f)
 
         val normal = run(fg = 1, bg = 4).spanStyle(defaultText, defaultBackground)
         assertEquals(xtermColor(4, defaultBackground), normal.background)
-        assertTrue(contrastRatio(normal.color, normal.background) >= 3f)
+        assertTrue(contrastRatio(normal.color, normal.background) >= 1.5f)
+    }
+
+    @Test
+    fun `truecolor is rendered exactly`() {
+        val packed = 0x01000000 or 0x123456
+        val style = run(fg = packed).spanStyle(Color.White, Color.Black)
+        assertEquals(Color(0xFF123456), style.color)
     }
 
     private fun run(

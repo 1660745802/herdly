@@ -148,6 +148,10 @@ internal fun TerminalCanvas(
      * and the first thing a reader saw was text that started mid-word.
      */
     scrollToEnd: Boolean = false,
+    /** Bumped by the page to jump the horizontal viewport to column zero. */
+    horizontalReset: Int = 0,
+    /** Bumped by the page to jump the horizontal viewport to the right edge. */
+    horizontalEnd: Int = 0,
     /**
      * Wrap each prose line to the phone's width instead of laying it out at the host's column count.
      *
@@ -309,6 +313,12 @@ internal fun TerminalCanvas(
         LaunchedEffect(scrollToEnd, columnsOnScreen) {
             if (scrollToEnd || columnsOnScreen <= 0) return@LaunchedEffect
             if (hScroll.value > 0) hScroll.scrollTo(0)
+        }
+        LaunchedEffect(horizontalReset) {
+            if (horizontalReset > 0) hScroll.scrollTo(0)
+        }
+        LaunchedEffect(horizontalEnd) {
+            if (horizontalEnd > 0) hScroll.scrollTo(hScroll.maxValue)
         }
         val firstVisibleColumn = (hScroll.value / metrics.cellWidth).toInt().coerceAtLeast(0)
         val leftHidden = firstVisibleColumn.coerceAtMost(columns)
@@ -725,7 +735,11 @@ private fun dev.herdwatch.domain.GridRun.paint(tokens: TerminalTokens): Resolved
     val bgColour = style.bg?.let { xtermColor(it, tokens.background) }
     val ink0 = if (style.inverse) (bgColour ?: tokens.background) else fgColour
     val bg0 = if (style.inverse) fgColour else bgColour
-    val ink = ensureContrast(ink0, bg0 ?: tokens.background)
+    val trueColour = (style.fg?.let { it and 0x01000000 != 0 } == true) ||
+        (style.bg?.let { it and 0x01000000 != 0 } == true)
+    // Truecolor is the program's exact RGB choice: leave it alone. Indexed colours still get the
+    // minimum-contrast floor because the host palette is unknown and dark-theme assumptions vary.
+    val ink = if (trueColour) ink0 else ensureContrast(ink0, bg0 ?: tokens.background)
     return ResolvedRun(
         ink = if (style.dim) ink.copy(alpha = 0.7f) else ink,
         background = bg0,

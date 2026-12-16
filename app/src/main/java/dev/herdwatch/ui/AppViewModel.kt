@@ -23,6 +23,7 @@ import dev.herdwatch.domain.ApprovalPolicy
 import dev.herdwatch.domain.OperationState
 import dev.herdwatch.domain.Transcript
 import dev.herdwatch.domain.PaneHistory
+import dev.herdwatch.domain.ScrollbackAssembler
 import dev.herdwatch.domain.TranscriptSource
 import dev.herdwatch.domain.PageTicket
 import dev.herdwatch.domain.operationRpc
@@ -216,6 +217,8 @@ internal const val BRIDGE_GRACE_MILLIS = 5_000L
 
 internal const val PANE_FRAME_MILLIS = 33L
 internal const val PANE_STREAM_RETRY_CAP_MILLIS = 30_000L
+private const val STREAM_REFRESH_MILLIS = 250L
+private const val STREAM_FALLBACK_MILLIS = 3_000L
 
 /** Backoff before redialling a dead pane stream: 1 s, 2 s, 4 s ... capped at 30 s. */
 internal fun paneStreamRetryDelayMillis(failures: Int): Long =
@@ -369,10 +372,15 @@ class AppViewModel(
         val terminalGeneration = ++paneTerminalGeneration
         _paneTerminal.value = paneTerminalCore.attach(agent.key, terminalGeneration)
 
+        // Open at the phone's own grid when it is already known: the pane then reflows once, natively,
+        // instead of going 80x24 first and being resized again after control is granted.
+        val fit = paneViewport
         val stream = PaneStream(
             scope = viewModelScope,
             config = runtime.host,
             paneId = agent.paneId,
+            cols = fit?.first ?: 80,
+            rows = fit?.second ?: 24,
             control = true,
             takeover = true,
         )
@@ -394,11 +402,13 @@ class AppViewModel(
                         if (event.cols != null && event.rows != null) {
                             paneTerminalCore.resize(event.cols, event.rows)
                         }
-                        paneTerminalCore.onLiveBytes(
+                        val updated = paneTerminalCore.onLiveBytes(
                             generation = terminalGeneration,
                             bytes = event.bytes,
                             deferSnapshot = true,
                         )
+                        scheduleStreamRefresh(agent.key)
+                        updated
                     }
 
                     is PaneTransportEvent.Connection -> paneTerminalCore.setConnection(
@@ -455,6 +465,8 @@ class AppViewModel(
     }
 
     private fun stopPaneStream() {
+        streamRefreshJob?.cancel()
+        streamRefreshJob = null
         streamJob?.cancel()
         streamJob = null
         bridgeDownJob?.cancel()
@@ -476,7 +488,34 @@ class AppViewModel(
     /** The session this page is driving, if there is one. */
     private fun terminalController(): TerminalController? = terminalHostId.value?.let { sessions.controller(it) }
 
+    private var streamRefreshJob: Job? = null
+    private var lastPaneLoadAt = 0L
+
+    /**
+     * Coalesce live bytes into one lightweight authoritative poll.
+     *
+     * The stream tells us the very moment the pane changed, but only the bridge's own rendered
+     * rows carry ANSI colour and exact wrapping. Pausing 250 ms batches a burst of output into one
+     * `source: "visible"` read instead of polling on a fixed timer regardless of activity.
+     */
+    private fun scheduleStreamRefresh(agentKey: String) {
+        if (streamRefreshJob?.isActive == true) return
+        streamRefreshJob = viewModelScope.launch {
+            delay(STREAM_REFRESH_MILLIS)
+            val detail = _ui.value.detail
+            val agent = detail.agent?.takeIf { it.key == agentKey } ?: return@launch
+            if (!foreground || detail.readingPaused || detail.sending) return@launch
+            if (!detail.loading && loadJob?.isActive != true) loadPane(agent, quiet = true, visible = true)
+            if (detail.reading == AgentReading.CHAT && detail.transcript != null &&
+                !detail.transcriptLoading && !detail.sending
+            ) {
+                loadTranscript()
+            }
+        }
+    }
+
     private var loadJob: Job? = null
+    private var scrollbackJob: Job? = null
     private var loadIsHistory = false
     private var transcriptJob: Job? = null
     private var pageGeneration = 0L
@@ -574,6 +613,7 @@ class AppViewModel(
         pageGeneration++
         readGeneration++
         loadJob?.cancel()
+        scrollbackJob?.cancel()
         // Consent to take the keyboard was for the pane that was on screen.
         takeoverRequested.value = false
         streamFailures = 0
@@ -1371,7 +1411,15 @@ class AppViewModel(
     fun refreshPaneQuietly() {
         val detail = _ui.value.detail
         val agent = detail.agent ?: return
-        if (!detail.readingPaused && !detail.sending && !detail.loading && loadJob?.isActive != true) loadPane(agent, quiet = true)
+        val streamLive = paneStream.value?.state?.value?.let { it.streaming && it.error == null } == true &&
+            _paneTerminal.value?.error == null
+        val now = System.currentTimeMillis()
+        val fallbackDue = now - lastPaneLoadAt >= STREAM_FALLBACK_MILLIS
+        if (!detail.readingPaused && !detail.sending && !detail.loading && loadJob?.isActive != true &&
+            (!streamLive || fallbackDue)
+        ) {
+            loadPane(agent, quiet = true, visible = true)
+        }
         // One follow-up read per tick at most, and only for a pane whose conversation exists.
         if (detail.reading == AgentReading.CHAT && detail.transcript != null &&
             !detail.transcriptLoading && !detail.readingPaused && !detail.sending
@@ -1410,6 +1458,7 @@ class AppViewModel(
         shownSeq: Long,
         paneOnly: Boolean = false,
         requestedLines: Int = PANE_READ_LINES,
+        visible: Boolean = false,
     ) {
         if (!matches(page)) return
         // A quiet poll only carries the tail, so fold it into the wider history already on the
@@ -1418,7 +1467,9 @@ class AppViewModel(
         val mergedText = PaneHistory.merge(previousText, pane.text)
         // Host-rendered reads remain a history/fallback window. They never enter VtScreen, but the
         // core records the replacement and its fingerprint so viewport decisions have one owner.
-        if (paneTerminalCore.state().paneKey == page.agentKey) {
+        // A visible-viewport poll is merged into the page text above, but must not overwrite the
+        // wider snapshot metadata the core keeps for history requests/resize decisions.
+        if (!visible && paneTerminalCore.state().paneKey == page.agentKey) {
             _paneTerminal.value = paneTerminalCore.onPaneSnapshot(
                 generation = paneTerminalCore.state().generation,
                 text = pane.text,
@@ -1441,7 +1492,8 @@ class AppViewModel(
                 },
                 ask = ApprovalPolicy.evidence(pane).ask,
                 loading = false, revision = pane.revision, shownSeq = shownSeq,
-                truncated = pane.truncated, loadedAt = System.currentTimeMillis(),
+                truncated = if (visible) current.truncated else pane.truncated,
+                loadedAt = System.currentTimeMillis(),
                 // A pane read and the agent snapshot are separate requests. A status
                 // transition during the read leaves their ordering unknown. A pane with no
                 // agent has no status to compare, so only foreground affects its freshness.
@@ -1481,15 +1533,9 @@ class AppViewModel(
             // so the agent's own kind is the same answer for every host we have seen.
             TranscriptSource.Ref(agent = if (agent.kind == "claude") "claude" else agent.kind, kind = pane.sessionKind ?: "id", value = value)
         }
-        if (ref == null) {
-            updateDetail(page) {
-                it.copy(
-                    transcript = Transcript(emptyList(), "", failure = Transcript.NO_SESSION),
-                    transcriptLoading = false,
-                )
-            }
-            return
-        }
+        val previous = detail.transcript
+        val incremental = !force && previous != null && previous.failure == null &&
+            previous.filePath.isNotBlank() && previous.fileBytes > 0
         updateDetail(page) { it.copy(transcriptLoading = true) }
         val read = transcriptJob
         read?.cancel()
@@ -1499,7 +1545,17 @@ class AppViewModel(
         // page the reader had left. `isActive` is the question that answer actually needs.
         val job = viewModelScope.launch {
             val result = try {
-                Result.success(repository.readTranscript(agent.hostId, ref, pane?.cwd ?: agent.cwd, detail.transcriptBytes))
+                Result.success(
+                    repository.readTranscript(
+                        hostId = agent.hostId,
+                        ref = ref,
+                        cwd = pane?.cwd ?: agent.cwd,
+                        maxBytes = detail.transcriptBytes,
+                        agentKind = agent.kind,
+                        afterPath = if (incremental) previous?.filePath.orEmpty() else "",
+                        afterBytes = if (incremental) previous?.fileBytes ?: 0L else 0L,
+                    ),
+                )
             } catch (e: kotlinx.coroutines.CancellationException) {
                 // Leaving the page cancels the read. That is not an error the reader caused, and
                 // reporting it would put a failure notice on the terminal they went back to.
@@ -1511,12 +1567,41 @@ class AppViewModel(
             // A failed read must still lower the flag: the follow tick skips while it is up, so one
             // lost read would silently stop the conversation from ever updating again.
             updateDetail(page) {
+                val read = result.getOrNull()
+                val prior = it.transcript
+                val keepPrior = !force && read?.failure != null && prior != null && prior.failure == null
+                val merged = when {
+                    read == null || keepPrior -> prior
+                    read.delta && prior != null && prior.filePath == read.filePath ->
+                        if (read.turns.isEmpty()) {
+                            prior.copy(
+                                source = read.source,
+                                failure = null,
+                                filePath = read.filePath,
+                                fileBytes = read.fileBytes,
+                            )
+                        } else {
+                            prior.copy(
+                                turns = prior.turns + read.turns,
+                                source = read.source,
+                                failure = null,
+                                filePath = read.filePath,
+                                fileBytes = read.fileBytes,
+                            )
+                        }
+                    else -> read
+                }
+                val ended = when {
+                    result.isFailure || read == null || keepPrior -> it.transcriptEnded
+                    read.delta -> it.transcriptEnded
+                    else -> read.whole
+                }
                 it.copy(
-                    transcript = result.getOrNull() ?: it.transcript,
+                    transcript = merged,
                     transcriptLoading = false,
                     // Only a successful reading may claim the top of the log: a failed wider read
                     // that lowered the flag would end history on evidence that never arrived.
-                    transcriptEnded = result.getOrNull()?.whole ?: it.transcriptEnded,
+                    transcriptEnded = ended,
                     transcriptReadAt = if (result.isSuccess) System.currentTimeMillis() else it.transcriptReadAt,
                 )
             }
@@ -1542,25 +1627,42 @@ class AppViewModel(
         loadTranscript(force = true)
     }
 
-    private fun loadPane(agent: Agent, quiet: Boolean = false, history: Boolean = false) {
+    private fun loadPane(
+        agent: Agent,
+        quiet: Boolean = false,
+        history: Boolean = false,
+        visible: Boolean = false,
+    ) {
         val page = ticket() ?: return
         if (!matches(page) || page.agentKey != agent.key || !foreground) return
         // A quiet poll is a tail, not an archive. Re-using the widened history width made every
         // three-second poll re-download everything the reader had ever scrolled back to.
-        val lines = if (history) _ui.value.detail.historyLines else PANE_READ_LINES
+        val lines = when {
+            history -> _ui.value.detail.historyLines
+            visible -> paneViewport?.second?.plus(2) ?: PANE_READ_LINES
+            else -> PANE_READ_LINES
+        }
+        lastPaneLoadAt = System.currentTimeMillis()
         val request = ++readGeneration
         loadJob?.cancel()
         loadIsHistory = history
         updateDetail(page) {
             val keep = quiet && it.errorSticky
-            it.copy(loading = !quiet, error = if (keep) it.error else null, errorSticky = keep)
+            // A history read is a long, widening request even when it is "quiet" (no error strip).
+            // Keeping loading=true is what stops the 1–3s poll loop from cancelling it as if it were
+            // just another stale tail read — the reason scrolling up could sit forever on short
+            // history without ever finishing the next width.
+            it.copy(loading = history || !quiet, error = if (keep) it.error else null, errorSticky = keep)
         }
         loadJob = viewModelScope.launch {
             try {
                 if (history && paneTerminalCore.state().paneKey == agent.key) {
                     _paneTerminal.value = paneTerminalCore.historyLoading(lines)
                 }
-                val pane = repository.readPane(agent, lines, history = history)
+                // The terminal page must show the pane's own rendered rows, not the bridge's
+                // unwrapped approximation: unwrapping rewrites line breaks and drops the layout
+                // the program actually drew.
+                val pane = repository.readPane(agent, lines, history = history, unwrapped = false, visible = visible)
                 currentCoroutineContext().ensureActive()
                 if (request == readGeneration) {
                     applyPane(
@@ -1568,7 +1670,8 @@ class AppViewModel(
                         pane,
                         agent.stateChangeSeq,
                         paneOnly = !agent.hasAgent,
-                        requestedLines = lines,
+                        requestedLines = if (visible) maxOf(1, _ui.value.detail.readLines) else lines,
+                        visible = visible,
                     )
                     // A history read that came back complete means the host had nothing older to
                     // give: the page should say "earliest" rather than silently ignoring the next
@@ -1582,8 +1685,14 @@ class AppViewModel(
                         // grows exactly the request that just timed out.
                         if (history) {
                             it.copy(readLines = lines, historyFrontier = lines, historyEnded = complete)
+                        } else if (visible) {
+                            it
                         } else {
-                            it.copy(readLines = lines)
+                            // A routine tail poll must not shrink the width recorded by a wider
+                            // history read: that would make the next failure retry the smaller
+                            // request, and would make "returned less than asked" lie about what
+                            // asked for.
+                            it.copy(readLines = maxOf(it.readLines, lines))
                         }
                     }
                     // The page is on screen and the content has been rendered: this finished turn is
@@ -1662,17 +1771,86 @@ class AppViewModel(
         if (detail.sending) return
         if (!force && (detail.loading || detail.historyFailed)) return
         if (!force && detail.historyEnded) return
+        if (!force && scrollbackJob?.isActive == true) return
         // Another trigger while a wider read is in flight would cancel it and double the request again.
         if (!force && loadIsHistory && loadJob?.isActive == true) return
-        if (force) return retryWiderHistory(agent, detail)
-        // Nothing older to fetch only when the host returned LESS than we asked for. A full-width
-        // answer with no truncation flag can equally mean the host stopped at its own cap.
-        val returned = detail.text.count { it == '\n' } + 1
-        if (!detail.truncated && detail.text.isNotBlank() && returned < detail.readLines) {
-            updateDetail(ticket() ?: return) { it.copy(historyEnded = true) }
-            return
+        if (force) scrollbackJob?.cancel()
+        if (!force) {
+            // Nothing older to fetch only when the host returned LESS than we asked for. A full-width
+            // answer with no truncation flag can equally mean the host stopped at its own cap.
+            val returned = detail.text.count { it == '\n' } + 1
+            if (!detail.truncated && detail.text.isNotBlank() && returned < detail.readLines) {
+                updateDetail(ticket() ?: return) { it.copy(historyEnded = true) }
+                return
+            }
         }
-        retryWiderHistory(agent, detail)
+        startScrollback(agent, detail)
+    }
+
+    /**
+     * Pages the host pane's scrollback, then falls back to the wider tail read for hosts that do
+     * not implement `pane.scroll`.
+     */
+    private fun startScrollback(agent: Agent, detail: DetailState) {
+        val page = ticket() ?: return
+        if (!matches(page) || page.agentKey != agent.key) return
+        val held = ScrollbackAssembler.lines(detail.text)
+        // Leave historyFailed/historyEnded alone until this attempt has an answer: a host without
+        // scroll support falls back to the widening read, which needs the failed frontier intact.
+        updateDetail(page) {
+            it.copy(loading = true, error = null)
+        }
+        scrollbackJob = viewModelScope.launch {
+            val outcome = try {
+                Result.success(repository.readScrollback(agent, held))
+            } catch (cancelled: CancellationException) {
+                currentCoroutineContext().ensureActive()
+                // A timeout is an answer, not a supersession: keep it as a failed retry.
+                Result.failure(cancelled)
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+            if (!isActive || !matches(page) || _ui.value.detail.agent?.key != agent.key) return@launch
+            if (outcome.isFailure) {
+                updateDetail(page) {
+                    it.copy(loading = false, historyFailed = true, historyEnded = false)
+                }
+                return@launch
+            }
+            val read = outcome.getOrNull()
+            if (read == null) {
+                // This host has no scroll control: keep the old widening read working.
+                retryWiderHistory(agent, _ui.value.detail)
+                return@launch
+            }
+            val latest = _ui.value.detail
+            val latestRows = ScrollbackAssembler.lines(latest.text)
+            // A quiet poll may have extended the tail, but the top rows we paged against must still
+            // be there. If the pane was cleared or reflowed, throw this page away and let the
+            // reader try again from the new screen.
+            val prefixStillHeld = latestRows.size >= held.size &&
+                (held.isEmpty() || latestRows.subList(0, held.size) == held)
+            if (!prefixStillHeld) {
+                updateDetail(page) {
+                    it.copy(loading = false, historyFailed = true, historyEnded = false)
+                }
+                return@launch
+            }
+            val merged = if (read.olderRows.isEmpty()) latestRows else read.olderRows + latestRows
+            val capped = if (merged.size > MAX_HISTORY_LINES) {
+                merged.subList(merged.size - MAX_HISTORY_LINES, merged.size)
+            } else merged
+            updateDetail(page) {
+                it.copy(
+                    text = capped.joinToString("\n"),
+                    loading = false,
+                    historyFailed = false,
+                    historyEnded = read.reachedTop,
+                    historyLines = maxOf(it.historyLines, capped.size),
+                    readLines = maxOf(it.readLines, capped.size),
+                )
+            }
+        }
     }
 
     private fun retryWiderHistory(agent: Agent, detail: DetailState) {
@@ -1914,6 +2092,13 @@ class AppViewModel(
      */
     fun typeIntoPane(text: String) {
         if (text.isEmpty()) return
+        // Without a controlling stream, fall back to the bridge: the pane may predate streaming
+        // support or the stream may still be reconnecting. Dropping IME keystrokes here makes the
+        // terminal look alive while nothing reaches the shell.
+        if (paneStream.value?.takeIf { it.controls } == null) {
+            sendLegacyInput(text)
+            return
+        }
         paneTerminalCore.setOwnership(InputOwnership.OWNED)
         _paneTerminal.value = paneTerminalCore.state()
         typeLive { it.typeText(text) }
@@ -1922,9 +2107,19 @@ class AppViewModel(
     /** Control bytes from the IME bridge (DEL, arrows, Enter). No draft, no operation record. */
     fun typeBytesIntoPane(bytes: ByteArray) {
         if (bytes.isEmpty()) return
+        if (paneStream.value?.takeIf { it.controls } == null) {
+            sendLegacyInput(String(bytes, Charsets.UTF_8))
+            return
+        }
         paneTerminalCore.setOwnership(InputOwnership.OWNED)
         _paneTerminal.value = paneTerminalCore.state()
         typeLive { it.typeBytes(bytes) }
+    }
+
+    /** Direct keystrokes through the bridge when no control stream exists. */
+    private fun sendLegacyInput(text: String) {
+        if (!decorate(_ui.value.detail).canSend) return
+        sendManual(Str.get(R.string.vm_label_input), rpc = { repository.sendInput(it, text, emptyList()) })
     }
 
     /**

@@ -213,12 +213,19 @@ fun TerminalScreen(
     var findOpen by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var matchAt by remember { mutableIntStateOf(0) }
-    val searchLines = state.snapshot?.let { snap ->
-        if (snap.alternateScreen) snap.lines.takeLast(snap.rows) else snap.lines
-    }.orEmpty()
-    val matches = remember(searchLines, query) {
-        if (query.isBlank()) emptyList() else searchLines.indices.filter { index ->
-            searchLines[index].runs.joinToString("").contains(query, ignoreCase = true)
+    val searchLines = remember(state.snapshot?.revision, findOpen) {
+        if (!findOpen) emptyList() else state.snapshot?.let { snap ->
+            if (snap.alternateScreen) snap.lines.takeLast(snap.rows) else snap.lines
+        }.orEmpty()
+    }
+    // Flatten each row once per snapshot. Streaming output replaces the snapshot every frame, so
+    // rebuilding the text of thousands of lines for every query keystroke made find feel heavy.
+    val searchText = remember(searchLines) {
+        searchLines.map { line -> line.runs.joinToString("") { it.text } }
+    }
+    val matches = remember(searchText, query) {
+        if (query.isBlank()) emptyList() else searchText.indices.filter { index ->
+            searchText[index].contains(query, ignoreCase = true)
         }
     }
     val activeLine = if (matches.isEmpty()) -1 else matches[matchAt.coerceIn(0, matches.lastIndex)]
@@ -325,7 +332,10 @@ fun TerminalScreen(
                                     accumulated = 1f
                                 }
                                 accumulated *= event.calculateZoom()
-                                onFontSize((base * accumulated).coerceIn(9f, 22f))
+                                // Snap to half points: pinching otherwise persisted a new preference
+                                // and re-laid out the grid on every pointer event.
+                                val next = ((base * accumulated).coerceIn(9f, 22f) * 2f).roundToInt() / 2f
+                                onFontSize(next)
                                 event.changes.forEach { it.consume() }
                             }
                         } while (event.changes.any { it.pressed })
@@ -382,6 +392,24 @@ fun TerminalScreen(
                 onView = { terminalInputView = it },
                 modifier = Modifier.align(Alignment.BottomStart),
             )
+            // The two terminal-only controls float over the grid's bottom edge instead of taking a
+            // permanent 48dp row away from the PTY. The system keyboard itself opens by tapping
+            // anywhere in the grid.
+            Row(
+                Modifier.align(Alignment.BottomEnd)
+                    .padding(end = DsSpace.s, bottom = DsSpace.xxs),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TerminalScrollPill(visible = gridScrolledUp, onFollow = onFollow)
+                Spacer(Modifier.width(DsSpace.xxs))
+                TerminalOverlayPill(
+                    glyph = NeoGlyph.Keyboard,
+                    description = if (keyboardExpanded) hideKeysDesc else showKeysDesc,
+                    onClick = { keyboardExpanded = !keyboardExpanded; requestTerminalInput() },
+                    active = keyboardExpanded,
+                )
+            }
             state.error?.takeIf { !state.connected }?.let { message ->
                 Column(
                     // A card painted with the page's own background was invisible: only the text
@@ -430,22 +458,6 @@ fun TerminalScreen(
                     }
                 }
             }
-        }
-        // The two terminal-only controls overlay the bottom edge instead of permanently taking a
-        // row away from the PTY. The system keyboard itself opens by tapping anywhere in the grid.
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = DsSpace.s, vertical = DsSpace.xxs),
-            horizontalArrangement = Arrangement.End,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TerminalScrollPill(visible = gridScrolledUp, onFollow = onFollow)
-            Spacer(Modifier.width(DsSpace.xxs))
-            TerminalOverlayPill(
-                glyph = NeoGlyph.Keyboard,
-                description = if (keyboardExpanded) hideKeysDesc else showKeysDesc,
-                onClick = { keyboardExpanded = !keyboardExpanded; requestTerminalInput() },
-                active = keyboardExpanded,
-            )
         }
         if (findOpen) {
             TerminalFindBar(
@@ -1027,7 +1039,7 @@ private fun TerminalGrid(
  * the user wondering where they are.
  */
 @Composable
-private fun TerminalFindBar(
+internal fun TerminalFindBar(
     query: String,
     onQuery: (String) -> Unit,
     matches: Int,
@@ -1535,8 +1547,10 @@ internal fun VtRun.spanStyle(defaultText: Color, defaultBackground: Color = Colo
     val effectiveForeground = if (inverse) background else foreground
     val effectiveBackground = if (inverse) foreground else background
     // Same floor as the snapshot renderer: keep the remote program's hue, fix the lightness it
-    // assumed a different background for.
-    val legible = if (effectiveBackground.alpha == 0f) {
+    // assumed a different background for. Truecolor is already exact and must not drift.
+    val trueColour = (fg?.let { it and 0x01000000 != 0 } == true) ||
+        (bg?.let { it and 0x01000000 != 0 } == true)
+    val legible = if (trueColour || effectiveBackground.alpha == 0f) {
         effectiveForeground
     } else {
         ensureContrast(effectiveForeground, effectiveBackground)

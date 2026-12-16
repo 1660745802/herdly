@@ -12,6 +12,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import dev.herdwatch.model.Agent
 import dev.herdwatch.model.AuthType
 import dev.herdwatch.model.HostConfig
+import dev.herdwatch.model.PaneScroll
 import dev.herdwatch.model.PaneText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -236,6 +237,39 @@ class HerdrClient internal constructor(
             put("strip_ansi", false)
         }
         return BridgeCodec.parsePaneRead(request("pane.read", params))
+    }
+
+    override suspend fun paneScroll(paneId: String): PaneScroll {
+        val params = buildJsonObject { put("pane_id", paneId) }
+        return parsePaneScroll(request("pane.get", params))
+    }
+
+    override suspend fun scrollPane(paneId: String, offsetFromBottom: Int): PaneScroll {
+        val params = buildJsonObject {
+            put("pane_id", paneId)
+            put("offset_from_bottom", offsetFromBottom)
+        }
+        return parsePaneScroll(request("pane.scroll", params))
+    }
+
+    private fun parsePaneScroll(result: JsonObject): PaneScroll {
+        val scroll = findScrollInfo(result) ?: throw IllegalStateException("pane has no scroll info")
+        fun number(key: String): Int = scroll[key]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0
+        return PaneScroll(
+            offsetFromBottom = number("offset_from_bottom"),
+            maxOffsetFromBottom = number("max_offset_from_bottom"),
+            viewportRows = number("viewport_rows"),
+        )
+    }
+
+    private fun findScrollInfo(node: JsonObject, depth: Int = 0): JsonObject? {
+        if ("max_offset_from_bottom" in node) return node
+        if (depth >= 2) return null
+        for (key in listOf("pane", "pane_info", "scroll", "info")) {
+            val child = node[key]?.let { runCatching { it.jsonObject }.getOrNull() } ?: continue
+            findScrollInfo(child, depth + 1)?.let { return it }
+        }
+        return null
     }
 
     override suspend fun sendKeys(paneId: String, keys: List<String>) {

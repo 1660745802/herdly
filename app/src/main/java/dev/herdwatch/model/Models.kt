@@ -211,6 +211,17 @@ data class PaneText(
     val truncated: Boolean,
 )
 
+data class PaneScroll(
+    val offsetFromBottom: Int,
+    val maxOffsetFromBottom: Int,
+    val viewportRows: Int,
+)
+
+data class ScrollbackRead(
+    val olderRows: List<String>,
+    val reachedTop: Boolean,
+)
+
 data class Ask(
     val question: String,
     val options: List<AskOption>,

@@ -399,7 +399,9 @@ class TerminalController(
     }
 
     fun setFontSize(size: Float) {
-        _state.update { it.copy(fontSize = size.coerceIn(9f, 22f)) }
+        val next = size.coerceIn(9f, 22f)
+        if (_state.value.fontSize == next) return
+        _state.update { it.copy(fontSize = next) }
     }
 
 

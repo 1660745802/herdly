@@ -106,6 +106,52 @@ class TranscriptParserTest {
     }
 
     @Test
+    fun `codex rollouts project envelope messages, commands and replies`() {
+        val log = listOf(
+            """{"timestamp":"2026-12-16T07:00:00.000Z","type":"session_meta","payload":{"id":"s-1","cwd":"/work"}}""",
+            """{"timestamp":"2026-12-16T07:00:01.000Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"Text","text":"list the files"}]}}}""",
+            """{"timestamp":"2026-12-16T07:00:02.000Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","command":["ls","-la"],"aggregated_output":"total 0","exit_code":0}}}""",
+            """{"timestamp":"2026-12-16T07:00:03.000Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","content":[{"type":"Text","text":"Empty directory."}]}}}""",
+        ).joinToString("\n")
+        val turns = TranscriptParser.parse(log, "s-1", agent = "codex").turns
+        assertEquals(listOf(Turn.Kind.MESSAGE, Turn.Kind.TOOL, Turn.Kind.REPLY), turns.map { it.kind })
+        assertEquals("list the files", turns[0].text)
+        assertEquals("bash", turns[1].tool)
+        assertTrue(turns[1].text.contains("ls -la"))
+        assertTrue(turns[1].text.contains("total 0"))
+        assertEquals("Empty directory.", turns[2].text)
+    }
+
+    @Test
+    fun `codex response items are accepted as an older rollout shape`() {
+        val log = listOf(
+            """{"timestamp":"2026-12-16T07:00:00.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}}""",
+            """{"timestamp":"2026-12-16T07:00:01.000Z","type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{\"command\":\"pwd\"}"}}""",
+            """{"timestamp":"2026-12-16T07:00:02.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hi"}]}}""",
+        ).joinToString("\n")
+        val turns = TranscriptParser.parse(log, "s-1", agent = "codex").turns
+        assertEquals(listOf(Turn.Kind.MESSAGE, Turn.Kind.TOOL, Turn.Kind.REPLY), turns.map { it.kind })
+        assertEquals("shell: pwd", turns[1].text)
+    }
+
+    @Test
+    fun `opencode whole-json transcripts are read, including tool parts`() {
+        val log = """{"messages":[
+            {"type":"user","text":"open the file","time":{"created":1000}},
+            {"type":"assistant","content":[
+                {"type":"text","text":"I will read it."},
+                {"type":"tool","name":"read","state":{"input":{"path":"a.txt"},"content":[{"type":"text","text":"file body"}]}}
+            ],"time":{"created":2000}}
+        ]}"""
+        val turns = TranscriptParser.parse(log, "s-1", agent = "opencode").turns
+        assertEquals(listOf(Turn.Kind.MESSAGE, Turn.Kind.TOOL, Turn.Kind.REPLY), turns.map { it.kind })
+        assertEquals("open the file", turns[0].text)
+        assertEquals("read", turns[1].tool)
+        assertTrue(turns[1].text.contains("file body"))
+        assertEquals("I will read it.", turns[2].text)
+    }
+
+    @Test
     fun `reading again after the agent appended a row shows the new row`() {
         // The page re-reads the log on every poll. Each read is a fresh tail of the same file, so
         // the only thing that has to hold is that a longer log parses to more turns than a shorter

@@ -39,6 +39,26 @@ class TranscriptSourceTest {
     }
 
     @Test
+    fun `codex and pi session ids resolve under their home session directories`() {
+        val codex = TranscriptSource.commandFor(
+            TranscriptSource.Ref("codex", "id", "019c-abc"),
+            cwd = "/work",
+            maxBytes = 4096,
+        )!!
+        assertTrue(codex, codex.contains("\"${'$'}HOME/.codex/sessions\""))
+        assertTrue(codex, codex.contains("'rollout-*019c-abc*.jsonl'"))
+        assertTrue(codex, codex.contains("tail -c 4096"))
+
+        val pi = TranscriptSource.commandFor(
+            TranscriptSource.Ref("pi", "id", "pi-123"),
+            cwd = "/work",
+            maxBytes = 4096,
+        )!!
+        assertTrue(pi, pi.contains("\"${'$'}HOME/.pi/agent/sessions\""))
+        assertTrue(pi, pi.contains("'*pi-123*.jsonl'"))
+    }
+
+    @Test
     fun `a project slug is the cwd with its path separators and dots flattened`() {
         // Underscores survive: Claude Code only rewrites the separators and the dots, and the
         // earlier expectation here was my guess, not its behaviour.
@@ -49,6 +69,53 @@ class TranscriptSourceTest {
         // A slug is a directory name, so it must not smuggle a separator back in.
         val awkward = TranscriptSource.slugFor("/media/sf robot/x (1)")
         assertFalse(awkward, awkward.contains('/'))
+    }
+
+    @Test
+    fun `incremental read commands carry a cursor and a header marker`() {
+        val command = TranscriptSource.readCommandFor(
+            TranscriptSource.Ref("claude", "id", "session-0001"),
+            cwd = "/work/sample_project",
+            maxBytes = 2048,
+            agentKind = "claude",
+            afterPath = "/home/u/.claude/projects/-work-sample_project/session-0001.jsonl",
+            afterBytes = 1234L,
+        )!!
+        assertTrue(command, command.contains("@@HERDWATCH"))
+        assertTrue(command, command.contains("wc -c"))
+        assertTrue(command, command.contains("mode=delta"))
+        assertTrue(command, command.contains("start=\$((afterBytes + 1))"))
+        assertTrue(command, command.contains("tail -c +\"\$start\""))
+        assertTrue(command, command.contains("head -c \$((s - start + 1))"))
+        assertTrue(command, command.contains("'/home/u/.claude/projects/-work-sample_project/session-0001.jsonl'"))
+    }
+
+    @Test
+    fun `a missing session ref falls back to the newest log for that CLI`() {
+        val claude = TranscriptSource.readCommandFor(null, "/work/demo", 1024, "claude")!!
+        assertTrue(claude, claude.contains("ls -t"))
+        assertTrue(claude, claude.contains("-name '*.jsonl'"))
+        assertTrue(claude, claude.contains("-work-demo"))
+
+        val pi = TranscriptSource.readCommandFor(null, null, 1024, "pi")!!
+        assertTrue(pi, pi.contains(".pi/agent/sessions"))
+        assertTrue(pi, pi.contains("ls -t"))
+
+        // A shell pane has no agent log to fall back to.
+        assertEquals(null, TranscriptSource.readCommandFor(null, null, 1024, "shell"))
+    }
+
+    @Test
+    fun `an explicit path read never searches other files as a fallback`() {
+        val command = TranscriptSource.readCommandFor(
+            TranscriptSource.Ref("claude", "path", "/tmp/one log.jsonl"),
+            cwd = "/work",
+            maxBytes = 512,
+            agentKind = "claude",
+        )!!
+        assertTrue(command, command.contains("printf '%s\\n' '/tmp/one log.jsonl'"))
+        assertFalse(command, command.contains("-name"))
+        assertFalse(command, command.contains("mode=delta"))
     }
 
     @Test

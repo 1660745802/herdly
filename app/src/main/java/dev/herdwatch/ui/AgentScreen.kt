@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.herdwatch.R
+import dev.herdwatch.data.AppPreferences
 import androidx.compose.runtime.derivedStateOf
 import dev.herdwatch.terminal.TerminalCoreState
 import dev.herdwatch.terminal.TerminalEvent
@@ -322,6 +323,9 @@ fun AgentScreen(
     onSelectReading: (AgentReading) -> Unit = {},
     onReloadChat: () -> Unit = {},
     onToggleThinking: (Boolean) -> Unit = {},
+    /** Terminal font size; the SSH terminal and this page share the same preference. */
+    fontSize: Float = AppPreferences().terminalFontSize,
+    onFontSize: (Float) -> Unit = {},
 ) {
     val agent = detail.agent ?: return
     val colors = ds()
@@ -329,9 +333,6 @@ fun AgentScreen(
     // fallback to TERMINAL is a property of the data, not of the reader's choice: a pane whose CLI
     // keeps no log has no conversation to show, and offering the tab anyway would be a lie.
     // The chat tab always opens the chat view, even when the transcript has not loaded yet.
-    // Falling back to TERMINAL on a null transcript meant the load-more trigger never fired:
-    // the reader tapped 对话, saw the terminal, and had no way to ask for older turns.
-    val transcriptAvailable = agent.hasAgent && detail.transcript != null
     val view = if (reading == AgentReading.CHAT) AgentReading.CHAT else AgentReading.TERMINAL
     val showThinking = detail.showThinking
     var confirmStop by remember(agent.key) { mutableStateOf(false) }
@@ -425,11 +426,12 @@ fun AgentScreen(
     // The core owns the live VT snapshot. The frame must carry something a reader could see: a frame
     // with rows but no glyphs is a blank screen, and preferring it replaced a readable polled
     // snapshot with an empty grid (`runs` can be non-empty while every run's text is blank).
-    val coreLiveSnapshot = paneTerminal?.liveSnapshot
-    val liveSnapshot = coreLiveSnapshot?.takeIf { frame ->
-        paneTerminal?.streaming == true && frame.hasInk()
-    }
-    val liveText = remember(liveSnapshot?.revision) { liveSnapshot?.let(::paneDumpText) }
+    // The terminal page paints the host's authoritative `pane.read` screen, not a client-side
+    // re-simulation of the stream. The live VT screen is only an approximate parser of agent TUIs;
+    // showing it made the phone disagree with what is actually on the machine (cursor/erase/
+    // alternate-screen differences). Keep the stream for input and ownership, not for pixels.
+    val liveSnapshot: VtSnapshot? = null
+    val liveText: String? = null
     // Everything the terminal knows, in one place: the transcript as remote content plus anything
     // typed and not yet acknowledged, and where the reader is. Declared before the first effect that
     // feeds it, because an event sent in a `LaunchedEffect` has to have somewhere to land.
@@ -447,6 +449,8 @@ fun AgentScreen(
     var pendingScroll by remember(agent.key) { mutableStateOf<Float?>(null) }
     var hiddenLeft by remember(agent.key) { mutableIntStateOf(0) }
     var hiddenRight by remember(agent.key) { mutableIntStateOf(0) }
+    var horizontalResetTick by remember(agent.key) { mutableIntStateOf(0) }
+    var horizontalEndTick by remember(agent.key) { mutableIntStateOf(0) }
     // Which visible rows are cut, so each cue can sit on its own line instead of on the screen's
     // midline.
     var rowsCutLeft by remember(agent.key) { mutableStateOf<List<Int>>(emptyList()) }
@@ -457,42 +461,18 @@ fun AgentScreen(
     // but not yet acknowledged, where the reader is. The page reduces events into this state and
     // paints it; no handler here has to guess whether `detail.text` or the live frame is current.
 
-    val terminalText = remember(agent.key) {
-        derivedStateOf {
-            terminalState.value.rows.joinToString(separator = "\n") { row ->
-                row.runs.joinToString(separator = "") { run -> run.text }
-            }
-        }
-    }
-    // What the grid paints. The session's rows are the transcript as this page understands it —
-    // remote content plus anything typed and not yet echoed back — so the grid never has to choose
-    // between a live frame and a polled read. A blank session (first open, nothing read yet) falls
-    // back to the polled text so the page is never an empty well.
-    val sessionText = terminalText.value
     // Trimming a 48k-line history allocates a whole new string; it must only happen when the
-    // source text changes, not on every recomposition or live frame.
-    val trimmedSession = remember(sessionText) { trimTrailingSpaces(sessionText) }
+    // source text changes, not on every recomposition.
     val trimmedHistory = remember(detail.text) { trimTrailingSpaces(detail.text) }
-    val historyLineCount = remember(trimmedHistory) { trimmedHistory.count { it == '\n' } }
-    val visibleText = if (trimmedSession.isNotBlank()) trimmedSession else trimmedHistory
+    val visibleText = trimmedHistory
     val screenMenu = remember(visibleText) { parseScreenMenu(visibleText) }
     val agentMode = remember(visibleText, paneOnly) {
         if (paneOnly) null else detectAgentMode(visibleText.lines())
     }
-    // A live, painting stream already moves the grid; polling on top of it only spends a round trip.
-    val streamHealthy by rememberUpdatedState(
-        paneTerminal?.streaming == true && paneTerminal.error == null && liveSnapshot != null,
-    )
     var gridSelection by remember(agent.key) { mutableStateOf<GridSelection?>(null) }
     var gridSelectionText by remember(agent.key) { mutableStateOf("") }
     val parsedVisibleRows = remember(visibleText) { TerminalGrid.parse(visibleText) }
-    val selectionRows = remember(parsedVisibleRows, liveSnapshot?.revision) {
-        // Copying must read the same source that is painted. A live VT screen must not silently
-        // return text from the older polled snapshot, and a wider history must not be replaced by
-        // the short live screen. The history parse is cached above so live frames do not repeat it.
-        val liveRows = liveSnapshot?.lines?.map(::gridRowFromVt).orEmpty()
-        if (liveSnapshot != null && liveRows.size >= parsedVisibleRows.size) liveRows else parsedVisibleRows
-    }
+    val selectionRows = parsedVisibleRows
     LaunchedEffect(selectionRows.size) {
         val current = gridSelection ?: return@LaunchedEffect
         if (current.anchor.second !in selectionRows.indices || current.focus.second !in selectionRows.indices) {
@@ -505,7 +485,19 @@ fun AgentScreen(
     // agent CLI is the opposite case: it draws its own wide panels, which the phone cannot show
     // without re-folding, so there re-flow stays the default. The switch below still offers the
     // other choice on either page.
-    var rawLayout by rememberSaveable(agent.key) { mutableStateOf(paneOnly) }
+    // Terminals keep their own layout. Re-folding the host's wrapped rows turned agent TUIs into
+    // an unreadable and misleading document; only chat mode formats prose for a phone.
+    val rawLayout = true
+    var findOpen by remember(agent.key) { mutableStateOf(false) }
+    var findQuery by remember(agent.key) { mutableStateOf("") }
+    var findAt by remember(agent.key) { mutableIntStateOf(0) }
+    val findLines = remember(visibleText) { stripAnsi(visibleText).lines() }
+    val findMatches = remember(findLines, findQuery) {
+        if (findQuery.isBlank()) emptyList() else findLines.indices.filter { index ->
+            findLines[index].contains(findQuery, ignoreCase = true)
+        }
+    }
+    val findLine = if (findMatches.isEmpty()) -1 else findMatches[findAt.coerceIn(0, findMatches.lastIndex)]
     // Follow is a row position, not a scroll intent: "at the bottom" means the last rows are on
     // screen, which stays true across a resize, the IME, or a snapshot that shrank. The grid reports
     // its own ceiling because only it knows the measured row height.
@@ -545,15 +537,7 @@ fun AgentScreen(
         // Live frames count from zero and polled reads carry epoch millis, so comparing them
         // would let one poll lock every later live frame out. Arrival order is the order here.
         val revision = ++snapshotSeq
-        val live = liveText
-        val history = trimmedHistory
-        // Following means the live VT screen is the newest truth. Once the reader scrolls away,
-        // prefer the wider host history window when it is at least as tall as the live screen, so
-        // loadMoreHistory actually shows older rows instead of being overwritten by the short live
-        // screen on every frame.
-        val preferHistory = !stickToBottom && history.isNotBlank() &&
-            (live == null || historyLineCount >= live.count { it == '\n' })
-        val incoming = if (preferHistory || live == null) history else live
+        val incoming = trimmedHistory
         val echoNeedsReconcile = localEchoRevision != reconciledEchoRevision
         if (incoming.isNotBlank() && (incoming != lastIncoming || echoNeedsReconcile)) {
             lastIncoming = incoming
@@ -604,6 +588,13 @@ fun AgentScreen(
         val target = (bottomRow() - anchorRows).coerceIn(0f, gridMaxScroll.coerceAtLeast(0f))
         if (kotlin.math.abs(gridRows - target) > 0.5f) gridRows = target
     }
+    LaunchedEffect(findOpen, findLine) {
+        if (!findOpen || findLine < 0) return@LaunchedEffect
+        val target = (findLine - 2).coerceAtLeast(0).toFloat()
+        stickToBottom = false
+        gridRows = target
+        anchorRows = (bottomRow() - gridRows).coerceAtLeast(0f)
+    }
     // A working agent is the one case where a three-second gap is visible: the pane is scrolling
     // and the page looks stuck. An idle pane does not deserve a round trip a second, so the cadence
     // follows the status instead of being one compromise number.
@@ -620,7 +611,9 @@ fun AgentScreen(
                     else -> 3_000L
                 },
             )
-            if (!currentSending && !currentLoading && !currentPaused && !streamHealthy) latestRefresh()
+            // Always poll the host screen: the page no longer paints the live VT snapshot, so a
+            // "healthy" stream must not suppress the authoritative pane.read updates.
+            if (!currentSending && !currentLoading && !currentPaused) latestRefresh()
         }
     }
 
@@ -712,17 +705,6 @@ fun AgentScreen(
                         enabled = !detail.loading,
                     )
                 }
-                // The re-flowed page is the default because a phone cannot show 230 columns at a
-                // readable size. Seeing the pane's own layout is still occasionally the point, so it
-                // is a checkbox rather than a label that changes its own text.
-                NeoMenuItem(
-                    label = stringResource(R.string.agent_menu_raw_layout),
-                    icon = NeoGlyph.Expand,
-                    checked = rawLayout,
-                    onClick = { menu = false; rawLayout = !rawLayout },
-                    enabled = detail.text.isNotBlank(),
-                )
-
                 NeoMenuDivider()
                 MenuSection(stringResource(R.string.agent_menu_section_screen))
                 NeoMenuItem(
@@ -739,6 +721,12 @@ fun AgentScreen(
                     enabled = detail.text.isNotBlank(),
                 )
                 NeoMenuItem(
+                    label = stringResource(R.string.terminal_find),
+                    icon = NeoGlyph.Search,
+                    onClick = { menu = false; findOpen = true },
+                    enabled = detail.text.isNotBlank(),
+                )
+                NeoMenuItem(
                     label = stringResource(R.string.agent_menu_select_copy),
                     icon = NeoGlyph.Tray,
                     onClick = {
@@ -746,6 +734,31 @@ fun AgentScreen(
                         selecting = true
                     },
                     enabled = detail.text.isNotBlank(),
+                )
+                NeoMenuItem(
+                    label = stringResource(R.string.terminal_paste),
+                    icon = NeoGlyph.Tray,
+                    onClick = {
+                        menu = false
+                        val text = clipboard.getText()?.text
+                        if (!text.isNullOrEmpty()) {
+                            val bracketed = paneTerminal?.liveSnapshot?.bracketedPaste == true
+                            onSendRawBytes(bracketedPastePayload(text, bracketed))
+                        }
+                    },
+                    enabled = detail.canSend,
+                )
+                NeoMenuItem(
+                    label = stringResource(R.string.terminal_font_larger),
+                    icon = NeoGlyph.Plus,
+                    onClick = { onFontSize((fontSize + 1f).coerceAtMost(AppPreferences.MAX_FONT)) },
+                    enabled = fontSize < AppPreferences.MAX_FONT,
+                )
+                NeoMenuItem(
+                    label = stringResource(R.string.terminal_font_smaller),
+                    icon = NeoGlyph.ChevronDown,
+                    onClick = { onFontSize((fontSize - 1f).coerceAtLeast(AppPreferences.MIN_FONT)) },
+                    enabled = fontSize > AppPreferences.MIN_FONT,
                 )
                 NeoMenuItem(
                     label = stringResource(R.string.terminal_share),
@@ -985,6 +998,7 @@ fun AgentScreen(
                 // idea as the terminal's history, one window per page.
                 onLoadOlder = onLoadMoreChat,
                 paneOnly = paneOnly,
+                agentKind = agent.kind,
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -1030,11 +1044,10 @@ fun AgentScreen(
                             // the same ink as the SSH page. The old wrapped Text inside a padded
                             // column re-flowed column-aligned output and read as a document.
                             // Keyed on the reading: the canvas measures its own geometry and parks
-                            // itself on the right edge the first time it lays out. Without the key,
-                            // coming back from 对话 reused the instance whose "already landed"
-                            // flag was set against a layout it no longer had, and the page drew an
-                            // empty grid. Switching readings is a new look at the pane, not a
-                            // recomposition of the old one.
+                            // itself at its starting scroll position the first time it lays out.
+                            // Without the key, coming back from 对话 reused the instance whose
+                            // layout state belonged to the old grid. Switching readings is a new
+                            // look at the pane, not a recomposition of the old one.
                             key(view) {
                             TerminalCanvas(
                                 text = visibleText,
@@ -1051,18 +1064,11 @@ fun AgentScreen(
                                 // 7 sp the same columns fit and are still legible, so the page shrinks
                                 // the grid until the agent's own layout is on screen at once. Below the
                                 // legible floor the canvas stops shrinking and pans instead.
-                                fontSize = TerminalUiState.DEFAULT_FONT_SIZE,
-                                // Re-flowed lines were wrapped to this viewport, so there is
-                                // nothing past the right edge to open on: landing there showed the
-                                // second half of every line first.
-                                //
-                                // An agent's own layout is opened at its right edge on purpose —
-                                // its panels put the answer at the end of the line and the reader
-                                // came to read an answer. A shell is the other way round: a prompt
-                                // and a command start at column zero, and opening on the right edge
-                                // showed a directory listing with its left half cut off. So the
-                                // horizontal landing follows the same choice `rawLayout` made.
-                                scrollToEnd = rawLayout && !paneOnly,
+                                fontSize = fontSize,
+                                // A real terminal opens at column zero. Landing at the right edge
+                                // hid prompts and the start of long lines (and made the pane look
+                                // processed).
+                                scrollToEnd = false,
                                 // `fill = false`: a pane whose content is shorter than the page must
                                 // sit at the top of it. Filling the parent put the last few lines at
                                 // the bottom of a tall black box, which is not what a terminal does —
@@ -1146,6 +1152,8 @@ fun AgentScreen(
                                 // or re-flowing, and a reader wants to read. Re-flow is what this does
                                 // unless the reader explicitly asks for the raw layout.
                                 wrapProse = !rawLayout,
+                                horizontalReset = horizontalResetTick,
+                                horizontalEnd = horizontalEndTick,
                                 selection = gridSelection,
                                 onLongPress = { col, row ->
                                     gridSelection = GridSelection(col to row, col to row)
@@ -1174,11 +1182,16 @@ fun AgentScreen(
                                 pointsRight = false,
                                 // Double-tap is Tab, so "back to column zero" needs its own gesture:
                                 // the cue that only exists while content is hidden that way.
-                                onClick = { pendingScroll = 0f },
+                                onClick = { horizontalResetTick++ },
                             )
                         }
                         if (hiddenRight > 0) {
-                            CutBands(rows = rowsCutRight, rowsOnScreen = cutRowsOnScreen, pointsRight = true, onClick = null)
+                            CutBands(
+                                rows = rowsCutRight,
+                                rowsOnScreen = cutRowsOnScreen,
+                                pointsRight = true,
+                                onClick = { horizontalEndTick++ },
+                            )
                         }
                         if (detail.loading && detail.text.isNotBlank()) {
                             NeoSpinner(Modifier.align(Alignment.TopEnd).padding(12.dp).size(16.dp), color = TerminalMuted)
@@ -1322,7 +1335,30 @@ fun AgentScreen(
             // The key bar is part of the terminal mode, not a switch: in 终端 you are driving a
             // shell, and the keys a shell needs are always the same. In 对话 there is nothing to
             // send keys to, so the bar is simply absent.
-            AnimatedVisibility(view == AgentReading.TERMINAL && keyBarRows(typing, compact, composerLines) > 0) {
+            // The composer only exists in CHAT; a stale chat draft height must not collapse
+            // the terminal key bar when the keyboard opens in a compact screen.
+            val dockComposerLines = if (view == AgentReading.CHAT) composerLines else 0
+            val keyRows = keyBarRows(typing, compact, dockComposerLines)
+            if (view == AgentReading.TERMINAL && findOpen) {
+                TerminalFindBar(
+                    query = findQuery,
+                    onQuery = { findQuery = it; findAt = 0 },
+                    matches = findMatches.size,
+                    position = if (findMatches.isEmpty()) 0 else findMatches.indexOf(findLine) + 1,
+                    onPrev = {
+                        if (findMatches.isNotEmpty()) {
+                            findAt = (findMatches.indexOf(findLine) - 1 + findMatches.size) % findMatches.size
+                        }
+                    },
+                    onNext = {
+                        if (findMatches.isNotEmpty()) {
+                            findAt = (findMatches.indexOf(findLine) + 1) % findMatches.size
+                        }
+                    },
+                    onClose = { findOpen = false },
+                )
+            }
+            AnimatedVisibility(view == AgentReading.TERMINAL && keyRows > 0) {
                 Column {
                     // Same key material as the terminal key bar: NeoKey, not an outlined Material
                     // button, so a thumb learns one key shape across both pages. Two fixed rows
@@ -1334,32 +1370,51 @@ fun AgentScreen(
                         Modifier.padding(vertical = NeoShadowBleed),
                         verticalArrangement = Arrangement.spacedBy(NeoShadowBleed + 2.dp),
                     ) {
-                        // A shell has no y/n question to answer, so its second row carries the keys a
-                        // shell actually needs: interrupts, EOF, suspend.
-                        // With the keyboard up the second row is dropped: the terminal has half the
-                        // screen left, and those keys still need a way to reach them without
-                        // dismissing the keyboard. Escape and the arrows are the ones a shell needs
-                        // while a line is being typed.
-                        (if (keyBarRows(typing, compact, composerLines) == 1) {
-                            listOf(listOf("Esc" to "__esc", "⇧Tab" to "__shift_tab", "^C" to "__ctrl_c", "⌫" to "__backspace", "↑" to "up", "↓" to "down", "←" to "left", "→" to "right"))
+                        // Same key grammar as the SSH terminal page: row one edits the line
+                        // (Ctrl, Esc, Tab, back-tab, backspace, left/right), row two carries
+                        // signals and vertical motion (^C, ^D, ^Z, Enter, up, down). Agent-specific
+                        // y/n/Stop shortcuts made the bar change shape by screen and hid the keys
+                        // a terminal user actually expects; agent decisions already have their own
+                        // card above, and Stop lives in the overflow menu.
+                        val appCursor = paneTerminal?.liveSnapshot?.applicationCursorKeys == true
+                        fun arrow(letter: Char): String = if (appCursor) "\u001BO$letter" else "\u001B[$letter"
+                        val firstRow = if (keyRows == 1) {
+                            listOf(
+                                "Esc" to "\u001B",
+                                "Tab" to "\t",
+                                "⇧Tab" to "\u001B[Z",
+                                "⌫" to "\u007F",
+                                "Ctrl+C" to "\u0003",
+                                "↑" to arrow('A'),
+                                "↓" to arrow('B'),
+                            )
                         } else {
                             listOf(
-                            listOf("Esc" to "__esc", "⇧Tab" to "__shift_tab", "Tab" to "tab", "⌫" to "__backspace", "↑" to "up", "↓" to "down", "←" to "left", "→" to "right"),
-                            if (paneOnly) {
-                                listOf("Ctrl" to "__ctrl", "^C" to "__ctrl_c", "^D" to "__ctrl_d", "PgUp" to "__page_up", "PgDn" to "__page_down", "Enter" to "enter")
-                            } else {
-                                // 中断 rides in the same row: on its own full-width line it cost a
-                                // whole extra row of terminal output for one button.
-                                listOf(
-                                    "Ctrl" to "__ctrl",
-                                    "y" to "y",
-                                    "n" to "n",
-                                    "Enter" to "enter",
-                                    stringResource(R.string.agent_stop_short) to "__stop",
-                                )
-                            },
+                                "Ctrl" to "__ctrl",
+                                "Esc" to "\u001B",
+                                "Tab" to "\t",
+                                "⇧Tab" to "\u001B[Z",
+                                "⌫" to "\u007F",
+                                "←" to arrow('D'),
+                                "→" to arrow('C'),
                             )
-                        }).forEach { row ->
+                        }
+                        val rows = if (keyRows == 1) {
+                            listOf(firstRow)
+                        } else {
+                            listOf(
+                                firstRow,
+                                listOf(
+                                    "Ctrl+C" to "\u0003",
+                                    "Ctrl+D" to "\u0004",
+                                    "Ctrl+Z" to "\u001A",
+                                    "Enter" to "\r",
+                                    "↑" to arrow('A'),
+                                    "↓" to arrow('B'),
+                                ),
+                            )
+                        }
+                        rows.forEach { row ->
                             Row(
                                 Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(NeoShadowBleed),
@@ -1367,11 +1422,12 @@ fun AgentScreen(
                                 row.forEach { (label, key) ->
                                     Box(
                                         Modifier.weight(1f).semantics {
-                                            when (key) {
-                                                "up" -> contentDescription = arrowUpDescription
-                                                "down" -> contentDescription = arrowDownDescription
-                                                "left" -> contentDescription = arrowLeftDescription
-                                                "right" -> contentDescription = arrowRightDescription
+                                            contentDescription = when (label) {
+                                                "↑" -> arrowUpDescription
+                                                "↓" -> arrowDownDescription
+                                                "←" -> arrowLeftDescription
+                                                "→" -> arrowRightDescription
+                                                else -> label
                                             }
                                         },
                                     ) {
@@ -1379,26 +1435,13 @@ fun AgentScreen(
                                             label = label,
                                             dark = true,
                                             onPress = {
-                                                when (key) {
-                                                    "__stop" -> confirmStop = true
-                                                    "__ctrl" -> ctrlSheetOpen = true
-                                                    // Every control key goes down as bytes. A terminal
-                                                    // sends bytes, and the bridge's key vocabulary is
-                                                    // optional: routing Esc through a name made it the
-                                                    // one key on this strip that stopped working on a
-                                                    // bridge without that name, while its neighbours
-                                                    // (⇧Tab, ⌫, PgUp) kept working. One rule for the
-                                                    // whole strip is also one thing to explain.
-                                                    "__shift_tab" -> onSendRawBytes("\u001B[Z")
-                                                    "__backspace" -> onSendRawBytes("\u007F") // Del: backspace is a control byte, never a printable one.
-                                                    "__page_up" -> onSendRawBytes("\u001B[5~")
-                                                    "__page_down" -> onSendRawBytes("\u001B[6~")
-                                                    "__esc" -> onSendRawBytes("\u001B")
-                                                    "__ctrl_c" -> onSendRawBytes("\u0003")
-                                                    "__ctrl_d" -> onSendRawBytes("\u0004")
-                                                    "__ctrl_z" -> onSendRawBytes("\u001A")
-                                                    "__ctrl_l" -> onSendRawBytes("\u000C")
-                                                    else -> onSendKeys(listOf(key))
+                                                if (key == "__ctrl") {
+                                                    ctrlSheetOpen = true
+                                                } else {
+                                                    // Every key is sent as the exact byte sequence a
+                                                    // terminal expects; no bridge key-name vocabulary
+                                                    // lies between the user and the PTY.
+                                                    onSendRawBytes(key)
                                                 }
                                             },
                                             modifier = Modifier.fillMaxWidth(),
@@ -2646,49 +2689,6 @@ private fun ModeChip(mode: AgentMode) {
             .padding(horizontal = DsSpace.s, vertical = DsSpace.xxs)
             .semantics { contentDescription = describe },
     )
-}
-
-/**
- * The live grid as escape-coded text, which is what [TerminalDump] paints.
- *
- * The emulator hands over runs and the dump parses SGR, so the styles are written back out: this is
- * the one conversion that keeps the pane's own colours on the live path. Each run starts from a
- * reset instead of trying to diff against the previous one — a run must never inherit a neighbour's
- * style, and the dump already resets at the start of every line.
- */
-internal fun VtSnapshot.hasInk(): Boolean =
-    lines.any { line -> line.runs.any { it.text.isNotBlank() } }
-
-internal fun paneDumpText(snapshot: VtSnapshot): String {
-    // A full-screen program owns the viewport: its grid IS the screen, and the scrollback above it
-    // belongs to the shell it replaced.
-    val lines = if (snapshot.alternateScreen) snapshot.lines.takeLast(snapshot.rows) else snapshot.lines
-    return trimTrailingSpaces(
-        lines.joinToString("\n") { line -> line.runs.joinToString("") { run -> run.sgrText() } },
-    )
-}
-
-private fun VtRun.sgrText(): String {
-    val codes = ArrayList<String>(5)
-    fg?.let { codes += sgrColour(it, background = false) }
-    bg?.let { codes += sgrColour(it, background = true) }
-    if (bold) codes += "1"
-    if (dim) codes += "2"
-    if (italic) codes += "3"
-    if (underline) codes += "4"
-    if (inverse) codes += "7"
-    if (codes.isEmpty()) return text
-    return "\u001b[0m\u001b[" + codes.joinToString(";") + "m" + text
-}
-
-/** `38;5;n` / `48;5;n` for the palette, `38;2;r;g;b` / `48;2;r;g;b` for truecolour. */
-private fun sgrColour(value: Int, background: Boolean): String {
-    val base = if (background) 48 else 38
-    return if (value and 0x1000000 != 0) {
-        "$base;2;${(value shr 16) and 0xFF};${(value shr 8) and 0xFF};${value and 0xFF}"
-    } else {
-        "$base;5;$value"
-    }
 }
 
 /**

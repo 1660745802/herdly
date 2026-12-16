@@ -54,6 +54,16 @@ data class Transcript(
      * has arrived at the start; a full window may or may not have cut one.
      */
     val whole: Boolean = false,
+    /** Host path of the log this read came from, when the host reported one. */
+    val filePath: String = "",
+    /**
+     * Byte cursor for the next incremental read. For a complete log this is its size; when the
+     * file ends in a half-written JSONL row, it stops just before that row so the next read picks
+     * the row up once it is complete.
+     */
+    val fileBytes: Long = 0L,
+    /** True when [turns] only contains lines appended after a previous cursor. */
+    val delta: Boolean = false,
 ) {
     val isEmpty: Boolean get() = turns.isEmpty()
 

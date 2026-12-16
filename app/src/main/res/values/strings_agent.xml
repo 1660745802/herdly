@@ -6,7 +6,6 @@
 
     <!-- Agent 详情：更多菜单 -->
     <string name="agent_rename">重命名</string>
-    <string name="agent_menu_raw_layout">按原始布局显示</string>
 <string name="agent_menu_copy_screen">复制完整屏幕</string>
     <string name="agent_toast_copied_screen">已复制完整屏幕</string>
     <string name="agent_menu_select_copy">选择并复制屏幕</string>
@@ -70,8 +69,7 @@
     <string name="agent_rename_label">新名字</string>
     <string name="agent_confirm_stop_title">中断 %1$s？</string>
     <string name="agent_confirm_stop_body">将向 %1$s / %2$s 发送 Ctrl-C。当前步骤可能终止，pane 会保留。</string>
-    <string name="agent_stop_short">停</string>
-    <string name="agent_stop">中断</string>
+    <string name="agent_stop">Ctrl+C 中断</string>
 
     <!-- Agent 详情：上下条遍历 -->
 

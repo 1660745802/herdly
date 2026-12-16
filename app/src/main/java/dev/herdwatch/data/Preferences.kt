@@ -43,10 +43,13 @@ class PreferencesStore private constructor(
 
     fun setTheme(mode: ThemeMode) = write(KEY_THEME, mode.name) { it.copy(theme = mode) }
 
-    fun setTerminalFontSize(size: Float) = write(
-        KEY_FONT,
-        size.coerceIn(AppPreferences.MIN_FONT, AppPreferences.MAX_FONT),
-    ) { it.copy(terminalFontSize = size.coerceIn(AppPreferences.MIN_FONT, AppPreferences.MAX_FONT)) }
+    fun setTerminalFontSize(size: Float) {
+        val clamped = size.coerceIn(AppPreferences.MIN_FONT, AppPreferences.MAX_FONT)
+        // Pinch gestures deliver the same rounded value several times per frame; do not queue a
+        // SharedPreferences apply() (and a StateFlow update) for a value that did not change.
+        if (_state.value.terminalFontSize == clamped) return
+        write(KEY_FONT, clamped) { it.copy(terminalFontSize = clamped) }
+    }
 
 
     private fun <T> write(key: String, value: T, update: (AppPreferences) -> AppPreferences) {

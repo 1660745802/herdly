@@ -2,6 +2,7 @@ package dev.herdwatch.domain
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -26,12 +27,27 @@ import kotlinx.serialization.json.jsonObject
 object TranscriptParser {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
+    /** Whether a trailing line is a complete JSON object rather than a half-written row. */
+    fun isCompleteRecord(text: String): Boolean {
+        val trimmed = text.trim()
+        if (trimmed.length < 2) return false
+        return runCatching { json.parseToJsonElement(trimmed) is JsonObject }.getOrDefault(false)
+    }
+
     /**
      * @param text the raw JSONL, possibly cut at the front by the byte cap. A truncated first line
      *   simply fails to parse and is dropped.
      * @param source human-readable origin, shown in the page header.
      */
-    fun parse(text: String, source: String, whole: Boolean = false): Transcript {
+    fun parse(text: String, source: String, whole: Boolean = false, agent: String? = null): Transcript {
+        // OpenCode writes one JSON document rather than JSONL. Try that shape first so a whole
+        // transcript is not reduced to "one line that had no message field".
+        val openCode = runCatching {
+            val root = json.parseToJsonElement(text.trim()).jsonObject
+            (root["messages"] as? JsonArray)?.let { parseOpenCode(root, it) }
+        }.getOrNull()
+        if (openCode != null && openCode.isNotEmpty()) return Transcript(openCode, source, whole = whole)
+
         val turns = ArrayList<Turn>()
         var rows = 0
         for (line in text.lineSequence()) {
@@ -39,7 +55,7 @@ object TranscriptParser {
             if (trimmed.length < 2 || trimmed[0] != '{') continue
             val obj = runCatching { json.parseToJsonElement(trimmed).jsonObject }.getOrNull() ?: continue
             rows++
-            readRow(obj)?.let(turns::addAll)
+            readRow(obj, agent)?.let(turns::addAll)
         }
         return if (turns.isEmpty()) {
             // Two failures wear one sentence otherwise. A log with nothing in it means the session
@@ -67,7 +83,7 @@ object TranscriptParser {
         "custom", "session", "summary", "file-history-snapshot", "structured-result",
     )
 
-    private fun readRow(obj: JsonObject): List<Turn>? {
+    private fun readRow(obj: JsonObject, agent: String?): List<Turn>? {
         val type = obj.string("type") ?: return null
         if (type in ignored) {
             // A `system` row can still be the user's own slash command, which reads as something
@@ -75,6 +91,10 @@ object TranscriptParser {
             if (type == "system") return slashCommand(obj)?.let(::listOf)
             return null
         }
+        if (type == "event_msg") return readCodexEvent(obj)
+        if (type == "response_item") return readCodexResponseItem(obj)
+        if (type == "session_meta" || type == "turn_context" || type == "compacted") return null
+        if (agent == "codex" && type in setOf("task_started", "task_complete", "token_count")) return null
         val message = obj["message"] as? JsonObject ?: return null
         val role = message.string("role") ?: return null
         val at = timestamp(obj)
@@ -197,6 +217,170 @@ object TranscriptParser {
         }
         return if (detail == null) name else "$name: ${detail.lineSequence().first()}"
     }
+
+    // ---- Codex rollouts ----------------------------------------------------------------
+    // Modern Codex JSONL has `session_meta` / `turn_context` envelopes and conversation items in
+    // `event_msg.payload.item_completed` (`UserMessage`, `AgentMessage`, `CommandExecution`, ...).
+    // Older builds wrote `response_item` messages, so both are accepted.
+    private fun readCodexEvent(obj: JsonObject): List<Turn>? {
+        val payload = obj["payload"] as? JsonObject ?: return null
+        val at = timestamp(obj)
+        val kind = payload.string("type") ?: return null
+        val out = ArrayList<Turn>()
+        when (kind) {
+            "item_completed" -> {
+                val item = payload["item"] as? JsonObject ?: return null
+                when (item.string("type")) {
+                    "UserMessage" -> codexText(item["content"])?.let {
+                        out += Turn(Turn.Author.USER, Turn.Kind.MESSAGE, it, at)
+                    }
+                    "AgentMessage" -> codexText(item["content"])?.let {
+                        out += Turn(Turn.Author.AGENT, Turn.Kind.REPLY, it, at)
+                    }
+                    "Reasoning" -> codexText(item["content"] ?: item["summary"])?.let {
+                        out += Turn(Turn.Author.AGENT, Turn.Kind.THINKING, it, at, visible = false)
+                    }
+                    "CommandExecution" -> {
+                        val command = when (val c = item["command"]) {
+                            is JsonArray -> c.joinToString(" ") { (it as? JsonPrimitive)?.contentOrNull().orEmpty() }
+                            is JsonPrimitive -> c.contentOrNull().orEmpty()
+                            else -> ""
+                        }.trim()
+                        val output = (item["aggregated_output"] as? JsonPrimitive)?.contentOrNull().orEmpty().trim()
+                        out += codexTool("bash", command, output, at)
+                    }
+                    "McpToolCall" -> {
+                        val name = item.string("tool") ?: item.string("server") ?: "mcp"
+                        val input = item["arguments"] ?: item["result"]
+                        out += Turn(Turn.Author.AGENT, Turn.Kind.TOOL, summarise(name, input), at, tool = name)
+                    }
+                    "FileChange" -> {
+                        val paths = (item["changes"] as? JsonArray)?.mapNotNull { (it as? JsonObject)?.string("path") }.orEmpty()
+                        val detail = paths.joinToString(", ").ifBlank { "files changed" }
+                        out += Turn(Turn.Author.AGENT, Turn.Kind.TOOL, "apply_patch: $detail", at, tool = "apply_patch")
+                    }
+                    "WebSearch" -> {
+                        val q = item.string("query").orEmpty()
+                        out += Turn(Turn.Author.AGENT, Turn.Kind.TOOL, "web_search: $q", at, tool = "web_search")
+                    }
+                    "ContextCompaction" -> Unit
+                }
+            }
+            "user_message" -> payload.string("message")?.let { out += Turn(Turn.Author.USER, Turn.Kind.MESSAGE, it, at) }
+            "agent_message" -> payload.string("message")?.let { out += Turn(Turn.Author.AGENT, Turn.Kind.REPLY, it, at) }
+            "agent_reasoning" -> payload.string("text")?.let {
+                out += Turn(Turn.Author.AGENT, Turn.Kind.THINKING, it, at, visible = false)
+            }
+            "exec_command_end" -> {
+                val command = (payload["command"] as? JsonArray)?.joinToString(" ") { (it as? JsonPrimitive)?.contentOrNull().orEmpty() }
+                    ?: payload.string("command").orEmpty()
+                val output = (payload["stdout"] as? JsonPrimitive)?.contentOrNull().orEmpty() +
+                    (payload["stderr"] as? JsonPrimitive)?.contentOrNull().orEmpty()
+                out += codexTool("bash", command.trim(), output.trim(), at)
+            }
+        }
+        return out.ifEmpty { null }
+    }
+
+    private fun readCodexResponseItem(obj: JsonObject): List<Turn>? {
+        val payload = obj["payload"] as? JsonObject ?: return null
+        val at = timestamp(obj)
+        return when (payload.string("type")) {
+            "message" -> {
+                val role = payload.string("role") ?: return null
+                val text = codexText(payload["content"]) ?: return null
+                when (role) {
+                    "user" -> listOf(Turn(Turn.Author.USER, Turn.Kind.MESSAGE, text, at))
+                    "assistant" -> listOf(Turn(Turn.Author.AGENT, Turn.Kind.REPLY, text, at))
+                    else -> null
+                }
+            }
+            "function_call", "custom_tool_call" -> {
+                val name = payload.string("name") ?: "tool"
+                val args = payload.string("arguments")?.let { runCatching { json.parseToJsonElement(it) }.getOrNull() }
+                    ?: payload["input"]
+                listOf(Turn(Turn.Author.AGENT, Turn.Kind.TOOL, summarise(name, args), at, tool = name))
+            }
+            "reasoning" -> codexText(payload["summary"] ?: payload["content"])?.let {
+                listOf(Turn(Turn.Author.AGENT, Turn.Kind.THINKING, it, at, visible = false))
+            }
+            else -> null
+        }
+    }
+
+    private fun codexText(content: Any?): String? {
+        val text = when (content) {
+            is JsonPrimitive -> content.contentOrNull()
+            is JsonArray -> content.mapNotNull { block ->
+                val b = block as? JsonObject ?: return@mapNotNull null
+                when (b.string("type")) {
+                    "text", "Text", "input_text", "output_text", "summary_text" -> b.string("text")
+                    else -> null
+                }
+            }.joinToString("\n\n")
+            else -> null
+        }
+        return text?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun codexTool(name: String, command: String, output: String, at: Long?): Turn {
+        val text = buildString {
+            append(name).append(": ").append(command.lineSequence().firstOrNull().orEmpty())
+            if (output.isNotBlank()) append("\n").append(output.take(8000))
+        }
+        return Turn(Turn.Author.AGENT, Turn.Kind.TOOL, text, at, tool = name)
+    }
+
+    // ---- OpenCode (whole JSON document) ------------------------------------------------
+    private fun parseOpenCode(root: JsonObject, messages: JsonArray): List<Turn> {
+        val turns = ArrayList<Turn>()
+        for (element in messages) {
+            val m = element as? JsonObject ?: continue
+            val at = (m["time"] as? JsonObject)?.get("created")?.let { primitiveLong(it) }
+            when (m.string("type")) {
+                "user" -> m.string("text")?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                    turns += Turn(Turn.Author.USER, Turn.Kind.MESSAGE, it, at)
+                }
+                "assistant" -> {
+                    val parts = m["content"] as? JsonArray
+                    if (parts == null) {
+                        m.string("text")?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                            turns += Turn(Turn.Author.AGENT, Turn.Kind.REPLY, it, at)
+                        }
+                        continue
+                    }
+                    val text = ArrayList<String>()
+                    for (part in parts) {
+                        val p = part as? JsonObject ?: continue
+                        when (p.string("type")) {
+                            "text" -> p.string("text")?.trim()?.takeIf { it.isNotEmpty() }?.let(text::add)
+                            "tool" -> {
+                                val name = p.string("name") ?: "tool"
+                                val state = p["state"] as? JsonObject
+                                val input = state?.get("input")
+                                val output = (state?.get("content") as? JsonArray)?.mapNotNull {
+                                    (it as? JsonObject)?.string("text")
+                                }?.joinToString("\n")?.trim().orEmpty()
+                                val summary = summarise(name, input)
+                                turns += Turn(
+                                    Turn.Author.AGENT, Turn.Kind.TOOL,
+                                    if (output.isBlank()) summary else "$summary\n${output.take(8000)}",
+                                    at, tool = name,
+                                )
+                            }
+                        }
+                    }
+                    if (text.isNotEmpty()) {
+                        turns += Turn(Turn.Author.AGENT, Turn.Kind.REPLY, text.joinToString("\n\n"), at)
+                    }
+                }
+            }
+        }
+        return turns
+    }
+
+    private fun primitiveLong(element: JsonElement): Long? =
+        (element as? JsonPrimitive)?.contentOrNull()?.toLongOrNull()
 
     private fun timestamp(obj: JsonObject): Long? {
         val raw = obj.string("timestamp") ?: return null

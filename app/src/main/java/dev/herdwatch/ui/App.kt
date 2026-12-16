@@ -114,7 +114,6 @@ fun HerdwatchRoot(vm: AppViewModel) {
     val tabInbox = stringResource(R.string.app_tab_inbox)
     val tabHosts = stringResource(R.string.app_tab_hosts)
     val tabSettings = stringResource(R.string.app_tab_settings)
-    val newTaskLabel = stringResource(R.string.app_new_task)
     val tabs = remember(tabInbox, tabHosts, tabSettings) {
         listOf(
             Tab(tabInbox, dev.herdwatch.ui.design.NeoGlyph.Tray, Screen.Inbox),
@@ -313,6 +312,8 @@ fun HerdwatchRoot(vm: AppViewModel) {
                             onSelectReading = vm::selectReading,
                             onReloadChat = { vm.loadTranscript(force = true) },
                             onToggleThinking = vm::setShowThinking,
+                            fontSize = prefs.terminalFontSize,
+                            onFontSize = vm::terminalFontSize,
                         )
                         is Screen.Terminal -> {
                             // Only panes we can see right now: a stale snapshot would offer doors to

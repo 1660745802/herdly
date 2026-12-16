@@ -117,7 +117,6 @@ data class DsElevation(
     val rest: NeoDepth = NeoDepth(2.5.dp, 6.dp),
     val deep: NeoDepth = NeoDepth(4.dp, 10.dp),
     val inset: NeoDepth = NeoDepth(2.dp, 4.dp),
-    val insetDeep: NeoDepth = NeoDepth(3.dp, 6.dp),
 )
 
 val DsElev = DsElevation()
@@ -211,21 +210,24 @@ val LocalSpacing = staticCompositionLocalOf { DsSpacing.base }
 @androidx.compose.runtime.ReadOnlyComposable
 fun spacing(): Spacing = LocalSpacing.current
 
-private val Sans = FontFamily.SansSerif
-
 /**
- * The terminal face, bundled rather than borrowed from the system.
- *
- * `FontFamily.Monospace` has no CJK coverage, so the platform silently substituted system fonts
- * whose ideographs advance about 1em against our 0.5em ASCII cells: every column after the first
- * Chinese character drifted, and box-drawing frames broke. This face is exactly 0.5em / 1.0em
- * (Sarasa Mono SC — 等距更纱黑体, a sans-serif CJK monospace, subset to GB2312 + symbols,
- * 2.0 MB), so two cells are always one ideograph and the ideographs read as 黑体, not 楷体.
- * Glyphs it does not carry (rare characters, dingbats) still fall back to the system font, which is
- * the right trade: a missed glyph is a cosmetic gap, a drifted column is a corrupted screen.
+ * Inter for the interface and JetBrains Mono for terminal/code, the faces most modern agent tools
+ * use. Both are bundled under the SIL Open Font License (see assets/licenses) so the app looks the
+ * same on every Android skin instead of inheriting an OEM's default font.
+ */
+private val Sans = FontFamily(
+    androidx.compose.ui.text.font.Font(dev.herdwatch.R.font.inter_regular, weight = FontWeight.Normal),
+    androidx.compose.ui.text.font.Font(dev.herdwatch.R.font.inter_medium, weight = FontWeight.Medium),
+    androidx.compose.ui.text.font.Font(dev.herdwatch.R.font.inter_semibold, weight = FontWeight.SemiBold),
+    androidx.compose.ui.text.font.Font(dev.herdwatch.R.font.inter_bold, weight = FontWeight.Bold),
+)
+
+/** Monospace for terminal cells and code. JetBrains Mono has the tall x-height and clear
+ * punctuation that make dense agent output readable; CJK falls back to the system CJK face.
  */
 val DsMono: FontFamily = FontFamily(
-    androidx.compose.ui.text.font.Font(dev.herdwatch.R.font.terminal_mono, weight = FontWeight.Normal),
+    androidx.compose.ui.text.font.Font(dev.herdwatch.R.font.jetbrains_mono_regular, weight = FontWeight.Normal),
+    androidx.compose.ui.text.font.Font(dev.herdwatch.R.font.jetbrains_mono_regular, weight = FontWeight.Bold),
 )
 private val Mono = DsMono
 

@@ -49,7 +49,6 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -63,6 +62,7 @@ import dev.herdwatch.R
 import dev.herdwatch.domain.Turn
 import dev.herdwatch.domain.Transcript
 import dev.herdwatch.ui.design.DsColors
+import dev.herdwatch.ui.design.DsMono
 import dev.herdwatch.ui.design.DsRadius
 import dev.herdwatch.ui.design.DsSpace
 import dev.herdwatch.ui.design.LocalDs
@@ -98,16 +98,19 @@ internal fun ChatView(
     onLoadOlder: () -> Unit = {},
     /** True when the pane holds a shell rather than an agent, which has no conversation at all. */
     paneOnly: Boolean = false,
+    /** The pane's agent kind, used to adapt author/tool labels and icons to the agent in use. */
+    agentKind: String = "",
     modifier: Modifier = Modifier,
 ) {
     val turns = transcript?.turns.orEmpty()
     val colors = LocalDs.current
+    val profile = remember(agentKind) { chatAgentProfile(agentKind) }
     if (transcript == null) {
         ChatPlaceholder(loading = loading, colors = colors, onRefresh = onRefresh, modifier = modifier)
         return
     }
     if (turns.isEmpty()) {
-        ChatEmpty(transcript, loading, paneOnly, colors, onRefresh, modifier)
+        ChatEmpty(transcript, loading, paneOnly, colors, onRefresh, modifier, profile)
         return
     }
 
@@ -178,9 +181,10 @@ internal fun ChatView(
                     Turn.Kind.TOOL -> ToolRow(
                         turn = turn,
                         expanded = open[key] == true,
+                        profile = profile,
                         onToggle = { open[key] = open[key] != true },
                     )
-                    else -> MessageRow(turn)
+                    else -> MessageRow(turn, profile)
                 }
             }
             item {
@@ -225,7 +229,7 @@ internal fun ChatView(
                 Spacer(Modifier.width(5.dp))
                 Text(
                     text = if (loading) stringResource(R.string.agent_chat_loading) else clockOf(readAt),
-                    style = TextStyle(fontSize = 10.sp, fontFamily = FontFamily.Monospace),
+                    style = TextStyle(fontSize = 10.sp, fontFamily = DsMono),
                     color = colors.textFaint,
                 )
             }
@@ -278,6 +282,7 @@ private fun ChatEmpty(
     colors: DsColors,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
+    profile: ChatAgentProfile = chatAgentProfile(""),
 ) {
     val reason = transcript?.failure
         ?: if (loading) stringResource(R.string.agent_chat_reading_session) else stringResource(R.string.agent_chat_no_content)
@@ -292,7 +297,7 @@ private fun ChatEmpty(
     }
     Box(modifier.fillMaxSize().padding(horizontal = DsSpace.l, vertical = DsSpace.xl), contentAlignment = Alignment.Center) {
         NeoEmptyState(
-            icon = if (paneOnly) NeoGlyph.Shell else NeoGlyph.Sparkle,
+            icon = if (paneOnly) NeoGlyph.Shell else profile.glyph,
             title = stringResource(
                 if (loading) R.string.agent_chat_reading_title else R.string.agent_chat_empty_title,
             ),
@@ -307,7 +312,7 @@ private fun ChatEmpty(
                             R.string.agent_chat_session_file,
                             transcript.source.substringAfterLast('/'),
                         ),
-                        style = TextStyle(fontSize = 11.sp, fontFamily = FontFamily.Monospace),
+                        style = TextStyle(fontSize = 11.sp, fontFamily = DsMono),
                         color = colors.textFaint,
                     )
                 }
@@ -326,7 +331,7 @@ private fun ChatEmpty(
 }
 
 @Composable
-private fun MessageRow(turn: Turn) {
+private fun MessageRow(turn: Turn, profile: ChatAgentProfile = chatAgentProfile("")) {
     val colors = LocalDs.current
     val mine = turn.author == Turn.Author.USER
     val context = LocalContext.current
@@ -355,7 +360,7 @@ private fun MessageRow(turn: Turn) {
                     contentAlignment = Alignment.Center,
                 ) {
                     NeoIcon(
-                        glyph = NeoGlyph.Sparkle,
+                        glyph = profile.glyph,
                         modifier = Modifier.size(11.dp),
                         tint = colors.accent,
                     )
@@ -363,7 +368,11 @@ private fun MessageRow(turn: Turn) {
                 Spacer(Modifier.width(6.dp))
             }
             Text(
-                text = stringResource(if (mine) R.string.agent_chat_author_you else R.string.agent_chat_author_agent),
+                text = if (mine) {
+                    stringResource(R.string.agent_chat_author_you)
+                } else {
+                    profile.name ?: stringResource(R.string.agent_chat_author_agent)
+                },
                 style = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.2.sp),
                 color = if (mine) colors.accent else colors.textSoft,
             )
@@ -371,7 +380,7 @@ private fun MessageRow(turn: Turn) {
                 Spacer(Modifier.width(6.dp))
                 Text(
                     text = clockHm(turn.at),
-                    style = TextStyle(fontSize = 10.sp, fontFamily = FontFamily.Monospace),
+                    style = TextStyle(fontSize = 10.sp, fontFamily = DsMono),
                     color = colors.textFaint,
                 )
             }
@@ -404,9 +413,15 @@ private fun MessageRow(turn: Turn) {
 }
 
 @Composable
-private fun ToolRow(turn: Turn, expanded: Boolean, onToggle: () -> Unit) {
+private fun ToolRow(
+    turn: Turn,
+    expanded: Boolean,
+    profile: ChatAgentProfile = chatAgentProfile(""),
+    onToggle: () -> Unit,
+) {
     val colors = LocalDs.current
-    val label = turn.tool ?: "tool"
+    val rawLabel = turn.tool ?: "tool"
+    val label = toolLabel(rawLabel)
     val summary = firstLineOfBody(turn)
     val shape = RoundedCornerShape(14.dp)
     Column(Modifier.fillMaxWidth()) {
@@ -427,7 +442,7 @@ private fun ToolRow(turn: Turn, expanded: Boolean, onToggle: () -> Unit) {
                 contentAlignment = Alignment.Center,
             ) {
                 NeoIcon(
-                    glyph = NeoGlyph.Command,
+                    glyph = toolGlyph(rawLabel, profile),
                     modifier = Modifier.size(14.dp),
                     tint = colors.accent,
                 )
@@ -439,7 +454,7 @@ private fun ToolRow(turn: Turn, expanded: Boolean, onToggle: () -> Unit) {
                         text = label,
                         style = TextStyle(
                             fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = DsMono,
                             fontWeight = FontWeight.SemiBold,
                         ),
                         color = colors.accent,
@@ -451,7 +466,7 @@ private fun ToolRow(turn: Turn, expanded: Boolean, onToggle: () -> Unit) {
                         Spacer(Modifier.width(DsSpace.s))
                         Text(
                             text = clockHm(turn.at),
-                            style = TextStyle(fontSize = 10.sp, fontFamily = FontFamily.Monospace),
+                            style = TextStyle(fontSize = 10.sp, fontFamily = DsMono),
                             color = colors.textFaint,
                         )
                     }
@@ -460,7 +475,7 @@ private fun ToolRow(turn: Turn, expanded: Boolean, onToggle: () -> Unit) {
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = summary,
-                        style = TextStyle(fontSize = 12.sp, fontFamily = FontFamily.Monospace),
+                        style = TextStyle(fontSize = 12.sp, fontFamily = DsMono),
                         color = colors.textSoft,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -488,11 +503,50 @@ private fun ToolRow(turn: Turn, expanded: Boolean, onToggle: () -> Unit) {
             ) {
                 Text(
                     text = turn.text,
-                    style = TextStyle(fontSize = 12.sp, fontFamily = FontFamily.Monospace, lineHeight = 18.sp),
+                    style = TextStyle(fontSize = 12.sp, fontFamily = DsMono, lineHeight = 18.sp),
                     color = colors.text,
                 )
             }
         }
+    }
+}
+
+/** Per-agent presentation: the same transcript reads differently from Claude, Codex, pi or OpenCode. */
+internal data class ChatAgentProfile(val name: String?, val glyph: NeoGlyph)
+
+internal fun chatAgentProfile(kind: String): ChatAgentProfile {
+    val k = kind.lowercase()
+    return when {
+        "claude" in k -> ChatAgentProfile("Claude", NeoGlyph.Sparkle)
+        "codex" in k -> ChatAgentProfile("Codex", NeoGlyph.Bolt)
+        "opencode" in k -> ChatAgentProfile("OpenCode", NeoGlyph.Terminal)
+        "antigravity" in k -> ChatAgentProfile("Antigravity", NeoGlyph.Agent)
+        "gemini" in k -> ChatAgentProfile("Gemini", NeoGlyph.Sparkle)
+        "pi" == k || k == "π" -> ChatAgentProfile("Pi", NeoGlyph.Command)
+        "cursor" in k -> ChatAgentProfile("Cursor", NeoGlyph.Pane)
+        "copilot" in k -> ChatAgentProfile("Copilot", NeoGlyph.Agent)
+        else -> ChatAgentProfile(null, NeoGlyph.Sparkle)
+    }
+}
+
+/** Tool names vary in casing and separator across agents; show one readable spelling. */
+private fun toolLabel(raw: String): String {
+    if (raw.isBlank()) return "tool"
+    val spaced = raw.replace('_', ' ')
+        .replace(Regex("([a-z0-9])([A-Z])"), "$1 $2")
+        .trim()
+    return spaced.lowercase()
+}
+
+private fun toolGlyph(raw: String, profile: ChatAgentProfile): NeoGlyph {
+    val k = raw.lowercase()
+    return when {
+        "bash" in k || "shell" in k || "exec" in k || "command" in k || "terminal" in k -> NeoGlyph.Terminal
+        "read" in k || "write" in k || "edit" in k || "patch" in k || "file" in k -> NeoGlyph.Edit
+        "grep" in k || "glob" in k || "search" in k || "fetch" in k || "web" in k -> NeoGlyph.Search
+        "task" in k || "agent" in k || "todo" in k || "plan" in k -> NeoGlyph.Pane
+        "mcp" in k || "server" in k -> NeoGlyph.Bolt
+        else -> if (profile.name == null) NeoGlyph.Command else profile.glyph
     }
 }
 
@@ -615,7 +669,7 @@ private fun CodeBlock(block: ProseBlock.Code, colors: DsColors) {
         ) {
             Text(
                 text = block.language ?: "code",
-                style = TextStyle(fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium),
+                style = TextStyle(fontSize = 10.sp, fontFamily = DsMono, fontWeight = FontWeight.Medium),
                 color = colors.textSoft,
                 modifier = Modifier
                     .background(colors.well, RoundedCornerShape(DsRadius.pill))
@@ -661,7 +715,7 @@ private fun CodeBlock(block: ProseBlock.Code, colors: DsColors) {
         ) {
             Text(
                 text = block.text,
-                style = TextStyle(fontSize = 12.sp, fontFamily = FontFamily.Monospace, lineHeight = 18.sp),
+                style = TextStyle(fontSize = 12.sp, fontFamily = DsMono, lineHeight = 18.sp),
                 color = colors.text,
                 softWrap = false,
             )
@@ -782,7 +836,7 @@ private fun inlineMarkdown(text: String, colors: DsColors, size: androidx.compos
                     val end = text.indexOf('`', i + 1)
                     if (end > i + 1) {
                         flush()
-                        withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = colors.well)) {
+                        withStyle(SpanStyle(fontFamily = DsMono, background = colors.well)) {
                             append(text.substring(i + 1, end))
                         }
                         i = end + 1

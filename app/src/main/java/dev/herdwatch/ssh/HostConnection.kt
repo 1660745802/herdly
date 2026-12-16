@@ -1,6 +1,7 @@
 package dev.herdwatch.ssh
 
 import dev.herdwatch.model.HostConfig
+import dev.herdwatch.model.PaneScroll
 import dev.herdwatch.model.PaneText
 import kotlinx.serialization.json.JsonObject
 
@@ -52,6 +53,15 @@ interface HostConnection : AutoCloseable {
         throw UnsupportedOperationException("exec is not available on this connection")
 
     suspend fun readPane(paneId: String, lines: Int = 400, source: String = "recent"): PaneText
+
+    /** Current scroll position and how far back the host pane's scrollback reaches. */
+    suspend fun paneScroll(paneId: String): PaneScroll =
+        throw UnsupportedOperationException("scroll is not available on this connection")
+
+    /** Moves the host pane's viewport; returns the position the host settled on. */
+    suspend fun scrollPane(paneId: String, offsetFromBottom: Int): PaneScroll =
+        throw UnsupportedOperationException("scroll is not available on this connection")
+
     suspend fun sendKeys(paneId: String, keys: List<String>)
 
     /** Types literal text into a pane's PTY (optionally followed by key tokens such as Enter). */
