@@ -8,13 +8,24 @@
 <meta property="og:title" content="Herdly — SSH terminal and agent watch for Android">
 <meta property="og:description" content="A real SSH terminal on your phone, plus one list of every agent waiting for a decision. Local credentials, no relay, no telemetry.">
 <meta property="og:type" content="website">
-<meta property="og:image" content="assets/agent.webp">
+<meta property="og:url" content="https://1660745802.github.io/herdly/">
+<meta property="og:site_name" content="Herdly">
+<meta property="og:image" content="https://1660745802.github.io/herdly/assets/agent.webp">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Herdly — SSH terminal and agent watch for Android">
+<meta name="twitter:description" content="A real SSH terminal on your phone, plus one list of every agent waiting for a decision. Local credentials, no relay, no telemetry.">
+<link rel="canonical" href="https://1660745802.github.io/herdly/">
+<meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#15171C">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%2315171C'/%3E%3Cpath d='M5 8.5h14M8 8.5V6.2A1.2 1.2 0 0 1 9.2 5h5.6A1.2 1.2 0 0 1 16 6.2v2.3M6.5 8.5v8A1.5 1.5 0 0 0 8 18h8a1.5 1.5 0 0 0 1.5-1.5v-8' stroke='%237B9BEA' stroke-width='1.6' fill='none' stroke-linecap='round'/%3E%3Ccircle cx='12' cy='13' r='1.4' fill='%237B9BEA'/%3E%3C/svg%3E">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Herdly","applicationCategory":"DeveloperApplication","operatingSystem":"Android 8.0+","softwareVersion":"0.3.0","description":"A real SSH terminal on Android, plus one list of every coding agent waiting for a decision. Local credentials, no relay, no telemetry.","downloadUrl":"https://github.com/1660745802/herdly/releases/latest","codeRepository":"https://github.com/1660745802/herdly","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}
+</script>
 <style>
   /* Tokens lifted from the app's own dark palette (ui/design/DsTokens.kt), so the page and the
      product are the same instrument rather than a marketing skin over it. */
   :root{
+    color-scheme:dark;
     --base:#15171C; --raised:#1B1E24; --well:#101215; --deep:#0B0D10;
     --text:#E8EBF2; --soft:#9AA3B2; --faint:#89929F;
     --accent:#7B9BEA; --on-accent:#0F1116; --danger:#FF8B86; --ok:#45C7B0; --warn:#E3AE5E;
@@ -35,14 +46,29 @@
   body::before{
     content:""; position:fixed; inset:0; pointer-events:none; z-index:0;
     background:
+      radial-gradient(900px 420px at 78% -6%, rgba(123,155,234,.075), transparent 70%),
       linear-gradient(180deg, rgba(123,155,234,.055), transparent 340px);
   }
+  ::selection{background:rgba(123,155,234,.32)}
+  a:focus-visible,button:focus-visible{outline:2px solid var(--accent); outline-offset:3px}
   main,header,footer{position:relative; z-index:1}
   a{color:var(--accent); text-decoration:none}
   a:hover{text-decoration:underline; text-underline-offset:3px}
   h1,h2,h3{line-height:1.2; letter-spacing:-.01em; margin:0}
   p{margin:0}
   .wrap{max-width:1120px; margin:0 auto; padding:0 var(--gut)}
+  .nav{display:flex; align-items:center; gap:16px; font-size:13.5px}
+  .nav a{color:var(--soft)}
+  .nav a:hover{color:var(--text); text-decoration:none}
+  .pill{display:inline-flex; align-items:center; gap:6px; font-family:var(--mono); font-size:11px; letter-spacing:.08em; color:var(--accent); background:rgba(123,155,234,.12); border:1px solid rgba(123,155,234,.28); border-radius:999px; padding:4px 9px; white-space:nowrap}
+  .release{display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin:0 0 clamp(26px,4vw,42px); padding:14px 18px; border:1px solid rgba(123,155,234,.24); border-radius:14px; background:linear-gradient(90deg,rgba(123,155,234,.11),rgba(123,155,234,.025)); color:var(--soft); font-size:14.5px}
+  .release a{margin-left:auto; font-weight:600; white-space:nowrap}
+  .newgrid{display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:1px; background:var(--hair); border:1px solid var(--hair); border-radius:16px; overflow:hidden}
+  .newgrid article{background:var(--base); padding:24px}
+  .newgrid h3{font-size:17px; font-weight:620; margin:12px 0 8px}
+  .newgrid p{font-size:14.5px; color:var(--soft)}
+  .tag{font-family:var(--mono); font-size:11px; letter-spacing:.06em; color:var(--ok)}
+  .mobile-cta{display:none}
   /* Grid items default to min-width:auto, so one wide <pre> or a nowrap label can push the whole
      page past the viewport. Every column must be allowed to shrink. */
   .hero>*,.row>*,.install>*,.ledger>*{min-width:0}
@@ -175,7 +201,8 @@
     .herd-why{padding-left:0}
   }
   @media (max-width:860px){
-    .hero,.row,.install{grid-template-columns:1fr}
+    .hero,.row,.install,.newgrid{grid-template-columns:1fr}
+    .nav{display:none}
     .row.flip .copy{order:0}
     .hero .shot{max-width:300px; margin:0 auto}
     .row .shot{max-width:280px}
@@ -183,6 +210,13 @@
     .kv b{padding-top:0}
     .bar{gap:10px}
     .bar .spec{order:3; flex-basis:100%}
+  }
+  @media (max-width:720px){
+    body{padding-bottom:76px}
+    .release a{margin-left:0}
+    .mobile-cta{position:fixed; left:12px; right:12px; bottom:calc(12px + env(safe-area-inset-bottom)); z-index:5; display:flex; align-items:center; justify-content:space-between; gap:12px; padding:13px 16px; border-radius:12px; background:var(--accent); color:var(--on-accent); font-weight:650; box-shadow:0 12px 30px rgba(0,0,0,.45)}
+    .mobile-cta:hover{text-decoration:none}
+    .mobile-cta-meta{font-family:var(--mono); font-size:11px; font-weight:500; opacity:.72}
   }
   @media (prefers-reduced-motion:reduce){ *{transition:none !important} }
 </style>
@@ -194,7 +228,12 @@
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8.5h14M8 8.5V6.2A1.2 1.2 0 0 1 9.2 5h5.6A1.2 1.2 0 0 1 16 6.2v2.3M6.5 8.5v8A1.5 1.5 0 0 0 8 18h8a1.5 1.5 0 0 0 1.5-1.5v-8" stroke="#7B9BEA" stroke-width="1.6" fill="none" stroke-linecap="round"/><circle cx="12" cy="13" r="1.4" fill="#7B9BEA"/></svg>
     Herdly
   </span>
-  <span class="spec" data-i="spec">v0.2.10　Android 8.0+</span>
+  <nav class="nav" aria-label="页面导航">
+    <a href="#features" data-i="nav_features">能力</a>
+    <a href="#terminal" data-i="nav_terminal">终端</a>
+    <a href="#install" data-i="nav_install">安装</a>
+  </nav>
+  <span class="spec" data-i="spec">v0.3.0　Android 8.0+</span>
   <span class="grow"></span>
   <div class="lang" role="group" aria-label="Language">
     <button type="button" data-lang="zh" aria-pressed="true">简体中文</button>
@@ -240,9 +279,40 @@
         <div class="herd-foot"><span data-i="herd_f1">SSH 直连 · 无中转</span><span data-i="herd_f2">只有你看不到那一屏时才响</span></div>
       </div>
     </div>
+    <div class="release" role="note">
+      <span class="pill" data-i="rel_badge">NEW · v0.3.0</span>
+      <span data-i="rel_text">Agent 终端/对话双视图重做：输入更直接，历史更长，阅读可切换。</span>
+      <a href="https://github.com/1660745802/herdly/releases/tag/v0.3.0" data-i="rel_link">查看更新 →</a>
+    </div>
   </div>
 
-  <section>
+  <section id="whatsnew">
+    <div class="wrap">
+      <div class="head">
+        <h2 data-i="new_h">0.3.0 把两种读法都做得更顺手</h2>
+        <p class="aside" data-i="new_aside">终端直写、对话重排、更长的历史。</p>
+      </div>
+      <div class="newgrid">
+        <article>
+          <span class="tag" data-i="new_1t">终端视图</span>
+          <h3 data-i="new_1h">点一下屏幕，直接开始输入</h3>
+          <p data-i="new_1p">分屏默认以终端原样显示：保色、等宽。点按屏幕唤起输入法，按键直接变成 PTY 字节，不再有单独输入框，也没有“只读/接管”的开关。</p>
+        </article>
+        <article>
+          <span class="tag" data-i="new_2t">对话视图</span>
+          <h3 data-i="new_2h">按手机宽度重排会话日志</h3>
+          <p data-i="new_2p">对话视图读取 agent 自己写下的日志：工具调用与思考可折叠，代码块保格式，长回复可展开，审批卡直接夹在对话里。</p>
+        </article>
+        <article>
+          <span class="tag" data-i="new_3t">历史与同步</span>
+          <h3 data-i="new_3h">往上翻，看到更早的内容</h3>
+          <p data-i="new_3p">终端视图最多回溯 48,000 行，对话视图最多读取 16 MB 日志；上滑自动加载并保持阅读位置，回到底部恢复实时画面。</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section id="features">
     <div class="wrap">
       <div class="head"><h2 data-i="s1">一个列表，回答「现在该看谁」</h2></div>
       <div class="rows">
@@ -257,7 +327,7 @@
             </div>
           </div>
           <figure class="shot">
-            <div class="plate" data-crop="tail"><img src="assets/inbox.webp" data-shot="inbox" width="640" height="1375" alt="Herdly 任务列表：四个 agent 按紧急度排列"></div>
+            <div class="plate" data-crop="tail"><img loading="lazy" decoding="async" src="assets/inbox.webp" data-shot="inbox" width="640" height="1375" alt="Herdly 任务列表：四个 agent 按紧急度排列"></div>
             <figcaption data-i="cap_inbox">任务页</figcaption>
           </figure>
         </div>
@@ -267,20 +337,20 @@
 
   <section>
     <div class="wrap">
-      <div class="head"><h2 data-i="s2">审批看原文，不看你猜的摘要</h2></div>
+      <div class="head"><h2 data-i="s2">审批看原文，阅读有终端与对话两种方式</h2></div>
       <div class="rows">
         <div class="row flip">
           <div class="copy">
-            <h3 data-i="s2a_h">选项就是屏幕上那几行字</h3>
-            <p data-i="s2a_p">Herdly 不替你重写 agent 的问题。它把命令原文、完整选项和授权范围原样摆出来：只此一次、本会话、还是永久。长期授权单独标红，发送前再核对一次问题与上下文。</p>
+            <h3 data-i="s2a_h">同一块分屏，两种读法</h3>
+            <p data-i="s2a_p">默认是终端视图：保色、等宽，点屏就能直接输入；切到对话视图，则按手机宽度重排 agent 自己写下的会话日志。审批卡把命令原文、完整选项和授权范围原样摆出来：只此一次、本会话，还是永久；长期授权单独标红，发送前再核对一次问题与上下文。</p>
             <div class="kv">
-              <div><b data-i="s2a_k1">这一页就是那一格终端</b><span data-i="s2a_v1">不把屏幕重排成聊天记录：只有快照时，重排必然和 TUI 的重绘错位。终端网格照原样画（带颜色、可横向平移），折叠装饰线、旁观模式、读取更早都在这里。</span></div>
-              <div><b data-i="s2a_k2">不替你决定</b><span data-i="s2a_v2">没有自动批准，没有后台替你按键。每一次发送都是你点的。</span></div>
-              <div><b data-i="s2a_k3">答完一个，接着下一个</b><span data-i="s2a_v3">回答完一个 agent，输入区直接给出下一个在等你的 agent：三个审批就是三次点击，不用三次退回列表。「本会话」授权只在本次会话有效，不当成永久授权。</span></div>
+              <div><b data-i="s2a_k1">终端视图</b><span data-i="s2a_v1">分屏原样画（带颜色、可横向平移）。点按屏幕唤起输入法，输入直接进入 PTY，上方按键条发送控制键；没有单独的输入框，也没有“只读/接管”的模式开关。</span></div>
+              <div><b data-i="s2a_k2">对话视图</b><span data-i="s2a_v2">只读 agent 真实写下的会话日志，读不到就说明原因并保留「重新读取」，不拿屏幕快照伪造对话；工具结果折叠成行，不冒充谁说的话。</span></div>
+              <div><b data-i="s2a_k3">不替你决定</b><span data-i="s2a_v3">没有自动批准，没有后台替你按键。每一次发送都是你点的；答完一个，输入区直接给出下一个在等你的 agent。</span></div>
             </div>
           </div>
           <figure class="shot">
-            <div class="plate"><img src="assets/agent.webp" data-shot="agent" width="640" height="1375" alt="Herdly 分屏页：终端快照与三个原文选项的审批卡"></div>
+            <div class="plate"><img loading="lazy" decoding="async" src="assets/agent.webp" data-shot="agent" width="640" height="1375" alt="Herdly 分屏页：终端/对话双视图与三个原文选项的审批卡"></div>
             <figcaption data-i="cap_agent">agent 页 · 审批卡</figcaption>
           </figure>
         </div>
@@ -288,16 +358,16 @@
     </div>
   </section>
 
-  <section>
+  <section id="terminal">
     <div class="wrap">
       <div class="head"><h2 data-i="s3">先是个合格的终端</h2><p class="aside" data-i="s3_aside">没有这一层，agent 列表就只是一个聊天框。</p></div>
       <div class="rows">
         <div class="row">
           <div class="copy">
             <h3 data-i="s3a_h">手机上少见的完整度</h3>
-            <p data-i="s3a_p">自己写的 VT 解析：16/256/真彩色、粗体斜体下划线、备用屏幕（vim、less、htop、tmux 都能用）、5000 行回滚、括号粘贴、查找与复制。</p>
+            <p data-i="s3a_p">自己写的 VT 解析：16/256/真彩色、粗体斜体下划线、备用屏幕（vim、less、htop、tmux 都能用）、最多 48,000 行分屏历史、括号粘贴、查找与复制。</p>
             <div class="kv">
-              <div><b data-i="s3a_k1">按键条</b><span data-i="s3a_v1">Ctrl / Alt / Esc / Tab / ⇧Tab / ⌫ / 方向 / PgUp / PgDn 常驻两排，长按连发；双指缩放字号，双击补 Tab。</span></div>
+              <div><b data-i="s3a_k1">按键条</b><span data-i="s3a_v1">Ctrl / Alt / Esc / Tab / ⇧Tab / ⌫ / 方向 / PgUp / PgDn 默认两排，键盘弹出时收成一排，长按连发；双指缩放字号，双击补 Tab。</span></div>
               <div><b data-i="s3a_k2">状态来自程序</b><span data-i="s3a_v2">解析 OSC 7501，程序自己报 working / blocked / 进度时才显示状态条——不靠猜屏幕。</span></div>
               <div><b data-i="s3a_k3">断线不丢事</b><span data-i="s3a_v3">前台服务保持连接，网络恢复按 1/2/4/8 秒退避重连，并告诉你第几次；密码错误这类不会重试的问题直接说原因。</span></div>
               <div><b data-i="s3a_k4">失败分类，只给下一步</b><span data-i="s3a_v4">连不上分四种：凭据不对、主机密钥变了、主机要一次性验证码、主机根本不给 shell。每种只给一个下一步——重连，或者去改这条连接；不给 shell 的不再重试。</span></div>
@@ -306,7 +376,7 @@
             </div>
           </div>
           <figure class="shot">
-            <div class="plate"><img src="assets/terminal.webp" data-shot="terminal" width="640" height="1375" alt="Herdly 终端页：彩色输出、程序状态条与两排按键"></div>
+            <div class="plate"><img loading="lazy" decoding="async" src="assets/terminal.webp" data-shot="terminal" width="640" height="1375" alt="Herdly 终端页：彩色输出、程序状态条与两排按键"></div>
             <figcaption data-i="cap_hero">真机截图 · 终端页</figcaption>
           </figure>
         </div>
@@ -321,7 +391,7 @@
         <div class="row flip">
           <div class="copy">
             <figure class="shot" style="margin:0 0 22px; max-width:250px">
-              <div class="plate" data-crop="tail"><img src="assets/hosts.webp" data-shot="hosts" width="640" height="1375" alt="Herdly 机器页：连接状态、agent 数与打开终端入口"></div>
+              <div class="plate" data-crop="tail"><img loading="lazy" decoding="async" src="assets/hosts.webp" data-shot="hosts" width="640" height="1375" alt="Herdly 机器页：连接状态、agent 数与打开终端入口"></div>
               <figcaption data-i="cap_hosts">机器页</figcaption>
             </figure>
             <h3 data-i="s4a_h">第一次连接一定问你</h3>
@@ -332,7 +402,7 @@
             </div>
           </div>
           <figure class="shot">
-            <div class="plate"><img src="assets/fingerprint.webp" data-shot="fingerprint" width="640" height="1375" alt="Herdly 首次连接的主机指纹确认对话框"></div>
+            <div class="plate"><img loading="lazy" decoding="async" src="assets/fingerprint.webp" data-shot="fingerprint" width="640" height="1375" alt="Herdly 首次连接的主机指纹确认对话框"></div>
             <figcaption data-i="cap_fp">首次连接 · 指纹确认</figcaption>
           </figure>
         </div>
@@ -366,7 +436,7 @@
             </div>
           </div>
           <figure class="shot">
-            <div class="plate"><img src="assets/settings.webp" data-shot="settings" width="640" height="1375" alt="Herdly 设置页：语言、主题、终端字号与本机安全"></div>
+            <div class="plate"><img loading="lazy" decoding="async" src="assets/settings.webp" data-shot="settings" width="640" height="1375" alt="Herdly 设置页：语言、主题、终端字号与本机安全"></div>
             <figcaption data-i="cap_settings">设置页</figcaption>
           </figure>
         </div>
@@ -374,7 +444,7 @@
     </div>
   </section>
 
-  <section>
+  <section id="install">
     <div class="wrap">
       <div class="head"><h2 data-i="s6">装上，连一台机器</h2></div>
       <div class="install">
@@ -415,10 +485,31 @@
   </div>
 </footer>
 
+<a class="mobile-cta" href="https://github.com/1660745802/herdly/releases/latest">
+  <span data-i="cta_mobile">下载 v0.3.0 APK</span>
+  <span class="mobile-cta-meta">Android 8.0+</span>
+</a>
+
 <script>
 // Every string lives here, so switching language never re-fetches or re-renders the page.
 const EN = {
-  spec:"v0.2.10　Android 8.0+",
+  spec:"v0.3.0　Android 8.0+",
+  nav_features:"Features", nav_terminal:"Terminal", nav_install:"Install",
+  rel_badge:"NEW · v0.3.0",
+  rel_text:"Agent terminal and chat readings rebuilt: more direct input, longer history and a switch between views.",
+  rel_link:"See what's new →",
+  new_h:"0.3.0 makes both readings of a pane work better",
+  new_aside:"Direct terminal input, reflowed chat, longer history.",
+  new_1t:"Terminal view",
+  new_1h:"Tap the screen and start typing",
+  new_1p:"A pane opens as the terminal really is: colour and fixed columns. Tap the screen to raise the keyboard and keys become PTY bytes directly — no separate composer, no read-only or takeover switch.",
+  new_2t:"Chat view",
+  new_2h:"The session log, reflowed for the phone",
+  new_2p:"Chat view reads the log the agent itself writes: tool calls and thinking fold away, code keeps its shape, long replies expand, and approval cards sit inline in the conversation.",
+  new_3t:"History & sync",
+  new_3h:"Scroll up for what came before",
+  new_3p:"Terminal view reaches back up to 48,000 lines and chat view reads up to 16 MB of log. Scrolling up loads older content without moving your place; returning to the bottom resumes live output.",
+  cta_mobile:"Download v0.3.0 APK",
   h1:"Leave the desk.<br>Do not lose<br>the <span>agent</span> that waits for you.",
   herd_h:"Tasks",
   herd_s:"3 machines · 4 agents · 1 waiting on you",
@@ -445,16 +536,16 @@ const EN = {
   s1a_k1:"Finished ≠ seen", s1a_v1:"A finished agent only claims attention until you have looked at that screen once. Open it and it is marked seen; the same pane goes quiet in the list, on the machine card and in the notification at the same time.",
   s1a_k2:"Alerts only when they matter", s1a_v2:"Being blocked always alerts. Merely finishing alerts only when that pane is not on your screen. A reconnect never replays a backlog of old states as notifications.",
   s1a_k3:"The question is printed in the list", s1a_v3:"An agent waiting on you shows its actual question on its own line under its name, so you can pick which one to open without opening any. Only the waiting agents are read, briefly and within a fixed time budget; a failed preview read never breaks the list.",
-  s2:"Approvals show the screen, not a guessed summary",
-  s2a_h:"The options are the lines the agent printed",
-  s2a_p:"Herdly does not rewrite the agent's question. It lays out the literal command, every option and its scope: once, this session, or standing. Standing grants are flagged in red, and the question and context are re-checked before anything is sent.",
-  s2a_k1:"The page is the pane's terminal", s2a_v1:"No re-flowing the screen into a chat log: with snapshots only, a rebuild drifts from the TUI the moment it repaints. The grid is drawn as it is (colours, horizontal pan), with decoration folding, watch-only mode and loading older lines.",
-  s2a_k2:"Never decides for you", s2a_v2:"No auto-approval, no background key presses. Every send is one you tapped.",
-  s2a_k3:"Answer one, get the next", s2a_v3:"After you answer an agent, the composer offers the next one that is waiting: three approvals are three taps, not three trips back to the list. A grant scoped to this session stays scoped to this session; it is never treated as standing.",
+  s2:"Approvals show the screen — and you can read a pane two ways",
+  s2a_h:"One pane, two readings",
+  s2a_p:"By default the terminal reading shows the pane as it is: colour, fixed columns, tap to type directly. The chat reading reflows the session log the agent itself writes for a phone. Approval cards keep the literal command, every option and its scope — once, this session, or standing. Standing grants are flagged in red, and the question and context are re-checked before anything is sent.",
+  s2a_k1:"Terminal view", s2a_v1:"The pane as it really is, with colour and horizontal pan. Tap the screen to raise the keyboard and input goes straight to the PTY; the key bar sends control keys. No separate composer and no read-only or takeover switch.",
+  s2a_k2:"Chat view", s2a_v2:"It reads only the real session log the agent writes. If the log is missing, it says why and keeps a retry; it never fakes a conversation from a screen snapshot. Tool results fold into a row and never impersonate a speaker.",
+  s2a_k3:"Never decides for you", s2a_v3:"No auto-approval, no background key presses. Every send is one you tapped; after you answer an agent, the composer offers the next one that is waiting.",
   s3:"A competent terminal first",
   s3a_h:"Completeness you rarely get on a phone",
-  s3a_p:"A VT parser written for this app: 16/256/truecolour, bold, italic, underline, the alternate screen (vim, less, htop and tmux all work), 5000 lines of scrollback, bracketed paste, find and copy.",
-  s3a_k1:"Key bar", s3a_v1:"Ctrl / Alt / Esc / Tab / ⇧Tab / ⌫ / arrows / PgUp / PgDn in two fixed rows, with long-press repeat. Pinch to resize text, double-tap for Tab.",
+  s3a_p:"A VT parser written for this app: 16/256/truecolour, bold, italic, underline, the alternate screen (vim, less, htop and tmux all work), up to 48,000 lines of pane history, bracketed paste, find and copy.",
+  s3a_k1:"Key bar", s3a_v1:"Ctrl / Alt / Esc / Tab / ⇧Tab / ⌫ / arrows / PgUp / PgDn sit in two rows, collapsing to one while the keyboard is open, with long-press repeat. Pinch to resize text, double-tap for Tab.",
   s3a_k2:"Status from the program", s3a_v2:"OSC 7501 is parsed, so a status chip appears only when the program itself reports working / blocked / progress — never guessed from pixels.",
   s3a_k3:"A drop does not lose the thread", s3a_v3:"A foreground service holds the SSH session; when the network returns it retries at 1/2/4/8 seconds and tells you which attempt it is. Problems that must not be retried, like a wrong password, say why instead.",
   s3a_k4:"Failures come in kinds", s3a_v4:"A failed connection is one of four kinds: wrong credentials, a changed host key, a host asking for a one-time code, or a host that refuses to give a shell at all. Each shows a single next step — reconnect, or edit the connection. A refused shell is never retried.",
@@ -489,7 +580,7 @@ const EN = {
 const ALT_EN = {
   terminal:"Herdly terminal: colour output, a program status chip and two key rows",
   inbox:"Herdly task list: four agents ordered by urgency",
-  agent:"Herdly agent page: chat view with an approval card carrying three literal options",
+  agent:"Herdly agent page: terminal and chat readings with an approval card carrying three literal options",
   hosts:"Herdly machines page: connection state, agent count and the terminal entry",
   settings:"Herdly settings: language, theme, terminal text size and local security",
   fingerprint:"Herdly host key confirmation on first connection",
