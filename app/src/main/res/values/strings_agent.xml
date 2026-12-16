@@ -154,4 +154,5 @@
     <string name="agent_menu_section_input">输入</string>
     <string name="agent_menu_section_screen">屏幕</string>
     <string name="agent_menu_section_agent">Agent</string>
+    <string name="agent_commands_type_it">回到输入框自己打</string>
 </resources>

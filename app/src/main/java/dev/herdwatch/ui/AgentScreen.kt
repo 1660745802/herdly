@@ -102,7 +102,6 @@ import dev.herdwatch.domain.GridSelection
 import dev.herdwatch.domain.TerminalGrid
 import dev.herdwatch.domain.detectAgentMode
 import dev.herdwatch.model.AgentStatus
-import dev.herdwatch.ssh.PaneStreamState
 import dev.herdwatch.term.VtRun
 import dev.herdwatch.term.VtSnapshot
 import dev.herdwatch.ui.SentMessage
@@ -316,9 +315,7 @@ fun AgentScreen(
     onStop: () -> Unit,
     onRename: (String) -> Unit,
     onStartAgent: (() -> Unit)? = null,
-    /** The pane's live stream, when one is running. Null keeps the polled snapshot. */
-    paneLive: PaneStreamState? = null,
-    /** Raw-byte VT state. This becomes the terminal fact source as the legacy text reducer is retired. */
+    /** Raw-byte VT state. This is the terminal fact source; the polled snapshot is only a fallback. */
     paneTerminal: TerminalCoreState? = null,
     /** True while our own control stream owns this pane's input. */
     paneControlling: Boolean = false,
@@ -352,7 +349,8 @@ fun AgentScreen(
     var ctrlSheetOpen by remember(agent.key) { mutableStateOf(false) }
     // A prompt waiting for an answer is the one thing on a terminal screen that the reader cannot
     // act on by reading, so it gets a visible control instead of a hidden gesture.
-    val screenMenu = remember(detail.text) { parseScreenMenu(detail.text) }
+    // Derived from `visibleText` below, so the chevron, the mode chip and copy/share describe the
+    // screen that is drawn, not an older polled snapshot.
     var optionsOpen by remember(agent.key) { mutableStateOf(false) }
     // Chat is the default reading layout for an agent pane; the terminal layout stays one tap away
     // and is forced whenever the snapshot cannot be segmented honestly.
@@ -389,14 +387,13 @@ fun AgentScreen(
     // press sent by accident is not recoverable, so the whole writing surface has one switch.
     var readOnly by rememberSaveable(agent.key) { mutableStateOf(false) }
     var takeoverConfirm by remember { mutableStateOf(false) }
+    // Visible lines of the composer: the key bar yields height to a tall draft, never the reverse.
+    var composerLines by remember { mutableIntStateOf(1) }
     // The invisible IME endpoint for a controlled pane. Held so a tap on the grid can focus it and
     // raise the keyboard, exactly as the SSH page does with its own bridge.
     var paneInputView by remember(agent.key) { mutableStateOf<TerminalInputView?>(null) }
     // The permission mode an agent's own footer advertises. Recomputed only when the screen text
     // changes, and absent for shells and for any program that does not print one.
-    val agentMode = remember(detail.text, paneOnly) {
-        if (paneOnly) null else detectAgentMode(detail.text.lines())
-    }
     // Leaving the tail pauses viewport following, not remote reads. A reader must be able to inspect
     // older content while fresh output continues arriving; otherwise "scroll up" silently turns into
     // "stop observing the agent" and the page can no longer tell them that new content exists.
@@ -434,23 +431,14 @@ fun AgentScreen(
     // A stream that has connected but not yet painted would replace a readable snapshot with a
     // blank grid - the page flashed empty for a moment on every open. Live output wins only once it
     // actually has something to show; until then the polled snapshot stays on screen.
-    val liveSnapshot = paneLive?.snapshot?.takeIf { frame ->
-        // The frame must carry something a reader could see. A frame with rows but no glyphs is a
-        // blank screen, and preferring it replaced a perfectly readable polled snapshot with an empty
-        // grid: `runs` can be non-empty while every run's text is blank (padding, background-only
-        // spans), so counting runs said "this frame has content" about a frame with none.
-        paneLive.streaming && frame.lines.any { line -> line.runs.any { it.text.isNotBlank() } }
-    }
-    // The new core owns the live VT snapshot. Keep the old state only as a compatibility fallback
-    // while the canvas migration lands; once it is non-null, no rendered text is reparsed by this page.
+    // The core owns the live VT snapshot. The frame must carry something a reader could see: a frame
+    // with rows but no glyphs is a blank screen, and preferring it replaced a readable polled
+    // snapshot with an empty grid (`runs` can be non-empty while every run's text is blank).
     val coreLiveSnapshot = paneTerminal?.liveSnapshot
-    val liveText = remember(coreLiveSnapshot?.revision, liveSnapshot?.revision, paneTerminal != null) {
-        // Once the core is present, the Canvas receives its VtSnapshot directly. Do not turn the
-        // snapshot back into text for the legacy reducer; that would reintroduce the very double
-        // interpretation this migration is removing.
-        if (paneTerminal != null) null else liveSnapshot?.let(::paneDumpText)
+    val liveSnapshot = coreLiveSnapshot?.takeIf { frame ->
+        paneTerminal?.streaming == true && frame.hasInk()
     }
-    val coreText = remember(coreLiveSnapshot?.revision) { coreLiveSnapshot?.let(::paneDumpText) }
+    val liveText = remember(liveSnapshot?.revision) { liveSnapshot?.let(::paneDumpText) }
     // Everything the terminal knows, in one place: the transcript as remote content plus anything
     // typed and not yet acknowledged, and where the reader is. Declared before the first effect that
     // feeds it, because an event sent in a `LaunchedEffect` has to have somewhere to land.
@@ -467,22 +455,6 @@ fun AgentScreen(
     fun sendKeyBytes(bytes: String) {
         terminalEvent(TerminalEvent.Keystroke(bytes))
         onSendRawBytes(bytes)
-    }
-    LaunchedEffect(liveText) {
-        val text = liveText ?: return@LaunchedEffect
-        terminalEvent(
-            TerminalEvent.Snapshot(text = text, revision = liveSnapshot?.revision ?: 0L),
-        )
-    }
-    LaunchedEffect(detail.text, detail.loadedAt) {
-        // The polled snapshot is the second source of truth, so it only paints when the live stream
-        // has not already spoken for this revision. A reader's own echo is not proof of remote
-        // output: it lives in `pendingInputs`, which a snapshot leaves untouched.
-        if (liveText != null) return@LaunchedEffect
-        if (detail.text.isBlank()) return@LaunchedEffect
-        terminalEvent(
-            TerminalEvent.Snapshot(text = trimTrailingSpaces(detail.text), revision = detail.loadedAt ?: 0L),
-        )
     }
     // The reader's row. A plain float, not a ScrollState: the grid is a Canvas with no scrollable
     // container to attach one to, so there was nothing to scroll it — the only writers were the
@@ -518,12 +490,20 @@ fun AgentScreen(
     // back to the polled text so the page is never an empty well.
     val sessionText = terminalText.value
     val visibleText = if (sessionText.isNotBlank()) trimTrailingSpaces(sessionText) else trimTrailingSpaces(detail.text)
+    val screenMenu = remember(visibleText) { parseScreenMenu(visibleText) }
+    val agentMode = remember(visibleText, paneOnly) {
+        if (paneOnly) null else detectAgentMode(visibleText.lines())
+    }
+    // A live, painting stream already moves the grid; polling on top of it only spends a round trip.
+    val streamHealthy by rememberUpdatedState(
+        paneTerminal?.streaming == true && paneTerminal.error == null && liveSnapshot != null,
+    )
     var gridSelection by remember(agent.key) { mutableStateOf<GridSelection?>(null) }
     var gridSelectionText by remember(agent.key) { mutableStateOf("") }
-    val selectionRows = remember(visibleText, paneTerminal?.liveSnapshot?.revision) {
+    val selectionRows = remember(visibleText, liveSnapshot?.revision) {
         // Copying must read the same source that is painted. A live VT screen must not silently
         // return text from the older polled snapshot.
-        paneTerminal?.liveSnapshot?.lines?.map(::gridRowFromVt)
+        liveSnapshot?.lines?.map(::gridRowFromVt)
             ?: TerminalGrid.parse(visibleText)
     }
     LaunchedEffect(selectionRows.size) {
@@ -578,11 +558,11 @@ fun AgentScreen(
     val liveRevision = liveSnapshot?.revision
     LaunchedEffect(agent.key, liveRevision, detail.text, detail.loadedAt) {
         val revision = liveRevision?.toLong() ?: (detail.loadedAt ?: 0L)
-        val incoming = if (liveText != null) liveText else detail.text
+        val incoming = liveText ?: trimTrailingSpaces(detail.text)
         if (incoming.isNotBlank()) {
             terminalEvent(TerminalEvent.Snapshot(incoming, revision = revision))
         }
-        terminalEvent(TerminalEvent.Connection(connected = detail.hostConnected, streaming = paneLive?.streaming == true, error = detail.error))
+        terminalEvent(TerminalEvent.Connection(connected = detail.hostConnected, streaming = paneTerminal?.streaming == true, error = detail.error))
     }
     LaunchedEffect(agent.key, detail.text, detail.loadedAt) {
         // The first snapshot on re-entry establishes a baseline; display-only changes must not
@@ -642,7 +622,7 @@ fun AgentScreen(
                     else -> 3_000L
                 },
             )
-            if (!currentSending && !currentLoading && !currentPaused) latestRefresh()
+            if (!currentSending && !currentLoading && !currentPaused && !streamHealthy) latestRefresh()
         }
     }
 
@@ -766,7 +746,7 @@ fun AgentScreen(
                         menu = false
                         if (paneControlling) onToggleTakeover(false) else takeoverConfirm = true
                     },
-                    enabled = !readOnly && (paneLive?.streaming == true || paneControlling),
+                    enabled = !readOnly && (paneTerminal?.streaming == true || paneControlling),
                 )
 
                 NeoMenuDivider()
@@ -968,7 +948,7 @@ fun AgentScreen(
                     // to the bottom before the keyboard appeared.
                     paneInputView?.requestInput()
                 }
-                !readOnly && paneLive?.streaming == true -> takeoverConfirm = true
+                !readOnly && paneTerminal?.streaming == true -> takeoverConfirm = true
                 !stickToBottom -> {
                     stickToBottom = true
                     unseenOutput = false
@@ -1089,7 +1069,7 @@ fun AgentScreen(
                             key(view) {
                             TerminalCanvas(
                                 text = visibleText,
-                                snapshot = paneTerminal?.liveSnapshot,
+                                snapshot = liveSnapshot,
                                 // A real pane is 100–230 columns because the host's terminal is wide,
                                 // not because the agent uses them: `pane.read` pads every row out to
                                 // the pane width. Clipping the layout to the ink the agent actually drew
@@ -1183,13 +1163,9 @@ fun AgentScreen(
                                     if (rowsCutRight != right) rowsCutRight = right
                                     if (cutRowsOnScreen != count) cutRowsOnScreen = count
                                 },
-                                // Double tap is Tab, the key a phone keyboard never has. A single tap
-                                // means "type" while we own the input: it raises the IME bridge
-                                // rather than leaving the reader looking at a keyboard-less screen.
-                                onDoubleTap = if (readOnly) null else ({
-                                    terminalEvent(TerminalEvent.Keystroke("	"))
-                                    onSendKeys(listOf("tab"))
-                                }),
+                                // No double-tap Tab: a habitual second tap typed Tab into the agent's
+                                // prompt, and the key bar already has Tab. A single tap means "type"
+                                // while we own the input (see onTap).
                                 // Reading a phone-width screen is the page's default. The agent drew
                                 // its layout for a 230-column host terminal, and reproducing that on a
                                 // 400 dp phone at a legible size is not possible: the choice is panning
@@ -1302,8 +1278,8 @@ fun AgentScreen(
                                         if (paneInputIsPlainText(out)) onTypeIntoPane(out)
                                         else onTypeBytesIntoPane(out.toByteArray(Charsets.UTF_8))
                                     }
-                                    view.applicationCursorKeys = { paneLive?.snapshot?.applicationCursorKeys == true }
-                                    view.bracketedPaste = { paneLive?.snapshot?.bracketedPaste == true }
+                                    view.applicationCursorKeys = { paneTerminal?.liveSnapshot?.applicationCursorKeys == true }
+                                    view.bracketedPaste = { paneTerminal?.liveSnapshot?.bracketedPaste == true }
                                     // A different pane must not inherit the previous pane's shadow
                                     // line or a commit the keyboard queued for it.
                                     if (view.tag != agent.key) {
@@ -1380,7 +1356,7 @@ fun AgentScreen(
             // The key bar is part of the terminal mode, not a switch: in 终端 you are driving a
             // shell, and the keys a shell needs are always the same. In 对话 there is nothing to
             // send keys to, so the bar is simply absent.
-            AnimatedVisibility(view == AgentReading.TERMINAL && paneControlling && !readOnly) {
+            AnimatedVisibility(view == AgentReading.TERMINAL && paneControlling && !readOnly && keyBarRows(typing, compact, composerLines) > 0) {
                 Column {
                     // Same key material as the terminal key bar: NeoKey, not an outlined Material
                     // button, so a thumb learns one key shape across both pages. Two fixed rows
@@ -1398,7 +1374,7 @@ fun AgentScreen(
                         // screen left, and those keys still need a way to reach them without
                         // dismissing the keyboard. Escape and the arrows are the ones a shell needs
                         // while a line is being typed.
-                        (if (typing) {
+                        (if (keyBarRows(typing, compact, composerLines) == 1) {
                             listOf(listOf("Esc" to "__esc", "⇧Tab" to "__shift_tab", "^C" to "__ctrl_c", "⌫" to "__backspace", "↑" to "up", "↓" to "down", "←" to "left", "→" to "right"))
                         } else {
                             listOf(
@@ -1596,7 +1572,8 @@ fun AgentScreen(
                         // composer to one visible line. The terminal layout stays one line because
                         // there the field is a command line, not a message.
                         minLines = 1,
-                        maxLines = 1,
+                        maxLines = composerMaxLines(paneOnly),
+                        onTextLayout = { composerLines = it.lineCount },
                         decorationBox = { inner ->
                             if (detail.draft.isEmpty()) Text(
                                 stringResource(
@@ -1687,7 +1664,7 @@ fun AgentScreen(
             onDismiss = { ctrlSheetOpen = false },
         )
     }
-    if (selecting) SelectionSheet(condenseScreenText(stripAnsi(detail.text)), resetKey = agent.key, onOpenLink = { link ->
+    if (selecting) SelectionSheet(condenseScreenText(stripAnsi(visibleText)), resetKey = agent.key, onOpenLink = { link ->
         openLink(context, link)
     }, onCopy = {
         clipboard.setText(AnnotatedString(it))
@@ -1695,7 +1672,7 @@ fun AgentScreen(
     }, onDismiss = { selecting = false })
     if (commandsOpen) {
         val cli = cliOf(agent.kind)
-        val discovered = remember(detail.text) { discoverCommands(detail.text) }
+        val discovered = remember(visibleText) { discoverCommands(visibleText) }
         CommandSheet(
             cli = cli,
             discovered = discovered,
@@ -2561,7 +2538,7 @@ private fun TerminalHistoryBar(
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 40.dp)
+            .heightIn(min = 48.dp)
             .then(if (actionable) Modifier.clickable(role = Role.Button, onClick = onLoad) else Modifier)
             .padding(horizontal = DsSpace.m),
         horizontalArrangement = Arrangement.Center,
@@ -2640,6 +2617,13 @@ private fun CommandSheet(
                     stringResource(R.string.agent_commands_none),
                     style = DsTypography.body,
                     color = colors.textSoft,
+                )
+                // Next step: the composer is right behind this sheet, so offer to go type there.
+                NeoButton(
+                    label = stringResource(R.string.agent_commands_type_it),
+                    onClick = onDismiss,
+                    tone = NeoButtonTone.Quiet,
+                    modifier = Modifier.padding(top = DsSpace.s),
                 )
             }
             Spacer(Modifier.height(DsSpace.m))
@@ -2735,6 +2719,9 @@ private fun ModeChip(mode: AgentMode) {
  * reset instead of trying to diff against the previous one — a run must never inherit a neighbour's
  * style, and the dump already resets at the start of every line.
  */
+internal fun VtSnapshot.hasInk(): Boolean =
+    lines.any { line -> line.runs.any { it.text.isNotBlank() } }
+
 internal fun paneDumpText(snapshot: VtSnapshot): String {
     // A full-screen program owns the viewport: its grid IS the screen, and the scrollback above it
     // belongs to the shell it replaced.
@@ -2802,3 +2789,17 @@ internal fun drawnColumns(text: String): Int {
     } ?: 0
 }
 
+
+/** Composer height in lines: a chat reply grows to four, a shell command line stays one. */
+internal fun composerMaxLines(paneOnly: Boolean): Int = if (paneOnly) 1 else 4
+
+/**
+ * How many key rows the dock keeps. Two normally, one while the keyboard is up, none on a short
+ * screen once the draft needs three lines: the composer is the thing being typed into and must stay
+ * above the keyboard, so the key bar is what gives way.
+ */
+internal fun keyBarRows(typing: Boolean, compact: Boolean, composerLines: Int): Int = when {
+    !typing -> 2
+    compact && composerLines >= 3 -> 0
+    else -> 1
+}

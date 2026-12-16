@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import dev.herdwatch.terminal.InputOwnership
 import dev.herdwatch.ConnectionService
 import dev.herdwatch.R
 import androidx.lifecycle.Lifecycle
@@ -44,7 +45,6 @@ fun HerdwatchRoot(vm: AppViewModel) {
     val prefs by vm.preferences.collectAsStateWithLifecycle()
     val seen by vm.seenMarks.collectAsStateWithLifecycle()
     val terminal by vm.terminalState.collectAsStateWithLifecycle()
-    val paneLive by vm.paneLive.collectAsStateWithLifecycle()
     val paneTerminal by vm.paneTerminal.collectAsStateWithLifecycle()
     val liveSessions by vm.liveSessionHostIds.collectAsStateWithLifecycle()
     val heldSessions by vm.heldSessions.collectAsStateWithLifecycle()
@@ -309,9 +309,8 @@ fun HerdwatchRoot(vm: AppViewModel) {
                             onStartAgent = ui.detail.agent?.takeIf { !it.hasAgent }?.let { pane ->
                                 { vm.openStartAgent(pane.hostId, pane.paneId) }
                             },
-                            paneLive = paneLive,
                             paneTerminal = paneTerminal,
-                            paneControlling = paneLive?.controlling == true,
+                            paneControlling = paneTerminal?.input?.ownership == InputOwnership.OWNED,
                             onToggleTakeover = vm::setPaneTakeover,
                             onPaneViewport = vm::resizePaneViewport,
                             reading = ui.detail.reading,

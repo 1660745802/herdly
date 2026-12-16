@@ -167,4 +167,28 @@ class TerminalSessionCoreTest {
         core.inputReceipt(TerminalInputReceipt.RemoteEchoed(3L, generation))
         assertTrue(core.state().input.lastReceipt is TerminalInputReceipt.RemoteEchoed)
     }
+
+    @Test
+    fun `deferred live bytes publish one snapshot per flush`() {
+        val core = TerminalSessionCore(cols = 20, rows = 4)
+        core.attach("pane-a")
+        val generation = core.state().generation
+
+        core.onLiveBytes(generation, "a".toByteArray(), deferSnapshot = true)
+        assertNull(core.state().liveSnapshot)
+
+        core.onLiveBytes(generation, "b".toByteArray(), deferSnapshot = true)
+        val flushed = core.flushLive(generation)
+        val snapshot = flushed.liveSnapshot
+        assertNotNull(snapshot)
+        val text = snapshot!!.lines.joinToString("\n") { line ->
+            line.runs.joinToString("") { it.text }.trimEnd()
+        }
+        assertTrue(text.contains("ab"))
+        assertTrue(flushed.source is TerminalSourceState.Live)
+        val revision = snapshot.revision
+
+        val again = core.flushLive(generation)
+        assertEquals(revision, again.liveSnapshot?.revision)
+    }
 }

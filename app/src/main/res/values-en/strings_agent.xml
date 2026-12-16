@@ -148,4 +148,5 @@
     <string name="agent_menu_section_input">Input</string>
     <string name="agent_menu_section_screen">Screen</string>
     <string name="agent_menu_section_agent">Agent</string>
+    <string name="agent_commands_type_it">Type it in the composer</string>
 </resources>

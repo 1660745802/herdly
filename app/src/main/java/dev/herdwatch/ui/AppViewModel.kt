@@ -38,7 +38,6 @@ import dev.herdwatch.model.HostConfig
 import dev.herdwatch.model.Screen
 import dev.herdwatch.ssh.HerdrRpcException
 import dev.herdwatch.ssh.PaneStream
-import dev.herdwatch.ssh.PaneStreamState
 import dev.herdwatch.ssh.PaneTransportEvent
 import dev.herdwatch.terminal.FollowIntent
 import dev.herdwatch.terminal.InputOwnership
@@ -211,6 +210,16 @@ data class UpdateUi(
 /** Agent detail always asks for the widest recent snapshot once; the bridge has no paging. */
 private const val PANE_READ_LINES = 3000
 
+/** How long the bridge may stay down before the pane stream is dropped with it. */
+internal const val BRIDGE_GRACE_MILLIS = 5_000L
+
+internal const val PANE_FRAME_MILLIS = 33L
+internal const val PANE_STREAM_RETRY_CAP_MILLIS = 30_000L
+
+/** Backoff before redialling a dead pane stream: 1 s, 2 s, 4 s ... capped at 30 s. */
+internal fun paneStreamRetryDelayMillis(failures: Int): Long =
+    (1_000L shl failures.coerceIn(0, 5)).coerceAtMost(PANE_STREAM_RETRY_CAP_MILLIS)
+
 /** Monotonic id for local sends; only used to key list items. */
 private var nextSendId: Long = 1
 
@@ -290,9 +299,8 @@ class AppViewModel(
     /**
      * Long-term terminal state for the pane page.
      *
-     * Unlike [paneLive], this is driven by raw PTY bytes. The old rendered snapshot flow remains
-     * temporarily available while AgentScreen is migrated, but terminal semantics live here now and
-     * are interpreted exactly once by VtScreen inside TerminalSessionCore.
+     * Driven by raw PTY bytes: terminal semantics live here and are interpreted exactly once by
+     * VtScreen inside TerminalSessionCore.
      */
     private val paneTerminalCore = TerminalSessionCore()
     private val _paneTerminal = MutableStateFlow<TerminalCoreState?>(null)
@@ -300,17 +308,6 @@ class AppViewModel(
     private var paneTerminalJob: Job? = null
     /** App-local generation; transport generations restart when a new PaneStream instance is built. */
     private var paneTerminalGeneration = 0L
-
-    /**
-     * Live frames for the pane page, or null while it reads the polled snapshot.
-     *
-     * Read-only on purpose: `observe` cannot type into a session the desktop client may be driving.
-     * Polling keeps running beside it, because the bridge snapshot is still what approvals are
-     * judged on — a live picture must never become the evidence for a decision.
-     */
-    val paneLive: StateFlow<PaneStreamState?> = paneStream
-        .flatMapLatest { stream -> stream?.state ?: flowOf(null) }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     /**
      * Opt-in input ownership for the pane page.
@@ -337,22 +334,38 @@ class AppViewModel(
      */
     fun resizePaneViewport(cols: Int, rows: Int) {
         paneViewport = cols to rows
-        paneStream.value?.takeIf { it.controls }?.resizeViewport(cols, rows)
+        val stream = paneStream.value?.takeIf { it.controls } ?: return
+        viewModelScope.launch { stream.resizeViewport(cols, rows) }
     }
 
     fun setPaneTakeover(on: Boolean) {
         if (takeoverRequested.value == on) return
-        takeoverRequested.value = on
-        val agent = _ui.value.detail.agent ?: return
-        // Re-dial: the stream's mode is part of its command line, not something it can switch.
-        restartPaneStream(agent)
+        val agent = _ui.value.detail.agent
+        if (agent == null) {
+            takeoverRequested.value = false
+            return
+        }
+        // Re-dial: the stream's mode is part of its command line, not something it can switch. This
+        // is the only caller that may dial with takeover: it follows an explicit confirmation.
+        restartPaneStream(agent, takeover = on)
     }
+
+    /** Watches the running stream: fits the viewport once it owns input, restarts it when it dies. */
+    private var streamJob: Job? = null
+
+    /** Fires [BRIDGE_GRACE_MILLIS] after the bridge went down; cancelled when it comes back. */
+    private var bridgeDownJob: Job? = null
+
+    /** Consecutive streams that died without ever streaming: the exponent of the restart backoff. */
+    private var streamFailures = 0
 
     /**
      * Starts streaming only when the host is actually connected: the stream dials its own exec
      * channel, so opening one while the bridge is down would just fail and fall back immediately.
      */
-    private fun startPaneStream(agent: Agent) {
+    private fun startPaneStream(agent: Agent, takeover: Boolean = false) {
+        // One stream per page. A dead one is not replaced here but by [watchForDeath], which
+        // paces the redial; redialling on every bridge emission would hammer a failing host.
         if (paneStream.value != null) return
         val runtime = _ui.value.repo.hosts
             .firstOrNull { it.host.id == agent.hostId && it.conn == ConnState.Connected }
@@ -368,12 +381,19 @@ class AppViewModel(
             scope = viewModelScope,
             config = runtime.host,
             paneId = agent.paneId,
-            control = takeoverRequested.value,
-            takeover = takeoverRequested.value,
+            control = takeover,
+            takeover = takeover,
         )
+        takeoverRequested.value = takeover
         paneStream.value = stream
         paneTerminalJob?.cancel()
         paneTerminalJob = viewModelScope.launch {
+            launch {
+                while (isActive) {
+                    delay(PANE_FRAME_MILLIS)
+                    _paneTerminal.value = paneTerminalCore.flushLive(terminalGeneration)
+                }
+            }
             stream.events.collect { event ->
                 // This collector belongs to exactly one PaneStream instance. Its local generation is
                 // intentionally translated to the app-wide generation established above.
@@ -382,7 +402,11 @@ class AppViewModel(
                         if (event.cols != null && event.rows != null) {
                             paneTerminalCore.resize(event.cols, event.rows)
                         }
-                        paneTerminalCore.onLiveBytes(terminalGeneration, event.bytes)
+                        paneTerminalCore.onLiveBytes(
+                            generation = terminalGeneration,
+                            bytes = event.bytes,
+                            deferSnapshot = true,
+                        )
                     }
 
                     is PaneTransportEvent.Connection -> paneTerminalCore.setConnection(
@@ -403,13 +427,45 @@ class AppViewModel(
         // The page measured its grid before the stream existed, and the layout does not change when
         // ownership does: without this the phone would own the keyboard and still draw the desktop's
         // width until the reader rotated the screen.
-        viewModelScope.launch {
-            stream.state.first { it.controlling }
-            paneViewport?.let { (cols, rows) -> stream.resizeViewport(cols, rows) }
+        streamJob = viewModelScope.launch {
+            launch {
+                stream.state.first { it.controlling }
+                paneViewport?.let { (cols, rows) -> stream.resizeViewport(cols, rows) }
+            }
+            launch { stream.state.first { it.streaming }; streamFailures = 0 }
+            watchForDeath(stream, agent.key)
+        }
+    }
+
+    /**
+     * Brings a dead stream back without the user leaving the page.
+     *
+     * The stream has its own SSH connection, so a network blip kills it while the bridge may stay
+     * up and emit nothing. Retries back off to [PANE_STREAM_RETRY_CAP_MILLIS]; a host that cannot
+     * stream at all (`unsupported`) is left to polling.
+     */
+    private suspend fun watchForDeath(stream: PaneStream, agentKey: String) {
+        while (true) {
+            val dead = stream.state.first { !it.connecting && !it.streaming }
+            if (dead.unsupported) return
+            delay(paneStreamRetryDelayMillis(streamFailures++))
+            if (paneStream.value !== stream) return
+            val agent = _ui.value.detail.agent
+                ?.takeIf { it.key == agentKey && _ui.value.screen is Screen.Detail }
+                ?: return
+            if (!connected(agent)) continue
+            // Cancels this very job; nothing below suspends, so the new stream is installed first.
+            stopPaneStream()
+            startPaneStream(agent)
+            return
         }
     }
 
     private fun stopPaneStream() {
+        streamJob?.cancel()
+        streamJob = null
+        bridgeDownJob?.cancel()
+        bridgeDownJob = null
         paneTerminalJob?.cancel()
         paneTerminalJob = null
         // A controller that vanishes without `terminal.release` leaves the pane owned by a dead
@@ -419,9 +475,9 @@ class AppViewModel(
         _paneTerminal.value = null
     }
 
-    private fun restartPaneStream(agent: Agent) {
+    private fun restartPaneStream(agent: Agent, takeover: Boolean = false) {
         stopPaneStream()
-        startPaneStream(agent)
+        startPaneStream(agent, takeover)
     }
 
     /** The session this page is driving, if there is one. */
@@ -524,6 +580,9 @@ class AppViewModel(
         pageGeneration++
         readGeneration++
         loadJob?.cancel()
+        // Consent to take the keyboard was for the pane that was on screen.
+        takeoverRequested.value = false
+        streamFailures = 0
         // Leaving the page ends the observer. Leaving it open in the background would hold an exec
         // channel and a second SSH connection for a screen nobody is looking at.
         stopPaneStream()
@@ -533,6 +592,16 @@ class AppViewModel(
     }
 
     init {
+        // Opening a fourth shell closes one; say which, or it looks like the connection died.
+        viewModelScope.launch {
+            sessions.evicted.collect { hostId ->
+                if (hostId == null) return@collect
+                val name = repository.state.value.hosts.firstOrNull { it.host.id == hostId }?.host?.label
+                    ?.takeIf { it.isNotBlank() } ?: hostId
+                say(Str.get(R.string.vm_session_evicted, name))
+                sessions.clearEvicted()
+            }
+        }
         viewModelScope.launch {
             repository.state.collect { repo ->
                 var reload: Agent? = null
@@ -570,7 +639,22 @@ class AppViewModel(
                 // The stream needs the connection, not the page: a reconnect starts it, and a lost
                 // transport ends it (the page then shows the polled snapshot, which knows why).
                 val shown = _ui.value.detail.agent.takeIf { _ui.value.screen is Screen.Detail }
-                if (shown == null || !connected(shown, repo)) stopPaneStream() else startPaneStream(shown)
+                if (shown == null) {
+                    stopPaneStream()
+                } else if (connected(shown, repo)) {
+                    bridgeDownJob?.cancel()
+                    bridgeDownJob = null
+                    startPaneStream(shown)
+                } else if (bridgeDownJob == null && paneStream.value != null) {
+                    bridgeDownJob = viewModelScope.launch {
+                        delay(BRIDGE_GRACE_MILLIS)
+                        val current = _ui.value.detail.agent
+                        if (current == null || _ui.value.screen !is Screen.Detail || !connected(current)) {
+                            stopPaneStream()
+                        }
+                        bridgeDownJob = null
+                    }
+                }
                 pendingPane?.let { (hostId, paneId) ->
                     if (repo.hosts.any { it.host.id == hostId }) {
                         pendingPane = null
@@ -1773,7 +1857,7 @@ class AppViewModel(
         paneTerminalCore.setOwnership(InputOwnership.OWNED)
         _paneTerminal.value = paneTerminalCore.state()
         paneStream.value?.takeIf { it.controls }?.let { stream ->
-            stream.typeBytes(keyBytes(capturedKeys))
+            sendViaStream(Str.get(R.string.vm_label_keys), stream) { it.typeBytes(keyBytes(capturedKeys)) }
             return
         }
         sendManual(Str.get(R.string.vm_label_keys), rpc = { repository.sendKeys(it, capturedKeys) })
@@ -1828,7 +1912,7 @@ class AppViewModel(
         if (text.isEmpty()) return
         paneTerminalCore.setOwnership(InputOwnership.OWNED)
         _paneTerminal.value = paneTerminalCore.state()
-        paneStream.value?.takeIf { it.controls }?.typeText(text)
+        typeLive { it.typeText(text) }
     }
 
     /** Control bytes from the IME bridge (DEL, arrows, Enter). No draft, no operation record. */
@@ -1836,7 +1920,71 @@ class AppViewModel(
         if (bytes.isEmpty()) return
         paneTerminalCore.setOwnership(InputOwnership.OWNED)
         _paneTerminal.value = paneTerminalCore.state()
-        paneStream.value?.takeIf { it.controls }?.typeBytes(bytes)
+        typeLive { it.typeBytes(bytes) }
+    }
+
+    /**
+     * Keystrokes into a controlled pane, one launch each so their order is the order they were typed.
+     *
+     * Not an operation (that would flag the screen stale and drop the next key), but the same gate:
+     * nothing is typed while a write is unconfirmed, the host is down, or an approval we already sent
+     * is waiting for the user to verify it. A write that did not reach the pane says so.
+     */
+    private fun typeLive(write: suspend (PaneStream) -> Boolean) {
+        val page = ticket() ?: return
+        val stream = paneStream.value?.takeIf { it.controls } ?: return
+        if (!decorate(_ui.value.detail).canSend) return
+        viewModelScope.launch {
+            if (!write(stream) && matches(page)) {
+                updateDetail(page) {
+                    it.copy(error = Str.get(R.string.vm_send_not_sent, Str.get(R.string.vm_label_keys), streamFailure(stream)), errorSticky = false)
+                }
+            }
+        }
+    }
+
+    private fun streamFailure(stream: PaneStream): String =
+        stream.state.value.error ?: Str.get(R.string.terminal_connection_lost)
+
+    /**
+     * Sends through our own control stream with the same gate as [sendManual]: the page must be
+     * connected and idle, the operation is recorded, and a write that did not reach the pane is
+     * reported as not sent instead of silently succeeding.
+     */
+    private fun sendViaStream(
+        label: String,
+        stream: PaneStream,
+        onWritten: () -> Unit = {},
+        write: suspend (PaneStream) -> Boolean,
+    ) {
+        val page = ticket() ?: return
+        val agent = _ui.value.detail.agent ?: return
+        val operation = beginOperation(agent) ?: return
+        viewModelScope.launch {
+            var written = false
+            var notice = Str.get(R.string.vm_send_cancelled, label)
+            try {
+                currentCoroutineContext().ensureActive()
+                if (!matches(page) || !connected(agent)) return@launch
+                written = write(stream)
+                if (written) {
+                    notice = ""
+                    onWritten()
+                } else {
+                    notice = Str.get(R.string.vm_send_not_sent, label, streamFailure(stream))
+                }
+            } catch (cancelled: CancellationException) {
+                notice = Str.get(R.string.vm_send_interrupted, label)
+                throw cancelled
+            } finally {
+                finishOperation(agent, operation, notice, false)
+            }
+            // The write is confirmed, so the quiet re-read refreshes the evidence the page shows.
+            if (written && matches(page) && foreground) {
+                delay(140)
+                if (matches(page) && foreground) loadPane(agent, quiet = true)
+            }
+        }
     }
 
     /** Terminal input for a pane: literal text into the PTY, no agent interpretation. */
@@ -1848,12 +1996,16 @@ class AppViewModel(
         // Our own control stream owns the pane: type straight into the PTY and skip the bridge, so
         // the pane sees one writer and the echo comes back on the stream we are drawing.
         paneStream.value?.takeIf { it.controls }?.let { stream ->
-            stream.typeText(value)
-            if (submit) stream.typeBytes(byteArrayOf(13))
+            // The draft stays until the line really reached the pane: a failed send keeps the text.
             operations.setDraft(agent.key, text)
             syncOperation(agent.key)
-            operations.clearDraft(agent.key, operations.draft(agent.key))
-            syncOperation(agent.key)
+            val captured = operations.draft(agent.key)
+            sendViaStream(Str.get(R.string.vm_label_input), stream, onWritten = {
+                if (operations.draft(agent.key) == captured) operations.clearDraft(agent.key, captured)
+                syncOperation(agent.key)
+            }) {
+                it.typeText(value) && (!submit || it.typeBytes(byteArrayOf(13)))
+            }
             return
         }
         // A newline inside `text` is not Enter: `pane.send_input` types the characters and drops the
@@ -1884,7 +2036,7 @@ class AppViewModel(
         // While we own the pane the bytes go down the control channel like every other keystroke;
         // routing them through the bridge as well would give the pane two writers.
         paneStream.value?.takeIf { it.controls }?.let { stream ->
-            stream.typeBytes(bytes.toByteArray(Charsets.UTF_8))
+            sendViaStream(Str.get(R.string.vm_label_keys), stream) { it.typeBytes(bytes.toByteArray(Charsets.UTF_8)) }
             return
         }
         sendManual(Str.get(R.string.vm_label_keys), rpc = { repository.sendInput(it, bytes, emptyList()) })

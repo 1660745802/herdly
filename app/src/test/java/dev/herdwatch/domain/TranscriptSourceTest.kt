@@ -44,6 +44,8 @@ class TranscriptSourceTest {
         // earlier expectation here was my guess, not its behaviour.
         assertEquals("-srv-sample_project", TranscriptSource.slugFor("/srv/sample_project"))
         assertEquals("-opt-demo-app", TranscriptSource.slugFor("/opt/demo/app/"))
+        assertEquals("-opt-demo-app-1-2", TranscriptSource.slugFor("/opt/demo.app.1.2"))
+        assertEquals("-data-performance-test", TranscriptSource.slugForDots("/data/performance_test"))
         // A slug is a directory name, so it must not smuggle a separator back in.
         val awkward = TranscriptSource.slugFor("/media/sf robot/x (1)")
         assertFalse(awkward, awkward.contains('/'))

@@ -24,6 +24,7 @@ class TerminalSessionCore(
     private var rows = rows.coerceAtLeast(1)
     private var screen = VtScreen(cols = this.cols, rows = this.rows, maxScrollback = maxScrollback)
     private var state = TerminalCoreState()
+    private var liveDirty = false
 
     fun state(): TerminalCoreState = state
 
@@ -36,6 +37,7 @@ class TerminalSessionCore(
         // buffer would let the first bytes from a reconnected pane append to the dead connection's
         // screen, even when the pane key itself did not change.
         screen = VtScreen(cols = cols, rows = rows, maxScrollback = maxScrollback)
+        liveDirty = false
         state = TerminalCoreState(
             paneKey = paneKey,
             generation = generation,
@@ -67,11 +69,17 @@ class TerminalSessionCore(
     }
 
     fun resize(cols: Int, rows: Int): TerminalCoreState {
-        this.cols = cols.coerceAtLeast(1)
-        this.rows = rows.coerceAtLeast(1)
+        val nextCols = cols.coerceAtLeast(1)
+        val nextRows = rows.coerceAtLeast(1)
+        if (nextCols == this.cols && nextRows == this.rows) return state
+        this.cols = nextCols
+        this.rows = nextRows
         screen.resize(this.cols, this.rows)
         val snapshot = state.liveSnapshot?.let { screen.snapshot() }
-        if (snapshot != null) state = state.copy(liveSnapshot = snapshot)
+        if (snapshot != null) {
+            liveDirty = false
+            state = state.copy(liveSnapshot = snapshot)
+        }
         return state
     }
 
@@ -80,19 +88,51 @@ class TerminalSessionCore(
      *
      * A late frame from an older connection is ignored before it can mutate the screen.
      */
-    fun onLiveBytes(generation: Long, bytes: ByteArray): TerminalCoreState {
+    fun onLiveBytes(generation: Long, bytes: ByteArray): TerminalCoreState =
+        onLiveBytes(generation, bytes, deferSnapshot = false)
+
+    /**
+     * Feeds raw bytes now and leaves the snapshot for [flushLive].
+     *
+     * Pane frames arrive at PTY speed while the page paints ~30 times a second, so the caller can
+     * coalesce many chunks into one snapshot without ever losing or reordering bytes.
+     */
+    fun onLiveBytes(
+        generation: Long,
+        bytes: ByteArray,
+        deferSnapshot: Boolean,
+    ): TerminalCoreState {
         if (generation != state.generation || bytes.isEmpty()) return state
         screen.feed(bytes)
-        val snapshot = screen.snapshot()
+        liveDirty = true
         val unseen = if (state.viewport.followIntent == FollowIntent.FOLLOWING) {
             0
         } else {
             (state.viewport.unseenOutput + 1).coerceAtMost(Int.MAX_VALUE)
         }
-        state = state.copy(
+        if (deferSnapshot) {
+            state = state.copy(
+                viewport = state.viewport.copy(unseenOutput = unseen),
+                error = null,
+            )
+            return state
+        }
+        return publishLive(state, unseen)
+    }
+
+    /** Publishes the coalesced live snapshot, if newer bytes arrived since the last flush. */
+    fun flushLive(generation: Long): TerminalCoreState {
+        if (generation != state.generation || !liveDirty) return state
+        return publishLive(state, state.viewport.unseenOutput)
+    }
+
+    private fun publishLive(base: TerminalCoreState, unseen: Int): TerminalCoreState {
+        liveDirty = false
+        val snapshot = screen.snapshot()
+        state = base.copy(
             liveSnapshot = snapshot,
             source = TerminalSourceState.Live(snapshot.revision),
-            viewport = state.viewport.copy(unseenOutput = unseen),
+            viewport = base.viewport.copy(unseenOutput = unseen),
             error = null,
         )
         return state

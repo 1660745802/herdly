@@ -64,6 +64,10 @@ class ConnectionService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // A timeout stops the keep-alive but the system may start this same instance again. The
+        // stop flag belongs to that previous life, so a new start must clear it or every update
+        // below stays permanently suppressed.
+        stopped = false
         // Promote immediately with the current state: several OEMs kill a service that takes too
         // long to call startForeground after being started.
         ServiceCompat.startForeground(

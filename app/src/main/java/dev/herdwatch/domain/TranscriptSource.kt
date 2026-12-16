@@ -58,10 +58,13 @@ object TranscriptSource {
      * search behind it is what makes the lookup correct when the guess misses.
      */
     internal fun slugFor(cwd: String): String =
-        cwd.trimEnd('/').replace('/', '-').let { if (it.startsWith("-")) it else "-$it" }
+        cwd.trimEnd('/')
+            .replace('/', '-')
+            .replace('.', '-')
+            .let { if (it.startsWith("-")) it else "-$it" }
 
     /**
-     * The other spelling of a project directory: path separators flattened, dots kept.
+     * The other spelling of a project directory: dots kept, underscores flattened.
      *
      * Observed live on a real host (2026-12-14): `~/.claude/projects` held `-data-performance-test`,
      * while this file's guess was `-data-performance_test`. A single underscore in the path was
@@ -71,7 +74,10 @@ object TranscriptSource {
      * authority, and the guesses only exist to answer without it.
      */
     internal fun slugForDots(cwd: String): String =
-        cwd.trimEnd('/').replace('/', '-').let { if (it.startsWith("-")) it else "-$it" }
+        cwd.trimEnd('/')
+            .replace('/', '-')
+            .replace('_', '-')
+            .let { if (it.startsWith("-")) it else "-$it" }
 
     /** Local command line: prints the newest log for a CLI whose layout is best found by search. */
     fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
