@@ -4,7 +4,18 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.animation.core.AnimationState
+import androidx.compose.animation.core.animateDecay
+import androidx.compose.animation.splineBasedDecay
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.verticalDrag
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -351,15 +362,49 @@ internal fun TerminalCanvas(
         val dragModifier = if (onScrollRows != null) {
             Modifier.pointerInput(metrics) {
                 val rowPx = metrics.rowHeight
-                var startRows = currentScrollRows.toInt()
-                detectVerticalDragGestures(
-                    onDragStart = { startRows = currentScrollRows.toInt() },
-                ) { change, dragAmount ->
-                    change.consume()
-                    currentOnScrollRows?.invoke(
-                        (startRows - (dragAmount * 20f) / rowPx)
-                            .coerceIn(0f, currentMaxScrollRows),
-                    )
+                val decay = splineBasedDecay<Float>(this)
+                coroutineScope {
+                    var fling: Job? = null
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        fling?.cancel()
+                        val tracker = VelocityTracker()
+                        tracker.addPosition(down.uptimeMillis, down.position)
+                        // The finger's own distance, one row per row of height: the previous
+                        // `* 20f` multiplier made the content run away from the thumb.
+                        var pos = currentScrollRows
+                        var dragged = false
+                        val slop = awaitVerticalTouchSlopOrCancellation(down.id) { change, over ->
+                            change.consume()
+                            pos = (pos - over / rowPx).coerceIn(0f, currentMaxScrollRows)
+                            currentOnScrollRows?.invoke(pos)
+                            dragged = true
+                        }
+                        if (slop != null && dragged) {
+                            tracker.addPosition(slop.uptimeMillis, slop.position)
+                            val finished = verticalDrag(slop.id) { change ->
+                                change.consume()
+                                tracker.addPosition(change.uptimeMillis, change.position)
+                                pos = (pos - change.positionChange().y / rowPx).coerceIn(0f, currentMaxScrollRows)
+                                currentOnScrollRows?.invoke(pos)
+                            }
+                            if (finished) {
+                                val v = -tracker.calculateVelocity().y
+                                if (kotlin.math.abs(v) > 200f) {
+                                    fling = launch {
+                                        var last = 0f
+                                        AnimationState(initialValue = 0f, initialVelocity = v).animateDecay(decay) {
+                                            val delta = (value - last) / rowPx
+                                            last = value
+                                            pos = (pos + delta).coerceIn(0f, currentMaxScrollRows)
+                                            currentOnScrollRows?.invoke(pos)
+                                            if (pos <= 0f || pos >= currentMaxScrollRows) cancelAnimation()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         } else {
@@ -369,8 +414,8 @@ internal fun TerminalCanvas(
             Modifier.pointerInput(metrics) {
                 detectTapGestures(
                     onTap = { offset ->
-                        val col = (offset.x / metrics.cellWidth).toInt()
-                        val row = (offset.y / metrics.rowHeight).toInt() + currentScrollRows.toInt()
+                        val col = ((offset.x + hScroll.value) / metrics.cellWidth).toInt()
+                        val row = (offset.y / metrics.rowHeight + currentScrollRows).toInt()
                         currentOnTap?.invoke(col.coerceAtLeast(0), row.coerceAtLeast(0))
                     },
                     onDoubleTap = { currentOnDoubleTap?.invoke() },
@@ -386,8 +431,8 @@ internal fun TerminalCanvas(
         val selectModifier = if (onLongPress != null) {
             Modifier.pointerInput(metrics) {
                 fun cellAt(offset: Offset): Pair<Int, Int> {
-                    val col = (offset.x / metrics.cellWidth).toInt()
-                    val row = (offset.y / metrics.rowHeight).toInt() + currentScrollRows.toInt()
+                    val col = ((offset.x + hScroll.value) / metrics.cellWidth).toInt()
+                    val row = (offset.y / metrics.rowHeight + currentScrollRows).toInt()
                     return col.coerceAtLeast(0) to row.coerceAtLeast(0)
                 }
                 detectDragGesturesAfterLongPress(

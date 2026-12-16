@@ -22,6 +22,7 @@ import dev.herdwatch.domain.ApprovalEvidence
 import dev.herdwatch.domain.ApprovalPolicy
 import dev.herdwatch.domain.OperationState
 import dev.herdwatch.domain.Transcript
+import dev.herdwatch.domain.PaneHistory
 import dev.herdwatch.domain.TranscriptSource
 import dev.herdwatch.domain.PageTicket
 import dev.herdwatch.domain.operationRpc
@@ -235,7 +236,7 @@ private var nextSendId: Long = 1
  * Only an overflow guard remains, plus the natural stopping points: `truncated = false` (the host
  * has nothing older) and a failed read (the retry row appears and the reader decides).
  */
-private const val MAX_HISTORY_LINES = 1_000_000
+private const val MAX_HISTORY_LINES = 12_000
 
 /** The widest a conversation read may grow. A log this big is not a conversation to scroll. */
 private const val MAX_TRANSCRIPT_BYTES = 16 * 1024 * 1024
@@ -419,6 +420,7 @@ class AppViewModel(
 
                     is PaneTransportEvent.Ownership -> paneTerminalCore.setOwnership(
                         ownership = if (event.controlling) InputOwnership.OWNED else InputOwnership.OBSERVE_ONLY,
+                        generation = terminalGeneration,
                     )
                 }
                 _paneTerminal.value = next
@@ -484,6 +486,7 @@ class AppViewModel(
     private fun terminalController(): TerminalController? = terminalHostId.value?.let { sessions.controller(it) }
 
     private var loadJob: Job? = null
+    private var loadIsHistory = false
     private var transcriptJob: Job? = null
     private var pageGeneration = 0L
     private var readGeneration = 0L
@@ -1013,8 +1016,10 @@ class AppViewModel(
      * throws away every other host's pin too — a bad trade for a single reinstalled machine.
      */
     fun trustNewFingerprint(hostId: String, fingerprint: String) {
-        runCatching { repository.trustNewFingerprint(hostId, fingerprint) }.onFailure { error ->
-            _ui.update { it.copy(message = error.message ?: Str.get(R.string.vm_trust_failed)) }
+        viewModelScope.launch {
+            runCatching { repository.trustNewFingerprint(hostId, fingerprint) }.onFailure { error ->
+                _ui.update { it.copy(message = error.message ?: Str.get(R.string.vm_trust_failed)) }
+            }
         }
     }
 
@@ -1380,7 +1385,11 @@ class AppViewModel(
         if (detail.reading == AgentReading.CHAT && detail.transcript != null &&
             !detail.transcriptLoading && !detail.readingPaused && !detail.sending
         ) {
-            loadTranscript()
+            // A finished agent writes nothing: re-reading up to 16 MB over SSH every tick for a
+            // log that cannot have changed is pure cost. A live one is read every tick.
+            val live = agent.status == AgentStatus.WORKING || agent.status == AgentStatus.WAITING
+            val idleFor = System.currentTimeMillis() - detail.transcriptReadAt
+            if (live || idleFor > 30_000L) loadTranscript()
         }
     }
 
@@ -1412,6 +1421,10 @@ class AppViewModel(
         requestedLines: Int = PANE_READ_LINES,
     ) {
         if (!matches(page)) return
+        // A quiet poll only carries the tail, so fold it into the wider history already on the
+        // page instead of replacing it. The fresh tail still wins wherever the two overlap.
+        val previousText = if (_ui.value.detail.agent?.key == page.agentKey) _ui.value.detail.text else ""
+        val mergedText = PaneHistory.merge(previousText, pane.text)
         // Host-rendered reads remain a history/fallback window. They never enter VtScreen, but the
         // core records the replacement and its fingerprint so viewport decisions have one owner.
         if (paneTerminalCore.state().paneKey == page.agentKey) {
@@ -1426,9 +1439,9 @@ class AppViewModel(
         }
         operations.observe(page.agentKey, ApprovalPolicy.evidence(pane))
         updateDetail(page) { current ->
-            val changed = current.text != pane.text
-            reconcileSent(current, pane.text).copy(
-                text = pane.text,
+            val changed = current.text != mergedText
+            reconcileSent(current, mergedText).copy(
+                text = mergedText,
                 textChangedAt = if (changed || current.textChangedAt == 0L) System.currentTimeMillis() else current.textChangedAt,
                 revisionChangedAt = if (pane.revision != current.revision || current.revisionChangedAt == 0L) {
                     System.currentTimeMillis()
@@ -1546,6 +1559,7 @@ class AppViewModel(
         val lines = if (history) _ui.value.detail.historyLines else PANE_READ_LINES
         val request = ++readGeneration
         loadJob?.cancel()
+        loadIsHistory = history
         updateDetail(page) {
             val keep = quiet && it.errorSticky
             it.copy(loading = !quiet, error = if (keep) it.error else null, errorSticky = keep)
@@ -1657,6 +1671,8 @@ class AppViewModel(
         if (detail.sending) return
         if (!force && (detail.loading || detail.historyFailed)) return
         if (!force && detail.historyEnded) return
+        // Another trigger while a wider read is in flight would cancel it and double the request again.
+        if (!force && loadIsHistory && loadJob?.isActive == true) return
         if (force) return retryWiderHistory(agent, detail)
         // Nothing older to fetch only when the host returned LESS than we asked for. A full-width
         // answer with no truncation flag can equally mean the host stopped at its own cap.
@@ -2001,7 +2017,14 @@ class AppViewModel(
                 if (operations.draft(agent.key) == captured) operations.clearDraft(agent.key, captured)
                 syncOperation(agent.key)
             }) {
-                it.typeText(value) && (!submit || it.typeBytes(byteArrayOf(13)))
+                if (submit) {
+                    // One control line for text + Enter: a split write could type the text and
+                    // then fail on Enter, leaving the app claiming nothing was sent while the
+                    // command already sits on the prompt.
+                    it.typeBytes(value.toByteArray(Charsets.UTF_8) + byteArrayOf(13))
+                } else {
+                    it.typeText(value)
+                }
             }
             return
         }

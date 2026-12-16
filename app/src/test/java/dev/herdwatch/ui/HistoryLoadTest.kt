@@ -279,4 +279,47 @@ class HistoryLoadTest {
             Dispatchers.resetMain()
         }
     }
+    @Test
+    fun `a quiet poll keeps the wider history on screen`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val models = ViewModelStore()
+        try {
+            val host = HostConfig("h", "local", "localhost", user = "test", fingerprint = "SHA256:test")
+            val agent = agent()
+            val prefs = RepositoryPreferences().apply { store.save(listOf(host)) }
+            val base = FakeHostConnection(host, Snapshot("test", 1, listOf(agent), HerdStructure()))
+            var total = 6000
+            val client = object : HostConnection by base {
+                override suspend fun readPane(paneId: String, lines: Int, source: String): PaneText {
+                    val all = (0 until total).map { "line $it" }
+                    return PaneText(all.takeLast(lines).joinToString("\n"), total.toLong(), total > lines)
+                }
+            }
+            val repo = HerdRepository(prefs.store, { client }, backgroundScope, dispatcher)
+            val vm = AppViewModel(repo, PreferencesStore.inMemory())
+            models.put("vm", vm)
+            runCurrent()
+            vm.openAgent(agent)
+            runCurrent()
+            vm.loadMoreHistory()
+            runCurrent()
+            assertEquals(6000, vm.ui.value.detail.text.lines().size)
+            // The next quiet poll is only a 3000-line tail, but the rows above it stay.
+            vm.refreshPaneQuietly()
+            runCurrent()
+            assertEquals(6000, vm.ui.value.detail.text.lines().size)
+            assertEquals("line 0", vm.ui.value.detail.text.lines().first())
+            // New output moves the tail window forward; it is appended to the kept history.
+            total = 6005
+            vm.refreshPaneQuietly()
+            runCurrent()
+            assertEquals(6005, vm.ui.value.detail.text.lines().size)
+            assertEquals("line 6004", vm.ui.value.detail.text.lines().last())
+        } finally {
+            models.clear()
+            Dispatchers.resetMain()
+        }
+    }
+
 }

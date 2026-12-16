@@ -14,6 +14,8 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -190,12 +192,15 @@ private fun ReadingSelector(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                     ) { onSelect(reading) }
+                    // The "words over there" dot is painted over the corner, never laid out: a dot
+                    // that took width made the control resize every time the chat gained a turn.
+                    .drawBehind {
+                        if (dot && reading == AgentReading.CHAT && !active) {
+                            drawCircle(colors.accent, radius = 2.5.dp.toPx(), center = Offset(size.width - 8.dp.toPx(), 8.dp.toPx()))
+                        }
+                    }
                     .padding(horizontal = DsSpace.m, vertical = 7.dp),
             ) {
-                if (dot && reading == AgentReading.CHAT && !active) {
-                    Box(Modifier.size(5.dp).background(colors.accent, CircleShape))
-                    Spacer(Modifier.width(5.dp))
-                }
                 Text(
                     text = stringResource(reading.label),
                     style = TextStyle(
@@ -518,8 +523,11 @@ fun AgentScreen(
     // The transport speaks exactly one language to this page now: a snapshot with a revision.
     // Live frames and polled reads are both just newer or older content, and the reducer decides.
     val liveRevision = liveSnapshot?.revision
+    var snapshotSeq by remember(agent.key) { mutableLongStateOf(0L) }
     LaunchedEffect(agent.key, liveRevision, detail.text, detail.loadedAt) {
-        val revision = liveRevision?.toLong() ?: (detail.loadedAt ?: 0L)
+        // Live frames count from zero and polled reads carry epoch millis, so comparing them
+        // would let one poll lock every later live frame out. Arrival order is the order here.
+        val revision = ++snapshotSeq
         val incoming = liveText ?: trimTrailingSpaces(detail.text)
         if (incoming.isNotBlank()) {
             terminalEvent(TerminalEvent.Snapshot(incoming, revision = revision))
@@ -917,13 +925,6 @@ fun AgentScreen(
                 }
             }
         }
-        // The 回到底部 pill floats over the grid rather than beside it, so the grid reserves a
-        // lane for it only while it is showing. Following the tail drops that lane to zero — and
-        // the composer sits below this Box, so a page that followed the tail put its newest line
-        // flush against the input field, reading as if the output had been cut off. The lane is
-        // therefore padded by the canvas itself as bottom padding on the scroll content, which
-        // keeps the last line whole without shrinking the viewport's row count.
-        val chipLane = if (stickToBottom) 0.dp else 56.dp
         // Two readings of one pane, one at a time. This row costs 36dp of the grid, which is the
         // price of the conversation being reachable at all: a menu item three taps deep was never
         // going to be found, and the row is what makes the page feel like one product instead of a
@@ -939,7 +940,9 @@ fun AgentScreen(
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = DsSpace.l, vertical = DsSpace.xs),
+                .padding(horizontal = DsSpace.l, vertical = DsSpace.xs)
+                // Both readings share one row height, so the selector does not move on a switch.
+                .heightIn(min = 48.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             ReadingSelector(
@@ -1065,7 +1068,6 @@ fun AgentScreen(
                                 // Room under the last line for the composer below this canvas, so
                                 // following the tail never leaves the newest line reading as cut.
                                 bottomGapRows = 1,
-                                modifier = Modifier.padding(bottom = chipLane),
                                 scrollRows = gridRows,
                                 onScrollRows = { target ->
                                     // The core viewport is updated through onTerminalFollow after this value is applied.
@@ -2294,13 +2296,13 @@ private fun BackToBottomChip(visible: Boolean, unseen: Boolean, onClick: () -> U
         // the label, so the control looked like a rendering glitch.
         Row(
             Modifier
-                .shadow(8.dp, CircleShape)
+                .shadow(6.dp, CircleShape)
                 .clip(CircleShape)
-                .background(TerminalBackground)
+                .background(TerminalBackground.copy(alpha = 0.92f))
                 .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
                 .clickable(role = Role.Button, onClick = onClick)
-                .defaultMinSize(minHeight = 48.dp)
-                .padding(horizontal = 16.dp),
+                .defaultMinSize(minHeight = 36.dp)
+                .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(DsSpace.xs),
         ) {

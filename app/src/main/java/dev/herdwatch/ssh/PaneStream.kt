@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -39,6 +40,7 @@ import java.io.PipedInputStream
 import java.io.PipedOutputStream
 import java.security.MessageDigest
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** What the pane page needs to draw one live frame, or to know that it must keep polling. */
 data class PaneStreamState(
@@ -118,7 +120,16 @@ class PaneStream(
      * back into rendered text, so VT semantics are interpreted exactly once by TerminalSessionCore.
      */
     private val eventChannel = Channel<PaneTransportEvent>(capacity = Channel.UNLIMITED)
-    val events: Flow<PaneTransportEvent> = eventChannel.receiveAsFlow()
+
+    /**
+     * Bytes queued for the collector and not yet delivered. Output must reach the VT parser whole
+     * and in order, so frames are never dropped; instead the reader pauses while a stalled
+     * collector holds too much, which lets SSH flow control push back on the host.
+     */
+    private val pendingLiveBytes = java.util.concurrent.atomic.AtomicLong(0)
+    val events: Flow<PaneTransportEvent> = eventChannel.receiveAsFlow().onEach { event ->
+        if (event is PaneTransportEvent.LiveBytes) pendingLiveBytes.addAndGet(-event.bytes.size.toLong())
+    }
 
     // Written on Main, read by the IO reader/pump: without the epoch a reconnect's old channel can
     // publish a frame into the new session's buffer.
@@ -265,19 +276,24 @@ class PaneStream(
         _state.update { it.copy(controlling = false) }
         eventChannel.trySend(PaneTransportEvent.Ownership(generation = generation, controlling = false))
         val gen = generation
-        scope.launch(Dispatchers.IO + NonCancellable) {
-            if (originalCols > 0 && originalRows > 0 && sizeLocked) {
-                writeLine(controlResizeLine(originalCols, originalRows, 0, 0))
+        // Detached from the page's scope on purpose: onCleared() runs after viewModelScope is
+        // already cancelled, and the hand-back still has to reach the pane and close the channel.
+        CoroutineScope(Dispatchers.IO + NonCancellable).launch {
+            try {
+                if (originalCols > 0 && originalRows > 0 && sizeLocked) {
+                    writeLine(controlResizeLine(originalCols, originalRows, 0, 0))
+                }
+                writeLine(CONTROL_RELEASE_LINE)
+                // Closing the queue lets the writer drain what is queued and then close the CLI's stdin.
+                controlQueue?.close()
+                val chan = controlChannel
+                withTimeoutOrNull(RELEASE_WAIT_MILLIS) {
+                    while (chan != null && !chan.isClosed) delay(RELEASE_POLL_MILLIS)
+                }
+            } finally {
+                // A newer start() owns the fields now; closing would tear that connection down.
+                if (gen == generation) close()
             }
-            writeLine(CONTROL_RELEASE_LINE)
-            // Closing the queue lets the writer drain what is queued and then close the CLI's stdin.
-            controlQueue?.close()
-            val chan = controlChannel
-            withTimeoutOrNull(RELEASE_WAIT_MILLIS) {
-                while (chan != null && !chan.isClosed) delay(RELEASE_POLL_MILLIS)
-            }
-            // A newer start() owns the fields now; closing would tear that connection down.
-            if (gen == generation) close()
         }
     }
 
@@ -289,12 +305,20 @@ class PaneStream(
         val queue = controlQueue ?: return false
         val request = WriteRequest((line + "\n").toByteArray(Charsets.UTF_8))
         if (queue.trySend(request).isFailure) return false
-        return withTimeoutOrNull(WRITE_TIMEOUT_MILLIS) { request.ack.await() } ?: false
+        val written = withTimeoutOrNull(WRITE_TIMEOUT_MILLIS) { request.ack.await() }
+        if (written == null) {
+            // The caller has already reported this line as not sent. Mark it cancelled so a writer
+            // that reaches it later skips it instead of typing it after the user retried.
+            request.cancelled.set(true)
+            return false
+        }
+        return written
     }
 
     /** One line for the writer, and the answer to whoever is waiting for it. */
     private class WriteRequest(val bytes: ByteArray) {
         val ack = CompletableDeferred<Boolean>()
+        val cancelled = AtomicBoolean(false)
     }
 
     /** The retry button: throw away the dead channel and dial again. */
@@ -437,7 +461,10 @@ class PaneStream(
             )
             val reader = exec.inputStream.bufferedReader(Charsets.UTF_8)
             while (currentCoroutineContext().isActive && gen == generation) {
-                val line = reader.readLine() ?: break
+                while (pendingLiveBytes.get() > MAX_PENDING_LIVE_BYTES && currentCoroutineContext().isActive && gen == generation) {
+                    delay(10)
+                }
+                val line = readBoundedLine(reader, MAX_ENCODED_CHARS + 4096) ?: break
                 val chunk = parseFrameLine(line) ?: continue
                 chunk.cols?.let { width ->
                     chunk.rows?.let { height ->
@@ -447,6 +474,7 @@ class PaneStream(
                         }
                     }
                 }
+                pendingLiveBytes.addAndGet(chunk.bytes.size.toLong())
                 eventChannel.trySend(
                     PaneTransportEvent.LiveBytes(
                         generation = gen,
@@ -605,6 +633,10 @@ class PaneStream(
     private suspend fun runWriter(queue: Channel<WriteRequest>, sink: PipedOutputStream) {
         try {
             for (request in queue) {
+                if (request.cancelled.get()) {
+                    request.ack.complete(false)
+                    continue
+                }
                 val written = try {
                     sink.write(request.bytes)
                     sink.flush()
@@ -832,6 +864,34 @@ internal fun jsonString(value: String): String {
 
 private const val MAX_FRAME_BYTES = 1 shl 20
 
+/** Most undelivered output the reader lets pile up before it stops reading the host. */
+private const val MAX_PENDING_LIVE_BYTES = 8L shl 20
+
+/**
+ * `readLine` with a ceiling. A host that sends one endless line would otherwise grow the string
+ * until the app runs out of memory. An over-long line is consumed to its end and reported as an
+ * empty line, which the frame parser skips.
+ */
+internal fun readBoundedLine(reader: java.io.Reader, maxChars: Int): String? {
+    val out = StringBuilder()
+    var overflow = false
+    var any = false
+    while (true) {
+        val c = reader.read()
+        if (c < 0) return if (any) (if (overflow) "" else out.toString()) else null
+        any = true
+        if (c == '\n'.code) return if (overflow) "" else out.toString().removeSuffix("\r")
+        if (!overflow) {
+            if (out.length >= maxChars) {
+                overflow = true
+                out.setLength(0)
+            } else {
+                out.append(c.toChar())
+            }
+        }
+    }
+}
+
 /** Encoded input longer than this cannot decode to a frame we would accept, so it is skipped early. */
 private const val MAX_ENCODED_CHARS = 4 shl 20
 
@@ -906,6 +966,8 @@ private fun payload(node: JsonObject, depth: Int): String? {
  * which would turn a garbage line into a handful of bytes and paint noise on the screen.
  */
 private fun decodeBase64(value: String): ByteArray? {
+    // Checked before the whitespace strip, which would otherwise copy an oversized value first.
+    if (value.length > MAX_ENCODED_CHARS + 4096) return null
     val clean = value.filterNot { it.isWhitespace() }
     if (clean.isEmpty() || clean.length > MAX_ENCODED_CHARS) return null
     for (decoder in listOf(Base64.getDecoder(), Base64.getUrlDecoder())) {

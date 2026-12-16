@@ -73,9 +73,10 @@ object TerminalGrid {
         val rows = ArrayList<GridRow>(64)
         // split() would turn a trailing newline into a phantom empty row: the last row on screen is
         // the one the newline ended, and an extra blank line moves the cursor's row.
-        for (line in text.removeSuffix("\n").split('\n')) {
+        // The newest rows are the ones that matter, so a longer history drops its oldest lines.
+        val lines = text.removeSuffix("\n").split('\n')
+        for (line in if (lines.size > MAX_ROWS) lines.subList(lines.size - MAX_ROWS, lines.size) else lines) {
             rows += parseRow(line)
-            if (rows.size >= MAX_ROWS) break
         }
         return rows
     }

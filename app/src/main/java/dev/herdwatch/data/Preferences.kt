@@ -50,7 +50,8 @@ class PreferencesStore private constructor(
 
 
     private fun <T> write(key: String, value: T, update: (AppPreferences) -> AppPreferences) {
-        // commit(): a preference the user just changed must not be lost if the process dies.
+        // In memory immediately; the Android backend persists with apply() so a slider does not
+        // block the UI thread on a synchronous disk commit.
         backend.put(key, value.toString())
         _state.update(update)
     }
@@ -77,7 +78,9 @@ class PreferencesStore private constructor(
     private class AndroidBackend(private val prefs: android.content.SharedPreferences) : Backend {
         override fun get(key: String): String? = prefs.getString(key, null)
         override fun put(key: String, value: String) {
-            prefs.edit().putString(key, value).commit()
+            // apply(): the in-memory preference is visible immediately, but the disk write does not
+            // stall the frame that changed it (theme, language, font slider).
+            prefs.edit().putString(key, value).apply()
         }
     }
 

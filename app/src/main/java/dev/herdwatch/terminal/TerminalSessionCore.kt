@@ -211,7 +211,8 @@ class TerminalSessionCore(
         return state
     }
 
-    fun setOwnership(ownership: InputOwnership, reason: String? = null): TerminalCoreState {
+    fun setOwnership(ownership: InputOwnership, reason: String? = null, generation: Long = state.generation): TerminalCoreState {
+        if (generation != state.generation) return state
         state = state.copy(
             input = state.input.copy(
                 ownership = ownership,

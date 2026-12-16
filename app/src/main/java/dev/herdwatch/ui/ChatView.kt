@@ -104,7 +104,20 @@ internal fun ChatView(
     }
     // One map of open tool calls for the whole list: a tool is opened to read its argument, and the
     // next refresh must not slam it shut under the reader's thumb.
-    val open = remember(transcript?.source) { mutableStateMapOf<Int, Boolean>() }
+    val open = remember(transcript?.source) { mutableStateMapOf<String, Boolean>() }
+    // Stable identity per turn. The log is read from its tail, so loading older turns prepends rows:
+    // with index keys every row changed identity, the list kept its index and jumped to different
+    // text, and the reader at the top immediately triggered the next load. Content keys let the
+    // list hold the row under the reader's thumb; a counter separates identical turns.
+    val keys = remember(visible) {
+        val seen = HashMap<String, Int>()
+        visible.map { t ->
+            // A growing reply keeps its identity: text is only part of the key when no time was logged.
+            val base = if (t.at != null) "${t.at}|${t.kind}" else "${t.kind}|${t.text.take(64).hashCode()}"
+            val n = seen.merge(base, 1, Int::plus) ?: 1
+            "$base#$n"
+        }
+    }
     val state = rememberLazyListState()
 
     // The conversation opens where a reader wants it: the newest turn. Jumping before the list has
@@ -146,13 +159,14 @@ internal fun ChatView(
             ),
             verticalArrangement = Arrangement.spacedBy(DsSpace.s),
         ) {
-            items(visible.size) { index ->
+            items(visible.size, key = { keys[it] }) { index ->
                 val turn = visible[index]
+                val key = keys[index]
                 when (turn.kind) {
                     Turn.Kind.TOOL -> ToolRow(
                         turn = turn,
-                        expanded = open[index] == true,
-                        onToggle = { open[index] = open[index] != true },
+                        expanded = open[key] == true,
+                        onToggle = { open[key] = open[key] != true },
                     )
                     else -> MessageRow(turn)
                 }

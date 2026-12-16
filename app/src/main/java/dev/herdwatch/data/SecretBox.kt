@@ -39,8 +39,18 @@ object SecretBox {
         return cipher.doFinal(body).toString(Charsets.UTF_8)
     }
 
-    @Synchronized
+    @Volatile
+    private var cachedKey: SecretKey? = null
+
     private fun key(): SecretKey {
+        cachedKey?.let { return it }
+        synchronized(this) {
+            cachedKey?.let { return it }
+            return createOrLoadKey().also { cachedKey = it }
+        }
+    }
+
+    private fun createOrLoadKey(): SecretKey {
         val store = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         (store.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)

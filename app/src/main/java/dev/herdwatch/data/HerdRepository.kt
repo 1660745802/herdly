@@ -89,6 +89,9 @@ class HerdRepository internal constructor(
     // Background polling is still polling, just cheaper. Connections stay up; the cadence drops.
     private val backgroundPollIntervalMillis: Long = 20_000,
 ) {
+    /** The last agent list written per host, so an unchanged poll skips the encrypted disk write. */
+    private val savedCache = HashMap<String, List<Agent>>()
+
     constructor(store: HostStore) : this(
         store, ::HerdrClient, CoroutineScope(SupervisorJob() + Dispatchers.IO), Dispatchers.IO,
     )
@@ -237,6 +240,7 @@ class HerdRepository internal constructor(
         synchronized(configGate) {
             val updated = synchronized(gate) { storedHosts.filterNot { it.id == hostId } }
             store.save(updated, removedHostIds = setOf(hostId))
+            synchronized(savedCache) { savedCache.remove(hostId) }
             val close = synchronized(gate) {
                 storedHosts = updated
                 val old = invalidate(hostId)
@@ -348,16 +352,21 @@ class HerdRepository internal constructor(
                     synchronized(configGate) {
                         if (synchronized(gate) { current(lease) }) {
                             recordRoute(lease)
-                            try { store.saveAgents(hostId, cache) }
+                            // A poll that changed nothing must not pay for an encrypt and a
+                            // synchronous disk commit every few seconds.
+                            val unchanged = synchronized(savedCache) { savedCache[hostId] == cache }
+                            try {
+                                if (!unchanged) {
+                                    store.saveAgents(hostId, cache)
+                                    synchronized(savedCache) { savedCache[hostId] = cache }
+                                }
+                            }
                             catch (t: Exception) { _state.update { it.copy(error = Str.get(R.string.repo_cache_save_failed, humanize(t))) } }
                         }
                     }
-                    // The CLIs this host can run are asked for here, once per successful poll, so
-                    // the start-agent sheets list what the machine actually has instead of a
-                    // hard-coded set. Deliberately after the snapshot and outside its lock: an
-                    // older bridge that does not know the method must not make a good poll look
-                    // like a failed host, and the failure is recorded rather than raised.
-                    learnIntegrations(lease)
+                    // The CLIs this host can run are asked for after the successful connect finishes,
+                    // outside the connect deadline: a slow `integration.list` is best effort and must
+                    // not turn an already-good snapshot into a failed host.
                 } catch (e: TimeoutCancellationException) {
                     // The enclosing connect attempt's deadline is a host failure. The enclosing
                     // host or caller cancellation must still propagate to its owner.
@@ -391,6 +400,18 @@ class HerdRepository internal constructor(
             if (generation == epoch && versions[hostId].orZero() == version && _state.value.foreground) _state.update { s -> s.copy(hosts = s.hosts.map {
                 if (it.host.id == hostId && it.conn != ConnState.Connected) it.copy(conn = ConnState.Failed(Str.get(R.string.repo_operation_timeout))) else it
             }) }
+        } else {
+            val lease = synchronized(gate) {
+                if (generation == epoch && versions[hostId].orZero() == version &&
+                    _state.value.foreground && clients[hostId]?.isConnected == true
+                ) Lease(hostId, epoch, version, clients.getValue(hostId)) else null
+            }
+            if (lease != null) {
+                // The CLIs this host can run are asked for once per successful poll, so the
+                // start-agent sheets list what the machine actually has. Best effort and bounded
+                // on its own: an older bridge or a slow answer never fails a good snapshot.
+                withTimeoutOrNull(INTEGRATIONS_TIMEOUT_MILLIS) { learnIntegrations(lease) }
+            }
         }
     }
 
@@ -624,7 +645,9 @@ class HerdRepository internal constructor(
                     TranscriptParser.parse(out, ref.value, whole = out.length.toLong() < maxBytes)
                 }
             }
-        } catch (t: Throwable) {
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
+        } catch (t: Exception) {
             Transcript(emptyList(), ref.value, failure = "读取会话日志失败：${dev.herdwatch.data.humanize(t)}")
         }
     }
@@ -734,19 +757,20 @@ class HerdRepository internal constructor(
      * looked at. Comparing against the value captured when the dialog opened makes the confirmation
      * all-or-nothing: if the remote changed in between, the user is asked again.
      */
-    fun trustNewFingerprint(hostId: String, fingerprint: String) {
-        val pending = synchronized(gate) {
-            mismatches[hostId]?.actual ?: unknownKeys[hostId]?.fingerprint
-        } ?: throw IllegalStateException(Str.get(R.string.repo_no_new_fingerprint))
-        if (!pending.equals(fingerprint, ignoreCase = true)) {
-            throw IllegalStateException(Str.get(R.string.repo_stale_fingerprint))
+    suspend fun trustNewFingerprint(hostId: String, fingerprint: String) {
+        withContext(dispatcher) {
+            val pending = synchronized(gate) {
+                mismatches[hostId]?.actual ?: unknownKeys[hostId]?.fingerprint
+            } ?: throw IllegalStateException(Str.get(R.string.repo_no_new_fingerprint))
+            if (!pending.equals(fingerprint, ignoreCase = true)) {
+                throw IllegalStateException(Str.get(R.string.repo_stale_fingerprint))
+            }
+            // Trusting a key is a decision the dialog has to be told the outcome of, so the write
+            // happens here and its failure reaches the caller, off the UI thread.
+            updateFingerprint(hostId, pending)
+            synchronized(gate) { unknownKeys.remove(hostId) }
+            scope.launch { connectHost(hostId) }
         }
-        // Trusting a key is a decision the dialog has to be told the outcome of, so the write
-        // happens here and its failure reaches the caller. It runs off the UI thread because the
-        // only caller is a suspend lambda on `viewModelScope`; the repository itself stays plain.
-        updateFingerprint(hostId, pending)
-        synchronized(gate) { unknownKeys.remove(hostId) }
-        scope.launch { connectHost(hostId) }
     }
 
     // Called only under gate; returns a stable copy for optional cache persistence.
@@ -804,20 +828,23 @@ class HerdRepository internal constructor(
         } catch (_: Exception) {
             null
         }
-        _state.update { s ->
-            when (result) {
-                is IntegrationsResult.Listed -> s.copy(
-                    integrations = s.integrations + (hostId to result.integrations.map { it.toSpec() }),
-                    integrationsFailed = s.integrationsFailed - hostId,
-                )
-                // A host that answered "nothing usable" is also a settled answer; only a silent
-                // failure leaves the previous list in place for the page to keep showing.
-                is IntegrationsResult.Unavailable -> if (result.settled) {
-                    s.copy(integrationsFailed = s.integrationsFailed + hostId)
-                } else {
-                    s
+        synchronized(gate) {
+            if (!current(lease)) return
+            _state.update { s ->
+                when (result) {
+                    is IntegrationsResult.Listed -> s.copy(
+                        integrations = s.integrations + (hostId to result.integrations.map { it.toSpec() }),
+                        integrationsFailed = s.integrationsFailed - hostId,
+                    )
+                    // A host that answered "nothing usable" is also a settled answer; only a silent
+                    // failure leaves the previous list in place for the page to keep showing.
+                    is IntegrationsResult.Unavailable -> if (result.settled) {
+                        s.copy(integrationsFailed = s.integrationsFailed + hostId)
+                    } else {
+                        s
+                    }
+                    null -> s
                 }
-                null -> s
             }
         }
     }
@@ -910,6 +937,7 @@ class HerdRepository internal constructor(
         private const val PREVIEW_MAX_PER_CYCLE = 6
         private const val PREVIEW_TIMEOUT_MILLIS = 4_000L
         private const val PREVIEW_QUESTION_MAX_CHARS = 120
+        private const val INTEGRATIONS_TIMEOUT_MILLIS = 5_000L
 
         val agentOrder: Comparator<Agent> = compareBy<Agent>(
             { when (it.status) {
