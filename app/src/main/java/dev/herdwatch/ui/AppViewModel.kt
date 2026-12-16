@@ -333,7 +333,11 @@ class AppViewModel(
      * never reports its grid leaves every long row wrapped at the desktop's column count.
      */
     fun resizePaneViewport(cols: Int, rows: Int) {
-        paneViewport = cols to rows
+        val next = cols to rows
+        // The canvas reports its scanner on every content change; only a real viewport change may
+        // send another resize control line (each one triggers host SIGWINCH/redraw churn).
+        if (paneViewport == next) return
+        paneViewport = next
         val stream = paneStream.value?.takeIf { it.controls } ?: return
         viewModelScope.launch { stream.resizeViewport(cols, rows) }
     }
@@ -1932,7 +1936,18 @@ class AppViewModel(
      */
     private fun typeLive(write: suspend (PaneStream) -> Boolean) {
         val page = ticket() ?: return
-        val stream = paneStream.value?.takeIf { it.controls } ?: return
+        val stream = paneStream.value?.takeIf { it.controls }
+        if (stream == null) {
+            // Never let an optimistic keystroke vanish without a word: without a controlling stream
+            // there is no writer for direct IME input, so tell the reader it was not sent.
+            updateDetail(page) {
+                it.copy(
+                    error = Str.get(R.string.vm_send_not_sent, Str.get(R.string.vm_label_input), Str.get(R.string.terminal_connection_lost)),
+                    errorSticky = false,
+                )
+            }
+            return
+        }
         if (!decorate(_ui.value.detail).canSend) return
         viewModelScope.launch {
             if (!write(stream) && matches(page)) {

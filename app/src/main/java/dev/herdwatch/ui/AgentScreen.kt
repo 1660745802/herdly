@@ -172,13 +172,13 @@ private fun ReadingSelector(
 ) {
     val colors = ds()
     NeoWell(
-        modifier = Modifier.height(40.dp),
+        modifier = Modifier.height(48.dp),
         corner = DsRadius.pill,
     ) {
         Row(
             modifier = Modifier
-                .height(40.dp)
-                .padding(3.dp),
+                .height(48.dp)
+                .padding(horizontal = 3.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -197,6 +197,7 @@ private fun ReadingSelector(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
+                        .fillMaxHeight()
                         .clip(RoundedCornerShape(DsRadius.pill))
                         .background(fill)
                         .clickable(
@@ -205,7 +206,7 @@ private fun ReadingSelector(
                             role = Role.Tab,
                         ) { onSelect(reading) }
                         .semantics { this.selected = active }
-                        .padding(horizontal = DsSpace.m, vertical = 6.dp),
+                        .padding(horizontal = DsSpace.m),
                 ) {
                     NeoIcon(
                         glyph = if (reading == AgentReading.TERMINAL) NeoGlyph.Terminal else NeoGlyph.Sparkle,
@@ -294,19 +295,18 @@ fun AgentScreen(
     onDraftChange: (String) -> Unit,
     onSendPrompt: (String) -> Unit,
     onSendKeys: (List<String>) -> Unit,
-    onSendInput: (String) -> Unit = {},
     /**
      * Literal keystrokes from the invisible IME bridge while this app owns the pane's input.
-     * Separate from [onSendInput]: a keystroke is not a composer submission, so it must never
-     * stage a draft or record an operation — the pane itself is the editor and echoes the text.
+     * A keystroke is not a composer submission, so it must never stage a draft or record an
+     * operation — the pane itself is the editor and echoes the text.
      */
     onTypeIntoPane: (String) -> Unit = {},
     onTypeBytesIntoPane: (ByteArray) -> Unit = {},
     /** Jump to the next agent that needs a person, without going back to the list. */
     onNextAttention: () -> Unit = {},
     /**
-     * Literal bytes for the key strip (escape sequences such as Shift+Tab). Separate from
-     * [onSendInput] because that one submits a line: appending Enter to `ESC [ Z` would run the
+     * Literal bytes for the key strip (escape sequences such as Shift+Tab). Separate from the
+     * composer's [onSendPrompt], which submits a line: appending Enter to `ESC [ Z` would run the
      * half-typed command the mode switch was supposed to protect.
      */
     onSendRawBytes: (String) -> Unit = {},
@@ -469,7 +469,12 @@ fun AgentScreen(
     // between a live frame and a polled read. A blank session (first open, nothing read yet) falls
     // back to the polled text so the page is never an empty well.
     val sessionText = terminalText.value
-    val visibleText = if (sessionText.isNotBlank()) trimTrailingSpaces(sessionText) else trimTrailingSpaces(detail.text)
+    // Trimming a 48k-line history allocates a whole new string; it must only happen when the
+    // source text changes, not on every recomposition or live frame.
+    val trimmedSession = remember(sessionText) { trimTrailingSpaces(sessionText) }
+    val trimmedHistory = remember(detail.text) { trimTrailingSpaces(detail.text) }
+    val historyLineCount = remember(trimmedHistory) { trimmedHistory.count { it == '\n' } }
+    val visibleText = if (trimmedSession.isNotBlank()) trimmedSession else trimmedHistory
     val screenMenu = remember(visibleText) { parseScreenMenu(visibleText) }
     val agentMode = remember(visibleText, paneOnly) {
         if (paneOnly) null else detectAgentMode(visibleText.lines())
@@ -480,13 +485,13 @@ fun AgentScreen(
     )
     var gridSelection by remember(agent.key) { mutableStateOf<GridSelection?>(null) }
     var gridSelectionText by remember(agent.key) { mutableStateOf("") }
-    val selectionRows = remember(visibleText, liveSnapshot?.revision) {
+    val parsedVisibleRows = remember(visibleText) { TerminalGrid.parse(visibleText) }
+    val selectionRows = remember(parsedVisibleRows, liveSnapshot?.revision) {
         // Copying must read the same source that is painted. A live VT screen must not silently
         // return text from the older polled snapshot, and a wider history must not be replaced by
-        // the short live screen.
+        // the short live screen. The history parse is cached above so live frames do not repeat it.
         val liveRows = liveSnapshot?.lines?.map(::gridRowFromVt).orEmpty()
-        val parsedRows = TerminalGrid.parse(visibleText)
-        if (liveSnapshot != null && liveRows.size >= parsedRows.size) liveRows else parsedRows
+        if (liveSnapshot != null && liveRows.size >= parsedVisibleRows.size) liveRows else parsedVisibleRows
     }
     LaunchedEffect(selectionRows.size) {
         val current = gridSelection ?: return@LaunchedEffect
@@ -532,21 +537,27 @@ fun AgentScreen(
     val liveRevision = liveSnapshot?.revision
     var snapshotSeq by remember(agent.key) { mutableLongStateOf(0L) }
     var lastIncoming by remember(agent.key) { mutableStateOf("") }
+    // Optimistic keystrokes live only in the local rows until the next authoritative snapshot.
+    // Track them so an unchanged remote frame still reconciles and clears the local echo.
+    var localEchoRevision by remember(agent.key) { mutableLongStateOf(0L) }
+    var reconciledEchoRevision by remember(agent.key) { mutableLongStateOf(0L) }
     LaunchedEffect(agent.key, liveRevision, detail.text, detail.loadedAt, stickToBottom) {
         // Live frames count from zero and polled reads carry epoch millis, so comparing them
         // would let one poll lock every later live frame out. Arrival order is the order here.
         val revision = ++snapshotSeq
         val live = liveText
-        val history = trimTrailingSpaces(detail.text)
+        val history = trimmedHistory
         // Following means the live VT screen is the newest truth. Once the reader scrolls away,
         // prefer the wider host history window when it is at least as tall as the live screen, so
         // loadMoreHistory actually shows older rows instead of being overwritten by the short live
         // screen on every frame.
         val preferHistory = !stickToBottom && history.isNotBlank() &&
-            (live == null || history.count { it == '\n' } >= live.count { it == '\n' })
+            (live == null || historyLineCount >= live.count { it == '\n' })
         val incoming = if (preferHistory || live == null) history else live
-        if (incoming.isNotBlank() && incoming != lastIncoming) {
+        val echoNeedsReconcile = localEchoRevision != reconciledEchoRevision
+        if (incoming.isNotBlank() && (incoming != lastIncoming || echoNeedsReconcile)) {
             lastIncoming = incoming
+            reconciledEchoRevision = localEchoRevision
             terminalEvent(TerminalEvent.Snapshot(incoming, revision = revision))
         }
         terminalEvent(TerminalEvent.Connection(connected = detail.hostConnected, streaming = paneTerminal?.streaming == true, error = detail.error))
@@ -903,7 +914,8 @@ fun AgentScreen(
         // A shell has only one reading, so the whole band is dead chrome there: the grid and the
         // key bar already use every row. The switch appears only when there really is a second
         // reading to move to.
-        if (agent.hasAgent || view == AgentReading.CHAT) Row(
+        val hasTerminalTools = view == AgentReading.TERMINAL && (screenMenu != null || !paneOnly)
+        if (agent.hasAgent || view == AgentReading.CHAT || hasTerminalTools) Row(
             Modifier
                 .fillMaxWidth()
                 .padding(horizontal = DsSpace.l, vertical = DsSpace.xs)
@@ -935,6 +947,23 @@ fun AgentScreen(
                         contentDescription = stringResource(
                             if (showThinking) R.string.agent_chat_hide_thinking else R.string.agent_chat_show_thinking,
                         ),
+                    )
+                }
+            } else {
+                // The terminal has no composer, so the sheet affordances that used to sit inside
+                // it live on this row: the TUI's own menu and the slash-command catalogue.
+                if (screenMenu != null) {
+                    NeoIconButton(
+                        glyph = NeoGlyph.ChevronDown,
+                        contentDescription = stringResource(R.string.agent_menu_options),
+                        onClick = { optionsOpen = true },
+                    )
+                }
+                if (!paneOnly) {
+                    NeoIconButton(
+                        glyph = NeoGlyph.Command,
+                        contentDescription = stringResource(R.string.agent_commands),
+                        onClick = { commandsOpen = true },
                     )
                 }
             }
@@ -1194,13 +1223,13 @@ fun AgentScreen(
                                 )
                             }
                         }
-                        // Mounted for the page's whole life and switched off with `isEnabled`,
-                        // never added on takeover. Mounting it at the moment of the tap asked a
-                        // view that had never been in the window to take the keyboard, and the
-                        // request was dropped without an error: the reader tapped a screen that
-                        // had just become theirs and nothing happened. Enabled whenever this page
-                        // may type at all, because who owns the pane is the host's answer, and by
-                        // the time it arrives the reader is often already mid-sentence.
+                        // Mounted while the terminal reading is on screen and kept enabled, never
+                        // added on takeover. Mounting it at the moment of the tap asked a view
+                        // that had never been in the window to take the keyboard, and the request
+                        // was dropped without an error: the reader tapped a screen that had just
+                        // become theirs and nothing happened. Enabled whenever this page may type
+                        // at all, because who owns the pane is the host's answer, and by the time
+                        // it arrives the reader is often already mid-sentence.
                         run {
                             AndroidView(
                                 factory = { context -> TerminalInputView(context).also { paneInputView = it } },
@@ -1210,6 +1239,7 @@ fun AgentScreen(
                                         // Echoed locally before it leaves: the phone must show the
                                         // character the moment the key is pressed, not when the
                                         // remote pane's next frame happens to arrive.
+                                        localEchoRevision++
                                         terminalEvent(TerminalEvent.Keystroke(out))
                                         if (paneInputIsPlainText(out)) onTypeIntoPane(out)
                                         else onTypeBytesIntoPane(out.toByteArray(Charsets.UTF_8))
@@ -1581,6 +1611,9 @@ fun AgentScreen(
             onPick = { text ->
                 commandsOpen = false
                 onDraftChange(if (detail.draft.isBlank()) text else detail.draft.trimEnd() + " " + text)
+                // The command lands in the chat composer; from the terminal reading, switch there
+                // so the reader can see and edit it instead of filling an invisible draft.
+                if (view == AgentReading.TERMINAL) onSelectReading(AgentReading.CHAT)
             },
             onDismiss = { commandsOpen = false },
         )
@@ -2228,7 +2261,7 @@ private fun TerminalOverlayAction(
             .clip(RoundedCornerShape(DsRadius.pill))
             .background(if (emphasized && enabled) Color.White.copy(alpha = 0.10f) else Color.Transparent)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .defaultMinSize(minHeight = 36.dp)
+            .defaultMinSize(minHeight = 48.dp)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {

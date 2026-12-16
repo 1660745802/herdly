@@ -294,7 +294,6 @@ fun HerdwatchRoot(vm: AppViewModel) {
                             onDraftChange = vm::setDraft,
                             onSendPrompt = { vm.sendPrompt(it) },
                             onSendKeys = vm::sendRawKeys,
-                            onSendInput = vm::sendInput,
                             onTypeIntoPane = vm::typeIntoPane,
                             onTypeBytesIntoPane = vm::typeBytesIntoPane,
                             onNextAttention = vm::openNextAttention,
