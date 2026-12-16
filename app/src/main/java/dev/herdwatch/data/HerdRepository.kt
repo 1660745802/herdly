@@ -2,8 +2,12 @@ package dev.herdwatch.data
 
 import com.jcraft.jsch.JSchException
 import dev.herdwatch.R
+import dev.herdwatch.domain.AgentSpec
 import dev.herdwatch.domain.AskParser
 import dev.herdwatch.i18n.Str
+import dev.herdwatch.domain.Transcript
+import dev.herdwatch.domain.TranscriptParser
+import dev.herdwatch.domain.TranscriptSource
 import dev.herdwatch.model.Agent
 import dev.herdwatch.model.AgentStatus
 import dev.herdwatch.model.ConnState
@@ -13,8 +17,11 @@ import dev.herdwatch.model.HostRuntime
 import dev.herdwatch.model.KeyMismatch
 import dev.herdwatch.model.PaneText
 import dev.herdwatch.model.PendingHostKey
+import dev.herdwatch.ssh.BridgeCapabilities
 import dev.herdwatch.ssh.HostConnection
+import dev.herdwatch.ssh.IntegrationsResult.Companion.toSpec
 import dev.herdwatch.ssh.HerdrClient
+import dev.herdwatch.ssh.IntegrationsResult
 import dev.herdwatch.ssh.HerdrRequestTimeoutException
 import dev.herdwatch.ssh.HerdrRpcException
 import dev.herdwatch.ssh.HostKeyMismatchException
@@ -32,6 +39,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -57,6 +65,16 @@ data class RepoState(
     // showing an empty fleet as if the user had never added a machine.
     val storeError: String? = null,
     val foreground: Boolean = true,
+    /**
+     * The CLIs the connected hosts report they can run, keyed by host id.
+     *
+     * Kept beside the agents rather than in the page because two pages ask for it (the new-task
+     * sheet and the structure tree's pane creator) and both must offer the same list. A host with
+     * no entry has not answered yet; the callers fall back to the known-target list and say so.
+     */
+    val integrations: Map<String, List<AgentSpec>> = emptyMap(),
+    /** Host ids whose integration list was asked for and refused, so the UI can say why. */
+    val integrationsFailed: Set<String> = emptySet(),
 )
 
 private data class Seen(val status: AgentStatus, val since: Long)
@@ -173,14 +191,23 @@ class HerdRepository internal constructor(
         return synchronized(gate) { storedHosts.first { it.id == config.id } }
     }
 
+    /**
+     * Writes the configuration durably, then republishes the host.
+     *
+     * [HostStore.save] encrypts with the Keystore and then `commit()`s, which is a synchronous disk
+     * write; callers that can suspend should use [updateHostAsync] so the fsync happens off the
+     * caller's thread. This form exists for the one caller that cannot: a host-key confirmation is a
+     * decision the dialog has to be told the outcome of, and "write it eventually" is not an answer
+     * for a security prompt. It is safe to call from a coroutine on IO.
+     */
     fun updateHost(config: HostConfig) {
-        synchronized(configGate) {
+        val close = synchronized(configGate) {
             val updated = synchronized(gate) {
                 require(storedHosts.any { it.id == config.id }) { Str.get(R.string.repo_host_deleted) }
                 storedHosts.map { if (it.id == config.id) config else it }
             }
             store.save(updated)
-            val close = synchronized(gate) {
+            synchronized(gate) {
                 storedHosts = updated
                 val old = invalidate(config.id)
                 _state.update { s -> s.copy(
@@ -190,9 +217,12 @@ class HerdRepository internal constructor(
                 ) }
                 old
             }
-            close?.close()
         }
+        close?.close()
     }
+
+    /** [updateHost] with the Keystore write and the fsync moved off the caller's thread. */
+    suspend fun updateHostAsync(config: HostConfig) = withContext(dispatcher) { updateHost(config) }
 
     fun disconnectHost(hostId: String) {
         val close = synchronized(gate) {
@@ -250,14 +280,16 @@ class HerdRepository internal constructor(
         }
         try {
             val ids = synchronized(gate) { storedHosts.map { it.id } }
-            // The batch has its own deadline. Per-host timeouts bound one attempt only; a transport
-            // stuck behind the network semaphore could otherwise keep the indicator alive forever.
-            withTimeoutOrNull(batchTimeoutMillis) {
-                supervisorScope {
-                    ids.map { id -> async { networkSlots.withPermit {
+            // The deadline belongs *inside* the permit, not around the whole batch. Around it, a host
+            // queued behind four busy slots was cancelled by the batch timer instead of by its own
+            // connect timeout, so the fifth host onwards never got a fair turn: with more than four
+            // configured machines, one slow host quietly starved the rest of the refresh.
+            supervisorScope {
+                ids.map { id -> async { networkSlots.withPermit {
+                    withTimeoutOrNull(batchTimeoutMillis) {
                         if (synchronized(gate) { generation == started }) connectHost(id, silent = true)
-                    } } }.awaitAll()
-                }
+                    }
+                } } }.awaitAll()
             }
         } finally {
             synchronized(gate) { if (refreshingGeneration == started) refreshingGeneration = null }
@@ -322,6 +354,12 @@ class HerdRepository internal constructor(
                             catch (t: Exception) { _state.update { it.copy(error = Str.get(R.string.repo_cache_save_failed, humanize(t))) } }
                         }
                     }
+                    // The CLIs this host can run are asked for here, once per successful poll, so
+                    // the start-agent sheets list what the machine actually has instead of a
+                    // hard-coded set. Deliberately after the snapshot and outside its lock: an
+                    // older bridge that does not know the method must not make a good poll look
+                    // like a failed host, and the failure is recorded rather than raised.
+                    learnIntegrations(lease)
                 } catch (e: TimeoutCancellationException) {
                     // The enclosing connect attempt's deadline is a host failure. The enclosing
                     // host or caller cancellation must still propagate to its owner.
@@ -381,6 +419,40 @@ class HerdRepository internal constructor(
 
     suspend fun refreshHost(hostId: String) = connectHost(hostId, silent = true)
 
+    /**
+     * What the host's bridge can do, or null when it cannot be reached right now.
+     *
+     * Capacities are learned per connection (they describe the bridge version on *this* host), so
+     * this asks the live client instead of caching a global answer. A failure to answer is not an
+     * error the caller has to handle: every optional feature is additive, and null means "treat
+     * them as absent".
+     */
+    suspend fun capabilities(hostId: String): BridgeCapabilities? = withContext(dispatcher) {
+        try {
+            useHost(hostId) { it.capabilities ?: it.ping().let { _ -> it.capabilities } }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * The CLIs this host reports it can drive.
+     *
+     * Deliberately not cached in the repository state: `integration.list` is cheap, and a cache
+     * would let a stale answer outlive a CLI the user installed a minute ago.
+     */
+    suspend fun integrations(hostId: String): IntegrationsResult = withContext(dispatcher) {
+        try {
+            useHost(hostId) { it.listIntegrations() }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (e: Exception) {
+            IntegrationsResult.Unavailable(humanize(e))
+        }
+    }
+
     fun isHostReady(hostId: String): Boolean = synchronized(gate) {
         _state.value.foreground && clients[hostId]?.isConnected == true &&
             _state.value.hosts.any { it.host.id == hostId && it.conn == ConnState.Connected }
@@ -397,7 +469,15 @@ class HerdRepository internal constructor(
         val lock = synchronized(gate) { hostLocks.getOrPut(hostId) { Mutex() } }
         return lock.withLock {
             val lease = synchronized(gate) {
-                check(generation == epoch && versions[hostId].orZero() == version && isHostReady(hostId)) { Str.get(R.string.repo_connection_stale_reconnect) }
+                if (generation != epoch || versions[hostId].orZero() != version || !isHostReady(hostId)) {
+                    // The check that guards *entering* a multi-step interaction has to obey `failFast`:
+                    // a caller that explicitly said "don't reconnect for me" (a poll, a background
+                    // sync) must get the real reason, not a message telling it to reconnect. Only the
+                    // post-condition below is unconditional, because a result read from a lease that
+                    // went stale mid-flight cannot be trusted.
+                    if (failFast) throw IllegalStateException(Str.get(R.string.repo_connection_stale_reconnect))
+                    throw IllegalStateException(Str.get(R.string.repo_connection_stale))
+                }
                 Lease(hostId, generation, versions[hostId].orZero(), clients.getValue(hostId))
             }
             try {
@@ -513,6 +593,61 @@ class HerdRepository internal constructor(
         useHost(agent.hostId, failFast = !history) {
             it.readPane(agent.paneId, lines, "recent_unwrapped")
         }
+
+    /**
+     * How much of the end of a session log is read.
+     *
+     * A conversation view paints the tail; a log is append-only, and the newest turns are the ones
+     * the reader is asking about. 256 KB carries several hundred turns of a Claude Code or pi
+     * session, which is far more than one page of scrolling.
+     */
+    private val TRANSCRIPT_BYTES = 256 * 1024
+
+    /**
+     * Reads an agent's own conversation log off the host.
+     *
+     * Not a bridge method: herdr reports which session a pane runs (and usually where its file
+     * lives), but nothing serves the file. So this runs one `tail`/`find` over the host's own shell
+     * and parses what comes back. A pane whose CLI keeps no log, or a login shell that echoes a
+     * banner, produces text with no JSONL in it — which parses to an empty transcript with a reason,
+     * never to a fabricated conversation.
+     *
+     * @param ref the session the pane reported; null when it reported none.
+     */
+    suspend fun readTranscript(
+        hostId: String,
+        ref: TranscriptSource.Ref?,
+        cwd: String?,
+        maxBytes: Int = TRANSCRIPT_BYTES,
+    ): Transcript {
+        if (ref == null) return Transcript(emptyList(), "", failure = "这个 agent 没有报告会话文件")
+        val command = TranscriptSource.commandFor(ref, cwd, maxBytes)
+            ?: return Transcript(emptyList(), ref.value, failure = "还不认识 ${ref.agent} 的会话日志格式")
+        return try {
+            useHost(hostId) { it.execCaptured(command, maxBytes, capTail = false) }.let { out ->
+                val trimmed = out.trim()
+                if (trimmed.isEmpty()) {
+                    // Nothing printed at all. That is a different fact from "a file of housekeeping
+                    // rows", and it is the one the reader needs: the session id this pane reported
+                    // has no file on the host, so the way to a readable conversation is to send the
+                    // agent something. Measured on a real host (2026-12-14): a Claude Code pane
+                    // whose session file had never been written, and six housekeeping rows in
+                    // another, both came through here as "the log has no readable lines".
+                    Transcript(
+                        emptyList(),
+                        ref.value,
+                        failure = "这台机器上没有这个会话的日志：会话 ${ref.value} 还没写过任何对话。",
+                    )
+                } else {
+                    // A log shorter than the window came whole, which is the only evidence that the
+                    // reader has reached its beginning; a full window may or may not have cut one.
+                    TranscriptParser.parse(out, ref.value, whole = out.length.toLong() < maxBytes)
+                }
+            }
+        } catch (t: Throwable) {
+            Transcript(emptyList(), ref.value, failure = "读取会话日志失败：${dev.herdwatch.data.humanize(t)}")
+        }
+    }
     suspend fun sendKeys(agent: Agent, keys: List<String>): Result<Unit> = accepted {
         mutate(agent.hostId) { it.sendKeys(agent.paneId, keys) }
     }
@@ -576,9 +711,10 @@ class HerdRepository internal constructor(
         }
     }
 
-    fun updateFingerprint(hostId: String, fingerprint: String) = synchronized(configGate) {
+    fun updateFingerprint(hostId: String, fingerprint: String) {
         require(fingerprint.isNotBlank()) { Str.get(R.string.repo_fingerprint_not_clearable) }
-        val host = synchronized(gate) { storedHosts.firstOrNull { it.id == hostId } } ?: return@synchronized
+        // No `configGate` here: `updateHost` takes it.
+        val host = synchronized(gate) { storedHosts.firstOrNull { it.id == hostId } } ?: return
         updateHost(host.copy(fingerprint = fingerprint))
     }
 
@@ -625,9 +761,9 @@ class HerdRepository internal constructor(
         if (!pending.equals(fingerprint, ignoreCase = true)) {
             throw IllegalStateException(Str.get(R.string.repo_stale_fingerprint))
         }
-        // Store the decision, then invalidate the lease that produced it: updateHost clears the
-        // pending key and closes the refused client, so the reconnect below is built from the
-        // config that now carries the pin instead of re-asking for the same confirmation.
+        // Trusting a key is a decision the dialog has to be told the outcome of, so the write
+        // happens here and its failure reaches the caller. It runs off the UI thread because the
+        // only caller is a suspend lambda on `viewModelScope`; the repository itself stays plain.
         updateFingerprint(hostId, pending)
         synchronized(gate) { unknownKeys.remove(hostId) }
         scope.launch { connectHost(hostId) }
@@ -670,6 +806,40 @@ class HerdRepository internal constructor(
         // Cache only agents that are actually present in the latest successful snapshot.
         // Stale/remembered agents are intentionally not persisted or offered for restore.
         return incoming
+    }
+
+    /**
+     * Asks the host which CLIs it can run, and records the answer (or the refusal) beside the hosts.
+     *
+     * Never throws: this runs inside a successful poll, and a bridge too old to know
+     * `integration.list` is not a host failure — it is a host whose start sheet must fall back to
+     * the known-target list and say that the list is unverified.
+     */
+    private suspend fun learnIntegrations(lease: Lease) {
+        val hostId = lease.hostId
+        val result = try {
+            lease.client.listIntegrations()
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            null
+        }
+        _state.update { s ->
+            when (result) {
+                is IntegrationsResult.Listed -> s.copy(
+                    integrations = s.integrations + (hostId to result.integrations.map { it.toSpec() }),
+                    integrationsFailed = s.integrationsFailed - hostId,
+                )
+                // A host that answered "nothing usable" is also a settled answer; only a silent
+                // failure leaves the previous list in place for the page to keep showing.
+                is IntegrationsResult.Unavailable -> if (result.settled) {
+                    s.copy(integrationsFailed = s.integrationsFailed + hostId)
+                } else {
+                    s
+                }
+                null -> s
+            }
+        }
     }
 
     private fun startPolling() = synchronized(gate) {

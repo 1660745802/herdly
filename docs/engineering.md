@@ -152,3 +152,31 @@ GitHub 的 REST API 对匿名调用是每小时 60 次/IP。用完之后旧版�
   background cadence until ON_START says otherwise. The pill keeps a `dataSync` foreground service
   that stops itself when the last host disconnects; it is restarted from ON_START and host changes,
   not from the background, because Android 14 forbids that.
+
+## 对话视图：读会话日志而不是读屏幕
+
+一块分屏有两种读法（见 `docs/product.md` §5），也就是两条互不相干的数据通路：
+
+- 终端视图读 `pane.read` 的渲染结果，渲染进 `TerminalGrid` 的字符网格。
+- 对话视图读 agent 自己写在主机上的 JSONL，`HostConnection.execCaptured` 起一条短命的 exec
+  通道 `tail -c 256KB` 取尾部，`TranscriptParser` 解析成 `Transcript(turns, source, failure)`。
+
+要点，都是真机踩出来的：
+
+- **按需读，不随页面读。** `loadTranscript()` 只在切到对话视图时触发。每页已有 `pane.read`
+  的流，没人看的对话不该再付一次全量读取。
+- **`execCaptured(capTail = false)`。** `TranscriptSource` 的命令自己带 `tail -c`；外层再包一次
+  `tail` 会把 `find … | tail` 的输出当成文件名。取值路径（`kind = path`）直接读绝对路径；
+  Claude Code 只给 id，于是先用 cwd 推出的项目目录快速命中，再用 `find -name <id>.jsonl` 兜底。
+- **解析是逐行的、容错的。** 开头的截断行解析失败就丢，不影响后面的整行。不认识的行按类型名单
+  跳过（`system`/`attachment`/`queue-operation`/`cost-state`…），只有 `system` 里的斜杠命令例外。
+- **谁说的话要分清。** pi 用 `role: toolResult` 写工具结果，Claude Code 用 `tool_result` 块；
+  两者都折叠成 `tool = "result"` 的一行，不冒充 agent 的回复。pi 还会为工具结果单独写一条
+  `role: user` 的消息——那条如果按用户气泡显示，页面上就会出现用户从没打过的一句
+  `Script completed`，所以只含 `tool_result` 的 user 消息按工具输出处理。
+- **渲染按手机的宽度来。** `ProseMarkdown` 产出 `ProseBlock`：段落会重新折行（agent 自己的 80 列
+  硬换行在手机上会断成碎句），代码块横向滚动不换行，表格整表横向滚动、列宽按内容。
+  表格单元格里的 `**粗体**` 标记被剥掉：格子里只有一种字重，留着标记只会让人看见星号。
+- **读不到就说读不到。** `Transcript.NO_SESSION` 表示 agent 根本没报告会话文件，另一种失败是
+  文件有了但没有能整理成对话的行；`ChatView` 对两者给不同的解释，并且都保留「重新读取」。
+  不拿屏幕快照伪造对话。

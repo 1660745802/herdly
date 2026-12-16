@@ -179,8 +179,17 @@ data class Spacing(
  * tag. Two screens, one set of numbers.
  */
 object PageBarSpec {
-    val start = DsSpace.xxs
-    val end = DsSpace.xs
+    /**
+     * Same gutter as the shared [NeoPageHeader].
+     *
+     * This bar used to start at 2dp — a back button 14dp left of where the same button sits on
+     * every other page, so stepping between pages moved the chevron. A pushed page's chrome should
+     * be in one place even when the page builds its own bar for a dark background.
+     */
+    // The default gutter, spelled out: a pushed page must not move its back button when the
+    // reader has not asked for denser spacing.
+    val start = DsSpace.l
+    val end = 4.dp
     val top = DsSpace.xs
     val gap = DsSpace.s
 }
@@ -210,7 +219,8 @@ private val Sans = FontFamily.SansSerif
  * `FontFamily.Monospace` has no CJK coverage, so the platform silently substituted system fonts
  * whose ideographs advance about 1em against our 0.5em ASCII cells: every column after the first
  * Chinese character drifted, and box-drawing frames broke. This face is exactly 0.5em / 1.0em
- * (LXGW WenKai Mono, subset to GB2312 + symbols, 3.4 MB), so two cells are always one ideograph.
+ * (Sarasa Mono SC — 等距更纱黑体, a sans-serif CJK monospace, subset to GB2312 + symbols,
+ * 2.0 MB), so two cells are always one ideograph and the ideographs read as 黑体, not 楷体.
  * Glyphs it does not carry (rare characters, dingbats) still fall back to the system font, which is
  * the right trade: a missed glyph is a cosmetic gap, a drifted column is a corrupted screen.
  */

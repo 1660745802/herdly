@@ -91,9 +91,18 @@ object BridgeCodec {
             val kind = a.string("display_agent") ?: a.string("agent") ?: "unknown"
             // Prefer a human label (user name or terminal title) over the agent kind,
             // otherwise every pi/claude row reads just "pi"/"claude".
-            val name = a.string("name")
-                ?: a.string("terminal_title_stripped")
+            //
+            // A title is only worth trusting if the CLI actually set one. Some CLIs (kiro-cli
+            // among them) never do: `terminal_title` stays at whatever the shell prompt left
+            // there, so the row ends up named `user@host: ~/dir` — the login banner of a
+            // machine, presented as the name of an agent. A title that is clearly a shell prompt
+            // is therefore discarded and the kind is used instead, which at least says "kiro"; a
+            // real title like `π - build` survives untouched.
+            val title = a.string("terminal_title_stripped")
                 ?: a.string("terminal_title")
+            val usableTitle = title?.takeUnless { looksLikeShellPrompt(it) }
+            val name = a.string("name")
+                ?: usableTitle
                 ?: a.string("display_agent")
                 ?: a.string("agent")
                 ?: paneId
@@ -162,16 +171,20 @@ object BridgeCodec {
             val p = el as? JsonObject ?: return@mapNotNull null
             val id = p.string("pane_id") ?: return@mapNotNull null
             val session = p["agent_session"] as? JsonObject
+            val paneTitle = p.string("terminal_title_stripped")
+                ?: p.string("terminal_title")
             HerdPane(
                 id = id,
                 terminalId = p.string("terminal_id") ?: id,
                 workspaceId = p.string("workspace_id") ?: return@mapNotNull null,
                 tabId = p.string("tab_id") ?: return@mapNotNull null,
+                // Same rule as an agent row: a shell's own prompt is a working directory, not a
+                // name. Falling through to the cwd below names two panes in the same directory
+                // identically anyway, so the caller can decide how to tell them apart.
                 title = p.string("label")
                     ?: p.string("title")
                     ?: p.string("display_agent")
-                    ?: p.string("terminal_title_stripped")
-                    ?: p.string("terminal_title")
+                    ?: paneTitle?.takeUnless { looksLikeShellPrompt(it) }
                     ?: id,
                 agentKind = p.string("display_agent") ?: p.string("agent"),
                 status = dev.herdwatch.model.AgentStatus.from(p.string("agent_status")),
@@ -199,6 +212,27 @@ object BridgeCodec {
 
     private fun JsonObject.string(key: String): String? =
         this[key]?.jsonPrimitive?.contentOrNull
+
+    /**
+     * Whether a terminal title is really a shell prompt rather than an agent's own name.
+     *
+     * Observed live: some CLIs never set a title, so `session.snapshot` reports the shell's
+     * `user@host: ~/path` banner (or a bare `user@host`). Showing that as an agent name told the
+     * reader the name of the computer instead of the name of the agent.
+     *
+     * The test is deliberately narrow: only the two shapes a login prompt takes. A real agent
+     * title such as `π - hyper` or `Claude Code` must never be rewritten on a guess.
+     */
+    private fun looksLikeShellPrompt(title: String): Boolean {
+        val trimmed = title.trim()
+        if (trimmed.isEmpty()) return true
+        // `user@host` with no spaces is the barest prompt form.
+        if ("@" in trimmed && ' ' !in trimmed) return true
+        // `user@host: /path` or `user@host: ~/path` — what the real kiro pane reported.
+        val head = trimmed.substringBefore(':')
+        return '@' in head && ' ' !in head && trimmed.contains(':')
+    }
+
     private fun JsonObject.long(key: String): Long? =
         this[key]?.jsonPrimitive?.longOrNull
     private fun JsonObject.bool(key: String): Boolean? =

@@ -7,10 +7,10 @@
 
     <!-- Agent 详情：更多菜单 -->
     <string name="agent_rename">重命名</string>
+    <string name="agent_menu_raw_layout">按原始布局显示</string>
+    <string name="agent_menu_wrap">按手机宽度换行</string>
     <string name="agent_menu_copy_screen">复制完整屏幕</string>
     <string name="agent_toast_copied_screen">已复制完整屏幕</string>
-    <string name="agent_menu_wrap_on">开启自动换行</string>
-    <string name="agent_menu_wrap_off">关闭自动换行</string>
     <string name="agent_menu_select_copy">选择并复制屏幕</string>
     <string name="agent_menu_stop">中断 Agent</string>
 
@@ -30,9 +30,15 @@
     <string name="agent_host_disconnected">%1$s 尚未连接，保留上次屏幕和草稿。</string>
     <string name="agent_reconnecting">正在重连…</string>
     <string name="agent_reconnect_and_read">重连并读取</string>
-    <string name="agent_evidence_not_synced">此页证据尚未同步，请重新读取后再判断。</string>
+    <string name="agent_evidence_not_synced">内容可能已过期，点刷新更新。</string>
     <string name="agent_reread">重新读取</string>
     <string name="agent_verify_remote">我已核对远端状态…</string>
+    <!-- The strip's button label has to survive being laid out beside a full sentence: at caption
+         size the long form took the width the message needed, so the message was the part that got
+         ellipsised. The button keeps the short verb; the sentence stays in the message. -->
+    <string name="agent_verify_remote_action">已核对</string>
+    <!-- Shown when a write is refused because the last one is still unconfirmed. -->
+    <string name="agent_verify_required">上一次写入还没有回执。先核对远端状态，再发这一次。</string>
 
     <!-- Agent 详情：不确定态 -->
 
@@ -134,6 +140,18 @@
     <string name="agent_takeover_confirm">接管输入</string>
     <string name="agent_takeover_cancel">只读就好</string>
     <string name="agent_takeover_chip">独占中</string>
-    <string name="agent_fit_phone">适配手机宽度</string>
-    <string name="agent_commands_type_it">回到输入框自己打</string>
+    <string name="agent_takeover_release_a11y">释放对输入的独占，返回只读</string>
+
+    <string name="agent_spec_a11y">%1$s，命令 %2$s</string>
+    <string name="agent_spec_unavailable_a11y">%1$s（%2$s），这台机器上不可用</string>
+    <string name="agent_specs_unverified">这台还没告诉 Herdly 装了哪些 agent，下面是通用列表，按实际名字填写</string>
+    <string name="agent_specs_none_installed">%1$s 上没有任何可用的 agent，先在桌面端装一个</string>
+    <string name="agent_reading_terminal">终端</string>
+    <string name="agent_reading_chat">对话</string>
+    <string name="agent_chat_show_thinking">显示思考</string>
+    <string name="agent_chat_hide_thinking">隐藏思考</string>
+    <string name="agent_menu_section_pane">这块分屏</string>
+    <string name="agent_menu_section_input">输入</string>
+    <string name="agent_menu_section_screen">屏幕</string>
+    <string name="agent_menu_section_agent">Agent</string>
 </resources>

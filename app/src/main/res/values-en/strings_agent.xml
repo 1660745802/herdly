@@ -7,10 +7,10 @@
 
     <!-- Agent detail: overflow menu -->
     <string name="agent_rename">Rename</string>
+    <string name="agent_menu_raw_layout">Show raw layout</string>
+    <string name="agent_menu_wrap">Wrap to phone width</string>
     <string name="agent_menu_copy_screen">Copy full screen</string>
     <string name="agent_toast_copied_screen">Full screen copied</string>
-    <string name="agent_menu_wrap_on">Turn on word wrap</string>
-    <string name="agent_menu_wrap_off">Turn off word wrap</string>
     <string name="agent_menu_select_copy">Select and copy screen</string>
     <string name="agent_menu_stop">Stop agent</string>
 
@@ -30,9 +30,12 @@
     <string name="agent_host_disconnected">%1$s is not connected; the last screen and draft are kept.</string>
     <string name="agent_reconnecting">Reconnecting…</string>
     <string name="agent_reconnect_and_read">Reconnect and read</string>
-    <string name="agent_evidence_not_synced">Evidence on this page is not synced yet. Reload before deciding.</string>
+    <string name="agent_evidence_not_synced">Content may be outdated. Tap refresh to update.</string>
     <string name="agent_reread">Reload</string>
     <string name="agent_verify_remote">I verified the remote state…</string>
+    <string name="agent_verify_remote_action">Verified</string>
+    <!-- Shown when a write is refused because the last one is still unconfirmed. -->
+    <string name="agent_verify_required">The last write has no receipt yet. Check the remote state before sending this one.</string>
 
     <!-- Agent detail: uncertain state -->
 
@@ -131,6 +134,18 @@
     <string name="agent_takeover_confirm">Take over</string>
     <string name="agent_takeover_cancel">Stay read-only</string>
     <string name="agent_takeover_chip">Owned</string>
-    <string name="agent_fit_phone">Fit to phone</string>
-    <string name="agent_commands_type_it">Type it in the composer</string>
+    <string name="agent_takeover_release_a11y">Release the keyboard and go back to read-only</string>
+
+    <string name="agent_spec_a11y">%1$s, command %2$s</string>
+    <string name="agent_spec_unavailable_a11y">%1$s (%2$s), not available on this machine</string>
+    <string name="agent_specs_unverified">This host has not reported its agents yet; the list below is a generic one, and the name is what counts</string>
+    <string name="agent_specs_none_installed">No usable agent on %1$s; install one on the desktop first</string>
+    <string name="agent_reading_terminal">Terminal</string>
+    <string name="agent_reading_chat">Chat</string>
+    <string name="agent_chat_show_thinking">Show thinking</string>
+    <string name="agent_chat_hide_thinking">Hide thinking</string>
+    <string name="agent_menu_section_pane">This pane</string>
+    <string name="agent_menu_section_input">Input</string>
+    <string name="agent_menu_section_screen">Screen</string>
+    <string name="agent_menu_section_agent">Agent</string>
 </resources>

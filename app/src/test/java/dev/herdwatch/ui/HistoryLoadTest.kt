@@ -75,8 +75,8 @@ class HistoryLoadTest {
             runCurrent()
             vm.loadMoreHistory()
             runCurrent()
-            assertEquals(listOf(1200, 2400, 4800), requests)
-            assertEquals("screen of 4800", vm.ui.value.detail.text)
+            assertEquals(listOf(3000, 6000, 12000), requests)
+            assertEquals("screen of 12000", vm.ui.value.detail.text)
             assertFalse(vm.ui.value.detail.historyEnded)
         } finally {
             models.clear()
@@ -191,7 +191,7 @@ class HistoryLoadTest {
             assertTrue(vm.ui.value.detail.historyFailed)
             assertFalse(vm.ui.value.detail.historyEnded)
             // The visible text survived the failed tail read: a timeout must not blank the page.
-            assertEquals("screen of 1200", vm.ui.value.detail.text)
+            assertEquals("screen of 3000", vm.ui.value.detail.text)
             // Scrolling again must not hammer a failing host...
             val asked = requests.size
             vm.loadMoreHistory()
@@ -203,7 +203,7 @@ class HistoryLoadTest {
             runCurrent()
             assertEquals(asked + 1, requests.size)
             assertFalse(vm.ui.value.detail.historyFailed)
-            assertEquals("screen of 2400", vm.ui.value.detail.text)
+            assertEquals("screen of 6000", vm.ui.value.detail.text)
         } finally {
             models.clear()
             Dispatchers.resetMain()
@@ -241,7 +241,7 @@ class HistoryLoadTest {
             // every three-second poll re-download the archive the reader had scrolled through.
             vm.refreshPaneQuietly()
             runCurrent()
-            assertEquals(listOf(1200, 2400, 4800, 1200), requests)
+            assertEquals(listOf(3000, 6000, 12000, 3000), requests)
         } finally {
             models.clear()
             Dispatchers.resetMain()

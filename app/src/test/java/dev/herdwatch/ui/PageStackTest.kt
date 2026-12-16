@@ -79,6 +79,12 @@ class PageStackTest {
             assertEquals("the trail root is the tab we started from", Screen.Hosts, vm.ui.value.screen)
         } finally {
             models.clear()
+            // `clear()` cancels the view model scopes, and a cancelled coroutine finishes on its
+            // next dispatch - which, after `resetMain()`, would be the real Main dispatcher. A JVM
+            // unit test has no `Looper`, so that resumption throws out of the job's completion
+            // handler and fails the test for something no production code did wrong. Let every
+            // cancelled job run to completion while the test dispatcher is still installed.
+            runCurrent()
             Dispatchers.resetMain()
         }
     }
@@ -106,6 +112,12 @@ class PageStackTest {
             assertEquals("one back leaves the tree", Screen.Hosts, vm.ui.value.screen)
         } finally {
             models.clear()
+            // `clear()` cancels the view model scopes, and a cancelled coroutine finishes on its
+            // next dispatch - which, after `resetMain()`, would be the real Main dispatcher. A JVM
+            // unit test has no `Looper`, so that resumption throws out of the job's completion
+            // handler and fails the test for something no production code did wrong. Let every
+            // cancelled job run to completion while the test dispatcher is still installed.
+            runCurrent()
             Dispatchers.resetMain()
         }
     }
@@ -157,6 +169,12 @@ class PageStackTest {
             assertEquals(Screen.Hosts, after.ui.value.screen)
         } finally {
             models.clear()
+            // `clear()` cancels the view model scopes, and a cancelled coroutine finishes on its
+            // next dispatch - which, after `resetMain()`, would be the real Main dispatcher. A JVM
+            // unit test has no `Looper`, so that resumption throws out of the job's completion
+            // handler and fails the test for something no production code did wrong. Let every
+            // cancelled job run to completion while the test dispatcher is still installed.
+            runCurrent()
             Dispatchers.resetMain()
         }
     }

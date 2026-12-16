@@ -72,8 +72,10 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.herdwatch.R
+import dev.herdwatch.domain.PaneNames
 import dev.herdwatch.model.Agent
 import dev.herdwatch.model.HerdPane
 import dev.herdwatch.model.AgentStatus
@@ -237,8 +239,14 @@ fun InboxScreen(
                     ),
                 ).joinToString(stringResource(R.string.inbox_list_separator))
             },
-            compact = compact,
-            leading = if (compact) null else ({ BrandMark() }),
+            // The page's own name is a heading, not a masthead. Drawn as a brand block above the
+            // title it cost about 200dp of every screen — a sixth of the phone — to say the same
+            // word the launcher already says, and the first agent row did not start until a third
+            // of the way down. Two facts belong here instead: which app, and what is in it.
+            compact = true,
+            // The mark survives as a 28dp glyph beside the title: the page still says what it is,
+            // without reserving a masthead row to say it.
+            leading = ({ BrandMark(mark = 28.dp) }),
             actions = {
                 // Nothing to search and nothing to refresh before the first machine exists: two live
                 // controls over an empty page invite a tap that can only do nothing.
@@ -257,6 +265,9 @@ fun InboxScreen(
             },
         )
 
+        // The chip lane is a page block, not part of the title: it used to sit flush under the
+        // subtitle, so the first host card's rim showed right beneath it and the page opened with
+        // two things touching. The gap says the chips and the list are separate blocks.
         if (ui.repo.hosts.size > 1) {
             HostStrip(
                 hosts = ui.repo.hosts,
@@ -539,11 +550,22 @@ private fun LazyListScope.hostQueueBlocks(
         // twice in one machine block, once with a status and once with a path, and made the reader
         // wonder which row to tap. The agent row is the richer one, so the pane list keeps only the
         // panes that have no agent above them.
-        val agentPanes = hostAgents.map { it.paneId }.toSet()
-        val hostPanes = panesByHost[runtime.host.id].orEmpty()
-            .filterNot { it.second.id in agentPanes }
         val shownAgents = if (emitAgents) hostAgents else emptyList()
-        val shownPanes = if (emitPanes) hostPanes else emptyList()
+        // Every pane the host reports, not just the ones without an agent: the tree draws one row
+        // per pane and decides from `agentByPane` how that row looks. Filtering the agent panes out
+        // here is what used to need a second, separately grouped list to put them back.
+        //
+        // On a wide screen the split columns each emit part of the tree, and there the old keep-
+        // agent-panes-out rule still applies: the agent column would otherwise repeat every agent
+        // pane as a shell row, and the pane column would repeat it as a second row of its own.
+        val showWholeTree = emitAgents && emitPanes
+        val agentPanes = hostAgents.map { it.paneId }.toSet()
+        val shownPanes = if (!emitPanes) {
+            emptyList()
+        } else {
+            panesByHost[runtime.host.id].orEmpty()
+                .filterNot { !showWholeTree && it.second.id in agentPanes }
+        }
         if (shownAgents.isEmpty() && shownPanes.isEmpty()) return@forEach
         if (!first) {
             item(key = "host-rule:" + runtime.host.id) { HostBlockRule() }
@@ -552,36 +574,91 @@ private fun LazyListScope.hostQueueBlocks(
         item(key = "host-block:" + runtime.host.id) {
             HostBlockHeader(runtime, shownAgents, shownPanes.map { it.second })
         }
-        if (shownAgents.isNotEmpty()) {
-            item(key = "host-agents-label:" + runtime.host.id) {
-                BlockLabel(stringResource(R.string.inbox_block_agents))
+        // One tree per machine: workspace → tab → pane. The two lists used to be drawn one after
+        // the other with their own workspace headings, so a machine with agents in `performance_test`
+        // and shells in the same workspace printed that name three times — once for the agents and
+        // twice more for two tabs of shells — and the reader had no way to tell which of the three
+        // headings they were under. A pane is a pane whether or not an agent is drawing in it, so
+        // it gets one row in one place, and the row says which of the two it is.
+        machineTreeItems(
+            runtime = runtime,
+            agents = shownAgents,
+            panes = shownPanes.map { it.second },
+            now = now,
+            onOpenAgent = onOpenAgent,
+            onOpenPane = onOpenPane,
+        )
+    }
+}
+
+/**
+ * One machine's tree, with every pane in exactly one row.
+ *
+ * The ordering is the host's own: workspaces as `session.snapshot` lists them, tabs and panes as
+ * they appear inside the workspace. An agent is looked up by pane id, so a pane that is running
+ * one draws the agent's row and a pane that is not draws the shell's — the same row either way.
+ */
+private fun LazyListScope.machineTreeItems(
+    runtime: HostRuntime,
+    agents: List<Agent>,
+    panes: List<HerdPane>,
+    now: State<Long>,
+    onOpenAgent: (Agent) -> Unit,
+    onOpenPane: ((String, String) -> Unit)?,
+) {
+    val agentByPane = agents.associateBy { it.paneId }
+    val byWorkspace = panes.groupBy { it.workspaceId }
+    // Three workspaces on the real host were all named `performance_test`, and each had a tab
+    // named `1`. Drawn by name alone the tree showed the same two headings three times and gave
+    // the reader no way to tell one subtree from another — the only thing that differed was the
+    // panes inside them. A number disambiguates at a glance, and it is the same number the
+    // structure page already prints (`W1`), so the two pages name the same workspace the same way.
+    byWorkspace.forEach { (workspaceId, workspacePanes) ->
+        val workspace = runtime.structure.workspaces.firstOrNull { it.id == workspaceId }
+        if (workspace != null) {
+            item(key = "ws:" + runtime.host.id + ":" + workspaceId) {
+                TreeHeading(
+                    stringResource(R.string.inbox_workspace_heading, workspace.number, workspace.label),
+                    NeoGlyph.Workspace,
+                    top = DsSpace.m,
+                )
             }
         }
-        if (shownAgents.isNotEmpty()) {
-            agentQueueItems(
-                agentGroup = shownAgents,
-                hosts = listOf(runtime),
-                now = now,
-                showHeader = false,
-                showHostHeadings = false,
-                onOpenAgent = onOpenAgent,
-            )
-        }
-        if (shownPanes.isNotEmpty()) {
-            item(key = "host-panes-label:" + runtime.host.id) {
-                BlockLabel(stringResource(R.string.inbox_block_panes))
+        val byTab = workspacePanes.groupBy { it.tabId }
+        byTab.forEach { (tabId, group) ->
+            val tab = runtime.structure.tabs.firstOrNull { it.id == tabId }
+            val tabLabel = tab?.label ?: tabId.substringAfterLast(':')
+            item(key = "tab:" + runtime.host.id + ":" + tabId) {
+                TreeHeading(tabLabel, NeoGlyph.Tab, depth = 1)
             }
-        }
-        if (shownPanes.isNotEmpty()) {
-            paneItems(
-                scopedHosts = listOf(runtime),
-                panes = shownPanes,
-                scopedAgents = shownAgents,
-                showHeader = false,
-                showHostHeadings = false,
-                onOpenPane = onOpenPane,
-                onOpenAgent = onOpenAgent,
-            )
+            // Names are resolved against the tab's own panes, so a row grows just far enough into
+            // its path to stop looking like its neighbour. See PaneNames.
+            val paneNames = PaneNames.of(group)
+            item(key = "panes:" + runtime.host.id + ":" + tabId) {
+                NeoCard(modifier = Modifier.fillMaxWidth(), depth = DsElev.soft) {
+                    Column(Modifier.fillMaxWidth()) {
+                        group.forEachIndexed { index, pane ->
+                            val agent = agentByPane[pane.id]
+                            if (agent != null) {
+                                AgentRow(agent, now, runtime, hostScoped = true, compact = true) {
+                                    onOpenAgent(agent)
+                                }
+                            } else {
+                                PaneRow(
+                                    pane = pane,
+                                    runtime = runtime,
+                                    agent = null,
+                                    hostScoped = true,
+                                    name = paneNames[pane.id],
+                                ) {
+                                    if (onOpenPane != null) onOpenPane(runtime.host.id, pane.id)
+                                }
+                            }
+                            if (index != group.lastIndex) NeoDivider(inset = DsSpace.l)
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -684,15 +761,40 @@ private fun OfflineHostRow(
 }
 
 /** A structural caption inside a machine block: which half of the block follows. */
+/**
+ * One heading level for the tree, used by workspaces, tabs and the agent/shell blocks alike.
+ *
+ * The inbox used to draw three levels as three different things: a workspace was a caption with a
+ * 2×2 glyph, a tab was the same caption indented one step with a frame glyph, and the agent block
+ * announced itself in uppercase Latin (`AGENT`) between two Chinese headings. Read together they
+ * looked like three unrelated kinds of label rather than a path, and the uppercase row in
+ * particular read as a section of some other app. One glyph, one weight, one ink for the whole
+ * tree; [depth] alone says how far in you are.
+ */
 @Composable
-private fun BlockLabel(text: String) {
+private fun TreeHeading(
+    text: String,
+    glyph: NeoGlyph,
+    depth: Int = 0,
+    top: Dp = DsSpace.s,
+) {
     val colors = ds()
-    Text(
-        text,
-        style = DsTypography.micro,
-        color = colors.textFaint,
-        modifier = Modifier.padding(start = DsSpace.s, top = DsSpace.s, bottom = DsSpace.xxs),
-    )
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = DsSpace.s + (DsSpace.s * depth), top = top, bottom = DsSpace.xxs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        NeoIcon(glyph, modifier = Modifier.size(14.dp), tint = colors.textFaint)
+        Spacer(Modifier.width(DsSpace.xs))
+        Text(
+            text,
+            style = DsTypography.caption,
+            color = colors.textSoft,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
 }
 
 /**
@@ -813,21 +915,7 @@ private fun LazyListScope.agentQueueItems(
         byWorkspace.forEach { (workspaceLabel, workspaceAgents) ->
             if (workspaceLabel.isNotBlank()) {
                 item(key = "agents-ws:$hostId:$workspaceLabel") {
-                    val colors = ds()
-                    Row(
-                        Modifier.fillMaxWidth().padding(start = DsSpace.s, top = DsSpace.s, bottom = DsSpace.xxs),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        NeoIcon(NeoGlyph.Workspace, modifier = Modifier.size(14.dp), tint = colors.textFaint)
-                        Spacer(Modifier.width(DsSpace.xs))
-                        Text(
-                            workspaceLabel,
-                            style = DsTypography.caption,
-                            color = colors.textSoft,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    TreeHeading(workspaceLabel, NeoGlyph.Workspace)
                 }
             }
             item(key = "agents-card:$hostId:$workspaceLabel") {
@@ -906,47 +994,19 @@ private fun LazyListScope.paneItems(
             val workspace = runtime.structure.workspaces.firstOrNull { it.id == workspaceId }
             if (workspace?.label != null) {
                 item(key = "ws:" + runtime.host.id + ":" + workspaceId) {
-                    val colors = ds()
-                    // A group label, not a second title: caption in the soft ink with a small
-                    // glyph, one step above the tab sub-level (which indents further).
-                    Row(
-                        Modifier.padding(start = DsSpace.s, top = DsSpace.m, bottom = DsSpace.xxs),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        NeoIcon(NeoGlyph.Workspace, modifier = Modifier.size(14.dp), tint = colors.textFaint)
-                        Spacer(Modifier.width(DsSpace.xs))
-                        Text(
-                            workspace.label,
-                            style = DsTypography.caption,
-                            color = colors.textSoft,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    TreeHeading(workspace.label, NeoGlyph.Workspace, top = DsSpace.m)
                 }
             }
             val groups = workspacePanes.groupBy { it.tabId }
             groups.forEach { (tabId, group) ->
+                // Names are resolved against the tab's own panes, so a row grows just far enough
+                // into its path to stop looking like its neighbour. See PaneNames.
+                val paneNames = PaneNames.of(group)
                 val tab = tabs.firstOrNull { it.id == tabId }
-                // The tab is a sub-level of the workspace heading above: a small glyph and a
-                // caption, indented one step so the tree reads without a rail.
+                // Same heading as the workspace above; depth alone says it is one level in.
                 val tabLabel = tab?.label ?: tabId.substringAfterLast(':')
                 item(key = "tab:" + runtime.host.id + ":" + tabId) {
-                    val colors = ds()
-                    Row(
-                        Modifier.fillMaxWidth().padding(start = DsSpace.m, top = DsSpace.s, bottom = DsSpace.xxs),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        NeoIcon(NeoGlyph.Tab, modifier = Modifier.size(14.dp), tint = colors.textFaint)
-                        Spacer(Modifier.width(DsSpace.xs))
-                        Text(
-                            tabLabel,
-                            style = DsTypography.caption,
-                            color = colors.textSoft,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    TreeHeading(tabLabel, NeoGlyph.Tab, depth = 1)
                 }
                 item(key = "panes:" + runtime.host.id + ":" + tabId) {
                     NeoCard(modifier = Modifier.fillMaxWidth(), depth = DsElev.soft) {
@@ -957,6 +1017,7 @@ private fun LazyListScope.paneItems(
                                     runtime = runtime,
                                     agent = scopedAgents.firstOrNull { it.hostId == runtime.host.id && it.paneId == pane.id },
                                     hostScoped = true,
+                                    name = paneNames[pane.id],
                                 ) {
                                     if (onOpenPane != null) onOpenPane(runtime.host.id, pane.id)
                                     else runtimeHostAgent(scopedAgents, pane, runtime)
@@ -1143,11 +1204,11 @@ private fun PanesEmptyCard(query: String, onRefresh: () -> Unit) {
 }
 
 @Composable
-private fun BrandMark() {
+private fun BrandMark(mark: Dp = 38.dp) {
     val colors = ds()
     Canvas(
         Modifier
-            .size(38.dp)
+            .size(mark)
             .clip(RoundedCornerShape(DsRadius.key))
             .background(colors.well),
     ) {
@@ -1175,7 +1236,12 @@ private fun HostStrip(
 ) {
     val colors = ds()
     LazyRow(
-        Modifier.fillMaxWidth(),
+        // Top and bottom gaps are the page's block rhythm: the lane is a block between the title
+        // and the queue, and when it sat flush against the queue's first card the two read as one
+        // surface with a stray arc across it.
+        Modifier.fillMaxWidth().padding(top = DsSpace.xs, bottom = spacing().block),
+        // A chip row scrolls edge to edge on purpose: the gutter lives in the content padding so a
+        // half-scrolled chip can slide out under the screen edge instead of stopping at a margin.
         contentPadding = PaddingValues(horizontal = spacing().gutter),
         horizontalArrangement = Arrangement.spacedBy(DsSpace.s),
     ) {
@@ -1246,6 +1312,7 @@ private fun PaneRow(
     runtime: HostRuntime,
     agent: Agent?,
     hostScoped: Boolean,
+    name: String? = null,
     onClick: () -> Unit,
 ) {
     val colors = ds()
@@ -1262,8 +1329,10 @@ private fun PaneRow(
         else -> agentStatusColor(pane.status)
     }
     // Terminal titles for a shell are the whole "user@host" string; the directory is the useful name.
-    val name = if (isShell) {
-        pane.cwd?.trimEnd('/')?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: pane.title
+    // `name` is the caller's sibling-aware name when it resolved one, which may reach further into
+    // the path than the last segment to avoid reading like its neighbour.
+    val displayName = if (isShell) {
+        name ?: pane.cwd?.trimEnd('/')?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: pane.title
     } else {
         pane.title
     }
@@ -1277,21 +1346,29 @@ private fun PaneRow(
         Row(verticalAlignment = Alignment.CenterVertically) {
             NeoLamp(color = lamp, pulse = agent?.status == AgentStatus.WORKING)
             Spacer(Modifier.width(DsSpace.m))
+            val rowTitle = displayName.ifBlank { pane.id }
+            // The short id is here to tell this row from its siblings. When the name fell all the
+            // way back to the id — the two panes share a directory, so nothing else distinguishes
+            // them — printing `p1` beside `w4:p1` says the same thing twice in one row.
+            val shortId = pane.id.substringAfterLast(':')
+            val showShortId = rowTitle != shortId && rowTitle != pane.id
             Text(
-                name.ifBlank { pane.id },
+                rowTitle,
                 style = DsTypography.bodyStrong,
                 color = colors.text,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            Text(
-                pane.id.substringAfterLast(':'),
-                style = DsTypography.mono,
-                color = colors.textFaint,
-                maxLines = 1,
-                modifier = Modifier.padding(start = DsSpace.s),
-            )
+            if (showShortId) {
+                Text(
+                    shortId,
+                    style = DsTypography.mono,
+                    color = colors.textFaint,
+                    maxLines = 1,
+                    modifier = Modifier.padding(start = DsSpace.s),
+                )
+            }
             Spacer(Modifier.width(DsSpace.s))
             Text(statusLabel, style = DsTypography.caption, color = colors.textSoft, maxLines = 1)
             // The destination is part of the row: an agent pane opens a conversation, a shell pane

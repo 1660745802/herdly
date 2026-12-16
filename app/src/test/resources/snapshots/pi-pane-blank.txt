@@ -1,0 +1,15 @@
+
+
+Demo agent output
+
+Status: waiting for input
+
+A synthetic pane fixture keeps blank rows and visible rows together.
+
+────────────────────────────────────────────────────────────────────────
+
+Ready.
+
+
+
+The end.

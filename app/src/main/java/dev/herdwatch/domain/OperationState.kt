@@ -80,4 +80,26 @@ class OperationState {
             notice = Str.get(R.string.policy_verified_notice),
         )
     }
+
+    /**
+     * A confirmed write is the receipt for whatever the page was still asking about.
+     *
+     * Leaving the previous notice up after a success is the worst possible moment to keep saying
+     * "check the remote state": the user just watched it work, and a page that keeps insisting
+     * otherwise teaches them to stop reading the one line that explains a refusal.
+     */
+    fun settle(key: String) {
+        val old = operations[key] ?: return
+        // A blank notice is not "nothing to clear" — it is the broken state this method exists to
+        // fix, so only an already-absent notice short-circuits.
+        if (old.inFlight || old.notice == null) return
+        operations[key] = old.copy(
+            // `null`, not "": the page draws its strip from `notice != null`, so an empty string
+            // is a notice that is present but says nothing — a lamp and an action with no
+            // sentence explaining either.
+            notice = null,
+            uncertain = false,
+            verificationRequired = false,
+        )
+    }
 }

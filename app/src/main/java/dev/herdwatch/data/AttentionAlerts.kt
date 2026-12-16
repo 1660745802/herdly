@@ -37,6 +37,16 @@ internal class AttentionAlerts {
             previous = observed
             return emptyList()
         }
+        // A host that failed to answer this round contributes no agents at all. Its panes did not
+        // become idle — they were not observed. Forget only the agents that are gone *and* whose
+        // host is still producing rows; otherwise a single missed poll resets history, the agent
+        // comes back as "brand new", and the transition it just made is silently re-baselined.
+        // `Agent.key` is "$hostId:$paneId" (model/Models.kt:123).
+        val present = agents.mapTo(HashSet()) { it.key }
+        val hostsPresent = agents.mapTo(HashSet()) { it.hostId }
+        previous = previous.filterKeys { key ->
+            key in present || key.substringBefore(':') !in hostsPresent
+        }
         val alerts = ArrayList<Alert>()
         for (agent in agents) {
             // An agent we have no history for is either brand new or came back with a reconnect.

@@ -21,7 +21,7 @@
     <string name="hosts_session_exit">已结束 · 退出码 %1$d</string>
     <string name="hosts_session_failed">连接失败</string>
     <string name="hosts_sessions_hint">这些会话在进程里活着，离开页面不会断开；点一行回到原终端。</string>
-    <string name="hosts_resume_terminal">回到终端</string>
+    <string name="hosts_resume_terminal">打开终端</string>
     <string name="hosts_open_terminal">打开终端</string>
     <string name="hosts_open_terminal_card">打开终端</string>
     <string name="hosts_details">详情</string>

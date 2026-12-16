@@ -38,6 +38,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -89,8 +90,7 @@ fun HostsScreen(
     onTerminal: (String) -> Unit,
     onManage: (String) -> Unit,
     onOpenHelp: () -> Unit,
-    // Host whose SSH session is still alive in this process. Sessions outlive the page now, so the
-    // card can say 「回到终端」 instead of pretending nothing is running.
+    // Host whose SSH session is still alive in this process.
     liveSessions: Set<String> = emptySet(),
     // Every session the process holds, ended ones included: a shell that exited is still holding
     // its scrollback, and the only way to end one used to be the app's own overflow menu.
@@ -170,7 +170,7 @@ fun HostsScreen(
                         .minByOrNull { urgencyOf(it.status) }
                         ?.status,
                     modifier = animateItemMotion(),
-                    liveSession = runtime.host.id in liveSessions,
+
                     onTerminal = { onTerminal(runtime.host.id) },
                     onManage = { onManage(runtime.host.id) },
                     onReconnect = { onReconnect(runtime.host.id) },
@@ -337,7 +337,7 @@ private fun KeyFingerprint(caption: String, value: String) {
 private fun HostCard(
     runtime: HostRuntime,
     mostUrgent: AgentStatus? = null,
-    liveSession: Boolean = false,
+
     modifier: Modifier = Modifier,
     onTerminal: () -> Unit,
     onManage: () -> Unit,
@@ -415,13 +415,29 @@ private fun HostCard(
                     }
                 }
             }
-            Text(
-                "${host.user}@${host.host}:${host.port}",
-                style = DsTypography.mono,
-                color = colors.textSoft,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            // The address and the sync time on one line: both answer "which machine, and how
+            // fresh is what I am looking at", and three stacked one-line texts were what made a
+            // card 490dp tall with one button on it. The address keeps its own row when a route
+            // note follows it, because that note describes the address.
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "${host.user}@${host.host}:${host.port}",
+                    style = DsTypography.mono,
+                    color = colors.textSoft,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (!host.hasFallback) {
+                    Spacer(Modifier.width(DsSpace.s))
+                    Text(
+                        stringResource(R.string.hosts_last_sync, formatAgo(runtime.lastSyncAt, System.currentTimeMillis())),
+                        style = DsTypography.caption,
+                        color = colors.textFaint,
+                        maxLines = 1,
+                    )
+                }
+            }
             // With a fallback address the primary one above is only half the story: say which
             // route the live session took, so "home goes over Wi-Fi" is verifiable, not assumed.
             val route = runtime.activeAddress
@@ -446,6 +462,11 @@ private fun HostCard(
             Spacer(Modifier.height(DsSpace.s))
             // No crossfade on the label itself: the motion table has no text-content animation,
             // and 180ms was off the table anyway. The state word simply updates.
+            //
+            // A connected card carries its sync time at the end of this line rather than on a
+            // third text row of its own, and the failure text below keeps it for the same reason:
+            // a card that devotes four stacked lines to say "connected, 2 agents, synced just now"
+            // is 490dp of card for one button.
             Text(
                 when (conn) {
                     is ConnState.Connected ->
@@ -474,12 +495,6 @@ private fun HostCard(
                 },
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(DsSpace.xs))
-            Text(
-                stringResource(R.string.hosts_last_sync, formatAgo(runtime.lastSyncAt, System.currentTimeMillis())),
-                style = DsTypography.caption,
-                color = colors.textFaint,
             )
             if (conn is ConnState.Failed && runtime.keyMismatch == null && runtime.pendingKey == null &&
                 conn.kind != FailureKind.BRIDGE
@@ -547,10 +562,11 @@ private fun HostCard(
                 } else {
                     NeoButton(
                         label = stringResource(
-                            // The card row also carries 会话 and a chevron; "Open terminal" ellipsised
-                            // to "Open t…" in English, so this slot uses the short label while the
-                            // structure panel keeps the full sentence.
-                            if (liveSession) R.string.hosts_resume_terminal else R.string.hosts_open_terminal_card,
+                            // One verb for one action. This row used to say 「回到终端」 for a live
+                            // session and 「打开终端」 for a fresh one — the same act, two names, on
+                            // two cards of the same page. The row also carries 会话 and a chevron, so
+                            // the label stays short enough for English not to ellipsise.
+                            R.string.hosts_open_terminal_card,
                         ),
                         onClick = onTerminal,
                         tone = NeoButtonTone.Primary,
@@ -558,25 +574,30 @@ private fun HostCard(
                         compact = true,
                         modifier = Modifier.weight(1f),
                     )
-                    // Ghost, not Quiet: Quiet paints a plate the same size as the primary button,
-                    // so the row read as two equal choices with a stray chevron beside them. The
-                    // sessions page is the secondary door and should look like one.
-                    // Without a bridge there is no tree to browse, so the door is not offered.
-                    if ((conn as? ConnState.Failed)?.kind != FailureKind.BRIDGE) NeoButton(
+                }
+            }
+            Spacer(Modifier.height(DsSpace.xs))
+            // The secondary doors share one line at the card's foot instead of standing beside
+            // the primary button: three controls in one row of equal width made 打开终端 look like
+            // one of three options, when it is the thing the card exists for. Both are text here,
+            // so the row reads as a footer of links, and the chevrons say which way each one goes.
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(DsSpace.l),
+            ) {
+                // Without a bridge there is no tree to browse, so the door is not offered.
+                if ((conn as? ConnState.Failed)?.kind != FailureKind.BRIDGE) {
+                    CardLink(
                         label = stringResource(R.string.hosts_sessions),
+                        glyph = NeoGlyph.Workspace,
                         onClick = onManage,
-                        tone = NeoButtonTone.Ghost,
-                        icon = NeoGlyph.Workspace,
-                        compact = true,
-                        modifier = Modifier.weight(1f),
                     )
                 }
-                NeoIconButton(
+                CardLink(
+                    label = stringResource(if (details) R.string.common_collapse else R.string.hosts_details),
                     glyph = if (details) NeoGlyph.ChevronDown else NeoGlyph.ChevronRight,
                     onClick = { details = !details },
-                    contentDescription = stringResource(
-                        if (details) R.string.common_collapse else R.string.hosts_details,
-                    ),
                 )
             }
             ExpandableSection(details) {
@@ -689,6 +710,31 @@ private fun HostCard(
                 }
             }
         }
+    }
+}
+
+/**
+ * A secondary door on a host card, drawn as a line of text rather than a plate.
+ *
+ * The card has exactly one primary action (open the terminal) and up to two secondary ones. Two
+ * `NeoButton`s of equal weight in the same row as the primary made all three read as choices of
+ * the same rank, which is why 打开终端 looked optional on a page whose whole job is opening it.
+ * A text link also survives translation: 会话 / 详情 fit beside the button, "Sessions" / "Details"
+ * did not fit when they were pills.
+ */
+@Composable
+private fun CardLink(label: String, glyph: NeoGlyph, onClick: () -> Unit) {
+    val colors = ds()
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(DsRadius.pill))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = DsSpace.s, vertical = DsSpace.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        NeoIcon(glyph, modifier = Modifier.size(16.dp), tint = colors.textSoft)
+        Spacer(Modifier.width(DsSpace.xs))
+        Text(label, style = DsTypography.caption, color = colors.textSoft, maxLines = 1)
     }
 }
 

@@ -57,6 +57,7 @@
     <string name="structure_summary_line">%1$s · %2$s · %3$s</string>
     <string name="structure_occupancy_unverified">Pane occupancy cannot be verified right now, so starting agents in existing panes is unavailable. Create a new task from the inbox instead.</string>
     <string name="structure_no_available_shells">No verified idle shell pane. Create a tab and retry; existing agents are never touched.</string>
+    <string name="structure_no_shell_start_in_new_tab">No verified idle shell pane. Starting an agent opens a new tab for it; existing agents are never touched.</string>
     <!-- %1$s: relative time (just now / Ns ago / clock time) -->
     <string name="structure_last_sync">Last successful sync: %1$s</string>
 
@@ -95,6 +96,9 @@
 
     <!-- Start agent sheet -->
     <string name="structure_start_sheet_body">Only panes verified to be idle shells on connected hosts are listed. Check the target before starting.</string>
+    <string name="structure_start_sheet_body_new_tab">This host has no verified idle shell pane, so a new tab is created and the agent starts inside it. Existing panes are never touched.</string>
+    <string name="structure_target_new_tab">Target</string>
+    <string name="structure_target_new_tab_detail">%1$s · a new tab</string>
     <string name="structure_target_pane">Target pane</string>
     <string name="structure_no_candidates_no_agents">Pane occupancy cannot be verified. Create a tab and try again.</string>
     <string name="structure_no_candidates_no_shells">No verified free shell panes. Go back to the structure, create a tab and refresh; no start command is ever sent into an existing agent or an unrecognized pane.</string>

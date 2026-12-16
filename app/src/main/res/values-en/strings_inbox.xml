@@ -89,8 +89,10 @@
         <item quantity="one">%d pane</item>
         <item quantity="other">%d panes</item>
     </plurals>
-    <string name="inbox_block_agents">AGENTS</string>
+    <string name="inbox_block_agents">Agents</string>
     <string name="inbox_block_panes">SESSIONS</string>
+    <!-- Workspace heading: number then name, matching the W1/W2 the structure page prints. -->
+    <string name="inbox_workspace_heading">W%1$d · %2$s</string>
             <string name="inbox_cd_open_host">Open sessions on %1$s</string>
     <string name="inbox_waiting_for">waiting %1$s</string>
 </resources>

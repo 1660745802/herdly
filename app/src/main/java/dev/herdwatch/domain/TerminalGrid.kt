@@ -1,0 +1,389 @@
+package dev.herdwatch.domain
+
+/**
+ * One row of a pane's screen, cut into the cells it actually occupies.
+ *
+ * A terminal row is a row of cells, not a line of text: a double-width glyph owns two of them, a
+ * combining mark owns none, and a break in styling starts a new run. Everything that needs the
+ * grid's real geometry goes through here so there is exactly one place that decides what a cell is.
+ */
+data class GridRow(
+    /** Visible width in cells, counting a double-width glyph as two. */
+    val cells: Int,
+    /** Styled spans in reading order; consecutive cells with the same style are one span. */
+    val runs: List<GridRun>,
+    /** True when the row is drawing (rule, box, table) and must not be re-flowed as prose. */
+    val framed: Boolean,
+)
+
+/**
+ * A styled span: [text] occupies [cells] cells starting at column [col].
+ *
+ * [col] is carried rather than accumulated at draw time because the painter needs each span's
+ * starting x position, and computing it twice (once for width, once for paint) is how the two
+ * disagree.
+ */
+data class GridRun(
+    val col: Int,
+    val cells: Int,
+    val text: String,
+    val style: CellStyle,
+)
+
+/** The parts of a cell's look that this grid cares about. */
+data class CellStyle(
+    val fg: Int?,
+    val bg: Int?,
+    val bold: Boolean,
+    val dim: Boolean,
+    val italic: Boolean,
+    val underline: Boolean,
+    val inverse: Boolean,
+) {
+    companion object {
+        val PLAIN = CellStyle(
+            fg = null,
+            bg = null,
+            bold = false,
+            dim = false,
+            italic = false,
+            underline = false,
+            inverse = false,
+        )
+    }
+}
+
+/**
+ * Turns rendered pane rows into a cell grid.
+ *
+ * Input is what the bridge gives us — `pane.read` text, already rendered by the host — so this is
+ * a *parser*, not a terminal emulator: it handles SGR colour and attribute runs, and it measures
+ * cell widths the same way the terminal does. It deliberately does not interpret cursor movement,
+ * erase sequences or scroll regions; those have already happened on the host, and re-running them
+ * on a snapshot would be a second, wrong terminal.
+ */
+object TerminalGrid {
+    private const val TAB_STOP = 8
+
+    /** Max rows kept: a screenful is a few hundred; this bounds memory for a 12k-line history. */
+    const val MAX_ROWS = 12_000
+
+    fun parse(text: String): List<GridRow> {
+        if (text.isEmpty()) return emptyList()
+        val rows = ArrayList<GridRow>(64)
+        // split() would turn a trailing newline into a phantom empty row: the last row on screen is
+        // the one the newline ended, and an extra blank line moves the cursor's row.
+        for (line in text.removeSuffix("\n").split('\n')) {
+            rows += parseRow(line)
+            if (rows.size >= MAX_ROWS) break
+        }
+        return rows
+    }
+
+    fun parseRow(line: String): GridRow {
+        if (line.isEmpty()) return GridRow(cells = 0, runs = emptyList(), framed = false)
+        val runs = ArrayList<GridRun>(4)
+        var col = 0
+        var index = 0
+        var style = CellStyle.PLAIN
+        var spanStart = 0
+        val plain = StringBuilder(line.length)
+
+        fun flush(endExclusive: Int) {
+            if (endExclusive <= spanStart) return
+            val text = plain.substring(spanStart, endExclusive)
+            if (text.isEmpty()) return
+            val cells = cellSpan(text)
+            if (cells <= 0) {
+                // A run that occupies no cells (only zero-width marks) still belongs to the span
+                // before it; folding it in keeps the painter's column arithmetic exact.
+                if (runs.isNotEmpty()) {
+                    val last = runs.removeAt(runs.lastIndex)
+                    runs += last.copy(text = last.text + text, cells = last.cells + cells)
+                }
+                return
+            }
+            runs += GridRun(col = col, cells = cells, text = text, style = style)
+            col += cells
+        }
+
+        while (index < line.length) {
+            val ch = line[index]
+            if (ch == '\u001B' && index + 1 < line.length && line[index + 1] == '[') {
+                val end = sgrEnd(line, index)
+                if (end < 0) {
+                    // Unterminated escape: the rest of the row is not trustable as styling. Keep it
+                    // as plain text so the reader still sees what the program tried to print.
+                    plain.append(line, index, line.length)
+                    index = line.length
+                    continue
+                }
+                flush(plain.length)
+                spanStart = plain.length
+                style = applySgr(style, line, index + 2, end)
+                index = end + 1
+                continue
+            }
+            val cp = line.codePointAt(index)
+            if (cp == 0x09) {
+                // The pad width comes from the column the row has reached, not from the span being
+                // built, and the padding is a run of its own: folding it into the previous span
+                // would rewrite that span's text and quietly change its measured width.
+                flush(plain.length)
+                spanStart = plain.length
+                val pad = TAB_STOP - col % TAB_STOP
+                runs += GridRun(col = col, cells = pad, text = " ".repeat(pad), style = style)
+                col += pad
+            } else if (isControl(cp)) {
+                // Drop C0 controls other than the ones handled above: they are not cells.
+            } else {
+                plain.appendCodePoint(cp)
+            }
+            index += Character.charCount(cp)
+        }
+        flush(plain.length)
+        return GridRow(
+            cells = runs.sumOf { it.cells }.coerceAtLeast(0),
+            runs = runs,
+            framed = guessFramed(plain.toString()),
+        )
+    }
+
+    /** Width of [text] in cells, with wide glyphs as two and combining marks as none. */
+    fun cellSpan(text: String): Int {
+        var cells = 0
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            if (cp != 0x09) cells += cellWidth(cp)
+            i += Character.charCount(cp)
+        }
+        return cells
+    }
+
+    /** True when [row] should pan instead of being re-flowed as prose. */
+    fun framed(row: GridRow): Boolean = row.framed
+
+    private fun isControl(cp: Int): Boolean =
+        cp == 0 || (cp < 0x20) || cp in 0x7F..0x9F
+
+    /**
+     * Whether a row is a drawing rather than prose.
+     *
+     * Same two tests as the dump renderer used, for the same reason: a rule is mostly box glyphs,
+     * and a table row opens and closes with a vertical rule. Proportion alone misses table bodies;
+     * mere presence misclassifies a sentence containing one dash.
+     */
+    private fun guessFramed(plain: String): Boolean {
+        val trimmed = plain.trim()
+        if (trimmed.isEmpty()) return false
+        var box = 0
+        var drawn = 0
+        for (ch in trimmed) {
+            if (ch.isWhitespace()) continue
+            drawn++
+            if (ch in BOX_GLYPHS) box++
+        }
+        if (box >= 8 && box * 2 >= drawn) return true
+        val opens = trimmed.first() in VERTICAL_GLYPHS
+        val closes = trimmed.last() in VERTICAL_GLYPHS
+        return opens && closes && drawn >= 3
+    }
+
+    private val BOX_GLYPHS: Set<Char> = buildSet {
+        addAll("─━═┄┈┉┊┋┌┍┎┏┐┑┒┓└┕┖┗┘┙┚┛├┝┞┟┠┡┢┣┤┥┦┧┨┩┪┫┬┭┮┯┰┱┲┳┴┵┶┷┸┹┺┻┼┽┾┿╀╁╂╃╄╅╆╇╈╉╊╋╭╮╯╰╱╲╳".toList())
+        addAll("▀▁▂▃▄▅▆▇█░▒▓".toList())
+    }
+
+    private val VERTICAL_GLYPHS: Set<Char> = setOf('│', '┃', '║', '|', '╎', '┆', '┇')
+
+    private fun sgrEnd(s: String, start: Int): Int {
+        var i = start + 2
+        while (i < s.length) {
+            val c = s[i]
+            if (c in '@'..'~') return if (c == 'm') i else i
+            i++
+        }
+        return -1
+    }
+
+    /**
+     * Applies one SGR sequence.
+     *
+     * Only attributes that change how a cell looks are tracked; anything unrecognised is ignored so
+     * a newer escape a program emits cannot make the row render in a wrong style. `38/48` extended
+     * colours are read (256-colour and truecolour) because agents use them for their UI.
+     */
+    private fun applySgr(style: CellStyle, s: String, from: Int, to: Int): CellStyle {
+        val body = s.substring(from, to)
+        if (body.isEmpty()) return CellStyle.PLAIN
+        val parts = body.split(';')
+        var current = style
+        var i = 0
+        while (i < parts.size) {
+            // A component that is not a number is skipped, index and all. `continue` inside this
+            // `when` subject used to return to the loop head without advancing `i`, which spun
+            // forever on the first malformed sequence a program emitted; the increment is hoisted
+            // out of the subject so no branch can forget it.
+            val code = parts[i].toIntOrNull()
+            if (code == null) {
+                i++
+                continue
+            }
+            when (code) {
+                0 -> current = CellStyle.PLAIN
+                1 -> current = current.copy(bold = true)
+                2 -> current = current.copy(dim = true)
+                3 -> current = current.copy(italic = true)
+                4 -> current = current.copy(underline = true)
+                7 -> current = current.copy(inverse = true)
+                22 -> current = current.copy(bold = false, dim = false)
+                23 -> current = current.copy(italic = false)
+                24 -> current = current.copy(underline = false)
+                27 -> current = current.copy(inverse = false)
+                in 30..37 -> current = current.copy(fg = code - 30)
+                39 -> current = current.copy(fg = null)
+                in 40..47 -> current = current.copy(bg = code - 40)
+                49 -> current = current.copy(bg = null)
+                in 90..97 -> current = current.copy(fg = code - 90 + 8)
+                in 100..107 -> current = current.copy(bg = code - 100 + 8)
+                38, 48 -> {
+                    val (next, colour) = extendedColour(parts, i)
+                    if (colour != null) {
+                        current = if (code == 38) current.copy(fg = colour) else current.copy(bg = colour)
+                    }
+                    i = next
+                    continue
+                }
+            }
+            i++
+        }
+        return current
+    }
+
+    /** Reads `38;5;n` / `38;2;r;g;b`, returning the next part index to read. */
+    private fun extendedColour(parts: List<String>, at: Int): Pair<Int, Int?> {
+        val mode = parts.getOrNull(at + 1)?.toIntOrNull() ?: return at + 1 to null
+        return when (mode) {
+            5 -> {
+                val n = parts.getOrNull(at + 2)?.toIntOrNull() ?: return at + 1 to null
+                (at + 3) to (0x1000000 or (n and 0xFF))
+            }
+            2 -> {
+                val r = parts.getOrNull(at + 2)?.toIntOrNull() ?: return at + 1 to null
+                val g = parts.getOrNull(at + 3)?.toIntOrNull() ?: return at + 1 to null
+                val b = parts.getOrNull(at + 4)?.toIntOrNull() ?: return at + 1 to null
+                (at + 5) to (0x1000000 or (r.coerceIn(0, 255) shl 16) or
+                    (g.coerceIn(0, 255) shl 8) or b.coerceIn(0, 255))
+            }
+            else -> at + 1 to null
+        }
+    }
+
+    /**
+     * Cell width of one code point, mirroring the live renderer's heuristic.
+     *
+     * Kept identical to `terminalCellWidth` in TerminalDump so a row measured here and a row
+     * measured there cannot disagree about how wide the grid is.
+     */
+    fun cellWidth(cp: Int): Int {
+        if (cp <= 0 || cp < 0x20 || cp in 0x7F..0x9F) return 0
+        if (cp in 0x200B..0x200F || cp == 0x2060 || cp == 0xFEFF) return 0
+        if (cp in 0xFE00..0xFE0F || cp in 0x1F3FB..0x1F3FF) return 0
+        when (Character.getType(cp)) {
+            Character.NON_SPACING_MARK.toInt(),
+            Character.ENCLOSING_MARK.toInt(),
+            Character.COMBINING_SPACING_MARK.toInt(),
+            -> return 0
+        }
+        return when (cp) {
+            in 0x1100..0x115F -> 2
+            in 0x2E80..0x303E -> 2
+            in 0x3041..0x33FF -> 2
+            in 0x3400..0x4DBF -> 2
+            in 0x4E00..0x9FFF -> 2
+            in 0xA000..0xA4CF -> 2
+            in 0xA960..0xA97F -> 2
+            in 0xAC00..0xD7A3 -> 2
+            in 0xF900..0xFAFF -> 2
+            in 0xFE10..0xFE19 -> 2
+            in 0xFE30..0xFE6F -> 2
+            in 0xFF00..0xFF60 -> 2
+            in 0xFFE0..0xFFE6 -> 2
+            in 0x2600..0x27BF -> 2
+            in 0x1F300..0x1FAFF -> 2
+            in 0x20000..0x3FFFD -> 2
+            else -> 1
+        }
+    }
+/**
+ * Re-lays prose rows to a width, leaving figures alone.
+ *
+ * A host writes one row per terminal line, as wide as its pane. On a phone that width is not
+ * available, and the two ways to present it are equally bad on their own: showing the row at its
+ * own width means the reader drags sideways through every sentence, and shrinking the type until
+ * the row fits lands at a size where lines overlap.
+ *
+ * Wrapping is what a person does with a long line on narrow paper — so prose rows break at their
+ * width, and rows the pane drew as a figure (rules, boxes, tables, diffs) are left whole. A table
+ * folded at the screen edge is worse than a table you scroll: its columns no longer line up under
+ * their headings, and the picture it was drawing is gone.
+ */
+fun reflow(rows: List<GridRow>, width: Int): List<GridRow> {
+    if (width <= 0) return rows
+    val out = ArrayList<GridRow>(rows.size + rows.size / 4)
+    for (row in rows) {
+        if (row.framed || row.cells <= width) {
+            out.add(row)
+            continue
+        }
+        var offset = 0
+        while (offset < row.cells) {
+            val end = minOf(offset + width, row.cells)
+            val runs = ArrayList<GridRun>(2)
+            for (run in row.runs) {
+                val runStart = run.col
+                val runEnd = run.col + run.cells
+                if (runEnd <= offset) continue
+                if (runStart >= end) break
+                val from = maxOf(runStart, offset)
+                // Stop the cut at the break. A wide glyph straddling it is left for the next row
+                // rather than split in half (half a character pastes as mojibake), but the run
+                // itself keeps going on that next row: this row simply ends here.
+                val to = minOf(runEnd, end)
+                if (to <= from) continue
+                val slice = sliceCells(run, from, to)
+                if (slice.text.isNotEmpty()) {
+                    runs.add(GridRun(col = from - offset, cells = to - from, text = slice.text, style = run.style))
+                }
+            }
+            out.add(GridRow(cells = runs.lastOrNull()?.let { it.col + it.cells } ?: 0, runs = runs, framed = false))
+            offset = end
+        }
+    }
+    return out
+}
+
+/**
+ * Cuts [from, to) cells out of a run.
+ *
+ * A run's text is one short string, so the cell columns are not necessarily the character
+ * indexes: a CJK glyph occupies two cells. Walking the string once and counting each glyph's
+ * width is the only way to cut where the reader's eye says the line ends.
+ */
+private fun sliceCells(run: GridRun, from: Int, to: Int): GridRun {
+    val sb = StringBuilder()
+    var col = run.col
+    var i = 0
+    while (i < run.text.length) {
+        val cp = run.text.codePointAt(i)
+        val cells = cellWidth(cp)
+        val start = col
+        col += cells
+        // Only whole glyphs are kept; a glyph half inside the range would be a broken character.
+        if (col > from && start < to && start >= from && col <= to) sb.appendCodePoint(cp)
+        i += Character.charCount(cp)
+    }
+    return GridRun(col = from, cells = to - from, text = sb.toString(), style = run.style)
+}
+}

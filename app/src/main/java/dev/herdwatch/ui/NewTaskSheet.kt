@@ -23,6 +23,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -33,6 +35,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import dev.herdwatch.R
+import dev.herdwatch.domain.AgentSpec
 import dev.herdwatch.model.Agent
 import dev.herdwatch.model.ConnState
 import dev.herdwatch.model.HostRuntime
@@ -54,6 +57,8 @@ fun NewTaskSheet(
     onDismiss: () -> Unit,
     onStart: (hostId: String, workspaceId: String?, kind: String, name: String, args: List<String>) -> Unit,
     currentAgents: List<Agent> = emptyList(),
+    /** Per-host CLIs reported by the bridge; absent means the host has not answered yet. */
+    integrations: Map<String, List<AgentSpec>> = emptyMap(),
 ) {
     val connected = hosts.filter { it.conn is ConnState.Connected }
     var hostId by rememberSaveable(initialHostId) {
@@ -74,7 +79,22 @@ fun NewTaskSheet(
     val validTarget = host != null && (workspaceId == null || workspace != null)
     val usedNames = currentAgents.filter { it.hostId == hostId }.map { it.name }.toSet() + host?.structure?.panes.orEmpty().map { it.title }
     fun suggestedName(agentKind: String): String = suggestedAgentName(agentKind, usedNames)
-    var kind by rememberSaveable { mutableStateOf("claude") }
+    // The CLIs come from the selected host: the machine that will run the command is the one that
+    // knows which commands it has. When a host has not answered, the known-target list stands in
+    // and the sheet says the list is unverified rather than presenting a guess as a fact.
+    val hostSpecs = integrations[hostId]
+    val verified = hostSpecs != null
+    val specs = remember(hostSpecs) {
+        if (hostSpecs != null) AgentSpec.ordered(hostSpecs) else AgentSpec.fallback()
+    }
+    var kind by rememberSaveable { mutableStateOf(AgentSpec.fallback().first().target) }
+    // A kind that vanished when the host answered would leave the button pointing at a CLI this
+    // host cannot see; fall back to the first startable one instead of failing at start time.
+    LaunchedEffect(specs) {
+        if (specs.isNotEmpty() && specs.none { it.target == kind && it.usable }) {
+            specs.firstOrNull { it.usable }?.let { kind = it.target }
+        }
+    }
     var name by rememberSaveable(hostId) { mutableStateOf(suggestedName(kind)) }
     val duplicateName = name.trim() in usedNames
     var resume by rememberSaveable { mutableStateOf(false) }
@@ -83,7 +103,7 @@ fun NewTaskSheet(
     val resumeLabel = stringResource(R.string.newtask_resume_label)
     val colors = ds()
 
-    fun resumeArgs(k: String) = AppViewModel.resumeArgs(k)
+    fun resumeArgs(k: String) = AgentSpec.of(k, specs)?.resumeArgs() ?: emptyList()
     fun applyKind(next: String) {
         kind = next
         name = suggestedName(next)
@@ -176,14 +196,37 @@ fun NewTaskSheet(
 
             Text(stringResource(R.string.common_agent), style = DsTypography.micro, color = colors.textSoft)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 6.dp)) {
-                items(dev.herdwatch.domain.AgentKinds.common) { k ->
+                items(specs, key = { it.target }) { spec ->
                     NeoChip(
-                        label = k,
-                        selected = kind == k,
-                        onClick = { applyKind(k) },
+                        label = spec.label,
+                        selected = kind == spec.target,
+                        onClick = { applyKind(spec.target) },
                         modifier = Modifier.heightIn(min = 48.dp),
+                        dot = if (spec.usable) null else p.idle,
+                        contentDescription = stringResource(
+                            if (spec.usable) R.string.agent_spec_a11y else R.string.agent_spec_unavailable_a11y,
+                            spec.label,
+                            spec.command.ifBlank { spec.target },
+                        ),
+                        enabled = spec.usable,
                     )
                 }
+            }
+            // Says where the list came from. A fallback list that looks exactly like a verified
+            // one is how "my agent is missing" turns into a bug report against the wrong thing.
+            if (!verified) {
+                Text(
+                    stringResource(R.string.agent_specs_unverified),
+                    style = DsTypography.micro,
+                    color = colors.textFaint,
+                )
+            }
+            if (verified && specs.isNotEmpty() && specs.none { it.usable }) {
+                Text(
+                    stringResource(R.string.agent_specs_none_installed, host?.host?.label.orEmpty()),
+                    style = DsTypography.micro,
+                    color = colors.warn,
+                )
             }
             // NeoField 没有 isError/supportingText：支持文案放到字段下方，
             // 错误态用 danger 色 + liveRegion 播报，等价于 Material 的 error 语义。

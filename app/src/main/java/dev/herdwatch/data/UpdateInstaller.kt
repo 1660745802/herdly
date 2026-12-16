@@ -80,9 +80,10 @@ class AndroidUpdateInstaller(private val context: Context) : UpdateInstaller {
     override suspend fun download(url: String, version: String, onProgress: (Int) -> Unit): File =
         withContext(Dispatchers.IO) {
             val directory = File(context.cacheDir, "update").apply { mkdirs() }
-            // A half-written APK from an interrupted attempt must never be offered again.
-            directory.listFiles()?.forEach { it.delete() }
+            // Only our own leftovers. A blanket delete would take out the file a concurrent attempt
+            // is still writing, and the loser would then read a truncated APK.
             val target = File(directory, "herdly-$version.apk")
+            target.delete()
             val connection = (URL(url).openConnection() as HttpURLConnection).apply {
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
@@ -98,10 +99,15 @@ class AndroidUpdateInstaller(private val context: Context) : UpdateInstaller {
                 if (total > MAX_APK_BYTES) throw IOException("download too large")
                 var written = 0L
                 var lastPercent = -1
+                // A read timeout bounds one read, not the transfer: a peer that sends a byte every
+                // few seconds keeps the socket alive forever. The wall clock is the only thing that
+                // bounds "how long will the user watch a progress bar".
+                val deadline = System.currentTimeMillis() + TOTAL_TIMEOUT_MS
                 connection.inputStream.use { input ->
                     target.outputStream().use { output ->
                         val buffer = ByteArray(32 * 1024)
                         while (true) {
+                            if (System.currentTimeMillis() > deadline) throw IOException("download timed out")
                             val read = input.read(buffer)
                             if (read < 0) break
                             written += read
@@ -117,7 +123,10 @@ class AndroidUpdateInstaller(private val context: Context) : UpdateInstaller {
                         }
                     }
                 }
-                if (total > 0 && written != total) throw IOException("short read")
+                // A short body is a failed transfer whenever we know the length — including the
+                // chunked case, where `contentLengthLong` is -1 and a truncated stream would
+                // otherwise pass as complete.
+                if (total >= 0 && written != total) throw IOException("short read")
             } catch (t: Throwable) {
                 target.delete()
                 throw t
@@ -163,7 +172,9 @@ class AndroidUpdateInstaller(private val context: Context) : UpdateInstaller {
         // thing that proves the bytes came from whoever built what is installed, so a replaced
         // release asset never reaches the installer UI. The platform would refuse the update
         // anyway; refusing here means the user sees a reason instead of a cryptic install failure.
-        if (mine != null && !sameSigner(mine, info)) {
+        // Fails closed. The old `mine != null &&` skipped the check precisely when this build's own
+        // certificate could not be read — the one case where we cannot prove the download is ours.
+        if (mine == null || !sameSigner(mine, info)) {
             throw InvalidApkException(context.getString(R.string.update_bad_signature))
         }
     }
@@ -222,6 +233,8 @@ class AndroidUpdateInstaller(private val context: Context) : UpdateInstaller {
     private companion object {
         const val CONNECT_TIMEOUT_MS = 20_000
         const val READ_TIMEOUT_MS = 30_000
+        /** Whole-transfer ceiling: a slow-drip peer cannot keep the progress bar alive forever. */
+        const val TOTAL_TIMEOUT_MS = 10 * 60 * 1000L
         const val MAX_APK_BYTES = 200L * 1024 * 1024
         const val APK_MIME = "application/vnd.android.package-archive"
     }

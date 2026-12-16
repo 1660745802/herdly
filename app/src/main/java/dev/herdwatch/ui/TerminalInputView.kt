@@ -9,6 +9,8 @@ import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 
 /**
  * A terminal input endpoint, not a text editor.
@@ -117,13 +119,42 @@ internal class TerminalInputView(context: Context) : View(context) {
         return TerminalInputConnection(this)
     }
 
-    /** Focus first, then ask for the keyboard after Android has installed the input connection. */
+    /**
+     * Asks for the keyboard.
+     *
+     * Two doors, because either alone has failed on a real phone: `InputMethodManager.showSoftInput`
+     * reports success even when the IME chose not to show (it needs a settled window and a focused
+     * view inside it), while the window's insets controller is what actually drives the IME's
+     * visibility on Android 11+. The Compose root also competes for focus — its `DecorView` is the
+     * view the IME ends up bound to — so focus is taken again after the traversal that mounts us.
+     */
     fun requestInput() {
         requestFocus()
         post {
-            (context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
-                .showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+            requestFocus()
+            show()
+            postDelayed({ requestFocus(); show() }, 150)
         }
+    }
+
+    private var shown = false
+
+    private fun show() {
+        val window = (context as? android.app.Activity)?.window
+            ?: (context as? android.content.ContextWrapper)?.let { wrapper ->
+                var ctx: android.content.Context = wrapper
+                while (ctx is android.content.ContextWrapper) {
+                    if (ctx is android.app.Activity) return@let ctx.window
+                    ctx = ctx.baseContext
+                }
+                null
+            }
+        if (window != null) {
+            WindowInsetsControllerCompat(window, this).show(WindowInsetsCompat.Type.ime())
+            shown = true
+        }
+        val ime = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        if (windowToken != null) ime.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {

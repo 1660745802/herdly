@@ -569,7 +569,10 @@ private fun TerminalBar(
             Text(
                 state.hostLabel.ifBlank { state.target },
                 color = term.text,
-                style = DsTypography.headline,
+                // One ramp for every page that names itself: the inbox speaks loudest, a pushed
+                // page (this one, the agent page, settings, structure) one step under it. This page
+                // used to pick its own size, which is exactly how it drifted from the agent page.
+                style = DsTypography.title,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )

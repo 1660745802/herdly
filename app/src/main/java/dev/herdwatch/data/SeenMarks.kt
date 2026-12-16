@@ -34,6 +34,19 @@ object SeenMarks {
         _marks.update { it + (agentKey to completionSeq) }
     }
 
+    /**
+     * Forget marks for hosts that no longer exist.
+     *
+     * The map is keyed by "$hostId:$paneId" and only ever raised, so deleting a host or closing a
+     * pane leaves an entry nothing will ever read again. It is small — one long per agent ever
+     * seen — but an unbounded map keyed by strings the app generates is exactly the shape that
+     * grows silently across a long session.
+     */
+    fun retain(hostIds: Set<String>) {
+        val pruned = _marks.value.filterKeys { it.substringBefore(':') in hostIds }
+        if (pruned.size != _marks.value.size) _marks.value = pruned
+    }
+
     /** Tests get a clean slate; nothing in the app calls this. */
     fun clear() {
         _marks.value = emptyMap()

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -54,6 +55,7 @@ import dev.herdwatch.ui.design.DsSpace
 import dev.herdwatch.ui.design.DsTypography
 import dev.herdwatch.ui.design.NeoButton
 import dev.herdwatch.ui.design.NeoDialog
+import dev.herdwatch.ui.design.neoInset
 import dev.herdwatch.ui.design.NeoPageHeader
 import dev.herdwatch.ui.design.NeoButtonTone
 import dev.herdwatch.ui.design.NeoCard
@@ -304,13 +306,22 @@ private fun <T> OptionRow(
     }
 }
 
-/** Font size stepper: two 48dp keys around a milled readout, the terminal's own visual grammar. */
+/**
+ * Font size as a segmented choice, like every other setting on this page.
+ *
+ * It was a pair of `−` / `+` keys around a readout — the terminal's own grammar, which reads well
+ * on a terminal page and poorly here. This page's other two settings are segmented tracks, so the
+ * reader had to learn a second control for the third one, and the stepper hid both of the facts a
+ * bounded choice should show: which sizes exist, and which end of the range you are at. Both are
+ * visible on the track, and the track is the same width as the two above it.
+ */
 @Composable
 private fun FontSizeRow(size: Float, onFontSize: (Float) -> Unit) {
-    val current = size.roundToInt().coerceIn(AppPreferences.MIN_FONT.toInt(), AppPreferences.MAX_FONT.toInt())
+    val min = AppPreferences.MIN_FONT.toInt()
+    val max = AppPreferences.MAX_FONT.toInt()
+    val sizes = (min..max).toList()
+    val current = size.roundToInt().coerceIn(min, max)
     val colors = ds()
-    // Stacked like every other setting row: three 48dp controls beside an English title left room
-    // for neither, and the title truncated. One shape at every language and font scale.
     Column(Modifier.fillMaxWidth().padding(vertical = DsSpace.s)) {
         Text(stringResource(R.string.settings_font_title), style = DsTypography.bodyStrong, color = colors.text)
         Spacer(Modifier.height(DsSpace.xxs))
@@ -322,24 +333,58 @@ private fun FontSizeRow(size: Float, onFontSize: (Float) -> Unit) {
             overflow = TextOverflow.Ellipsis,
         )
         Spacer(Modifier.height(DsSpace.s))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DsSpace.s)) {
-            StepKey(
-                label = "−",
-                contentDescription = stringResource(R.string.settings_font_decrease),
-                enabled = current > AppPreferences.MIN_FONT.toInt(),
-                onClick = { onFontSize((current - 1).toFloat()) },
-            )
-            NeoWell(Modifier.weight(1f).height(48.dp), corner = DsRadius.control) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("$current", style = DsTypography.monoStrong, color = colors.text, maxLines = 1)
-                }
+        // A track divides its width by the option count, so 14 sizes in one row would be 24dp of
+        // text each. Two rows of seven keep every option readable and still show the whole range
+        // at once, which is the thing the stepper could not do.
+        sizes.chunked(7).forEach { row ->
+            // `NeoSegmented` clamps a negative index up to 0 so its thumb has somewhere to sit,
+            // which made the row that does NOT hold the current size light up its first option.
+            // Only the row that holds the size gets a track; the other row is a plain list of
+            // choices, so nothing on screen claims a selection it does not have.
+            val local = row.indexOf(current)
+            if (local >= 0) {
+                NeoSegmented(
+                    options = row.map { "$it" },
+                    selectedIndex = local,
+                    onSelect = { i -> row.getOrNull(i)?.let { onFontSize(it.toFloat()) } },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                ChosenRow(options = row, onSelect = { it -> onFontSize(it.toFloat()) })
             }
-            StepKey(
-                label = "+",
-                contentDescription = stringResource(R.string.settings_font_increase),
-                enabled = current < AppPreferences.MAX_FONT.toInt(),
-                onClick = { onFontSize((current + 1).toFloat()) },
-            )
+            Spacer(Modifier.height(DsSpace.xs))
+        }
+    }
+}
+
+/**
+ * A second row of choices under a segmented track, with no selection of its own.
+ *
+ * It shares the track's metrics — same height, same inset well, same 4dp thumb footprint — so the
+ * two rows read as one control split in two, but it draws no thumb, because the selection it would
+ * show lives in the other row.
+ */
+@Composable
+private fun ChosenRow(options: List<Int>, onSelect: (Int) -> Unit) {
+    val colors = ds()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .neoInset(DsRadius.control, DsElev.inset, colors.well, colors)
+            .clip(RoundedCornerShape(DsRadius.control)),
+    ) {
+        options.forEach { size ->
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(DsRadius.control - 3.dp))
+                    .clickable(role = Role.Tab) { onSelect(size) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("$size", style = DsTypography.mono, color = colors.textSoft, maxLines = 1)
+            }
         }
     }
 }
