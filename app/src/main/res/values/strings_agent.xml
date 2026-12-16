@@ -96,9 +96,6 @@
          not a shell command and not a prompt either. -->
     <string name="agent_pane_placeholder">在终端里输入…</string>
     <string name="agent_pane_send">发送</string>
-    <!-- Controlling a pane means the keyboard types straight into the terminal; this line only
-         says how to start typing, in place of the composer it replaces. -->
-    <string name="agent_pane_direct_hint">点按屏幕直接输入 · 按键栏在上方</string>
     <string name="agent_menu_start_agent">在此分屏启动 agent</string>
     <string name="agent_history_more">读取更早内容</string>
     <string name="agent_history_retry">读取失败，点一下重试</string>
@@ -124,18 +121,7 @@
     <string name="agent_mode_plan">计划模式</string>
     <string name="agent_mode_bypass">跳过权限确认</string>
     <string name="agent_mode_a11y">%1$s。从屏幕底部的模式行读到；按 ⇧Tab 切换</string>
-    <string name="agent_menu_read_only_on">只读旁观</string>
-<string name="agent_read_only_banner">旁观中：按键与输入已隐藏，避免误触打进这台机器</string>
-    <string name="agent_read_only_resume">恢复输入</string>
     <string name="agent_replies_title">常用回复（只填进输入框，不发送）</string>
-    <string name="agent_menu_takeover_on">独占输入</string>
-<string name="agent_takeover_title">把这格终端的键盘接到手机上？</string>
-    <string name="agent_takeover_body">Herdr 同一时刻只允许一个输入方。开启后，桌面端的这一格将无法输入，直到你在手机上释放或离开这个页面。页头会显示“独占中”。</string>
-    <string name="agent_takeover_confirm">接管输入</string>
-    <string name="agent_takeover_cancel">只读就好</string>
-    <string name="agent_takeover_chip">独占中</string>
-    <string name="agent_takeover_release_a11y">释放对输入的独占，返回只读</string>
-
     <string name="agent_spec_a11y">%1$s，命令 %2$s</string>
     <string name="agent_spec_unavailable_a11y">%1$s（%2$s），这台机器上不可用</string>
     <string name="agent_specs_unverified">这台还没告诉 Herdly 装了哪些 agent，下面是通用列表，按实际名字填写</string>
@@ -145,8 +131,26 @@
     <string name="agent_chat_show_thinking">显示思考</string>
     <string name="agent_chat_hide_thinking">隐藏思考</string>
     <string name="agent_menu_section_pane">这块分屏</string>
-    <string name="agent_menu_section_input">输入</string>
     <string name="agent_menu_section_screen">屏幕</string>
     <string name="agent_menu_section_agent">Agent</string>
     <string name="agent_commands_type_it">回到输入框自己打</string>
+    <string name="agent_chat_source_log">%1$d 条 · 来自会话日志</string>
+    <string name="agent_chat_source_file">%1$d 条 · %2$s</string>
+    <string name="agent_chat_loading">正在读取…</string>
+    <string name="agent_chat_reading_title">正在读取对话</string>
+    <string name="agent_chat_no_session_yet">还没有读到会话</string>
+    <string name="agent_chat_reading_session">正在读取会话…</string>
+    <string name="agent_chat_read">读取</string>
+    <string name="agent_chat_no_content">会话日志里暂时没有内容</string>
+    <string name="agent_chat_shell_empty">这是一个 shell，不是 agent：它没有会话日志，所以没有可以整理的对话。</string>
+    <string name="agent_chat_no_session_file">这个 agent 还没有向我们报告它的会话文件，所以我们无从知道它说了什么。终端视图里它写下的一切都在，只是没有结构可以整理。</string>
+    <string name="agent_chat_empty_reason">%1$s\n终端视图里这个 agent 打印的一切都在。</string>
+    <string name="agent_chat_empty_title">这一页暂时没有对话</string>
+    <string name="agent_chat_session_file">会话 %1$s</string>
+    <string name="agent_chat_reload">重新读取</string>
+    <string name="agent_chat_author_you">你</string>
+    <string name="agent_chat_author_agent">Agent</string>
+    <string name="agent_chat_copied">已复制</string>
+    <string name="agent_chat_copy">复制</string>
+    <string name="agent_chat_table_more">右侧还有没显示出来的列，横滑表格可看全 →</string>
 </resources>

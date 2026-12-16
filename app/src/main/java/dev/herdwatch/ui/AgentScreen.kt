@@ -4,6 +4,7 @@ import android.content.Context
 import android.widget.Toast
 import android.view.accessibility.AccessibilityManager
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -14,8 +15,6 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -55,6 +54,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -140,9 +140,9 @@ import dev.herdwatch.ui.design.spacing
 /**
  * A heading inside the overflow menu.
  *
- * Eleven flat rows read as a heap — 重命名 next to 分享 at the same weight. Three small caps
- * headings cost one line each and turn the heap into "things about this pane", "who types here",
- * "what is on the screen", so a row can be found instead of scanned for.
+ * Flat rows read as a heap — 重命名 next to 分享 at the same weight. Small caps headings cost
+ * one line each and turn the heap into sections (this pane, the screen, the agent), so a row can
+ * be found instead of scanned for.
  */
 @Composable
 private fun MenuSection(title: String) {
@@ -161,58 +161,69 @@ private fun MenuSection(title: String) {
  * The two readings of a pane, as one segmented control.
  *
  * The rule the segmented shape encodes: exactly one reading is live, and the other is one tap away.
- * A dot on the unselected half means "there are words over there" — a hint, not a count, so it needs
- * no bookkeeping on every poll. The chat half is absent for a pane with no agent rather than shown
- * disabled, because a permanently grey control promises a mode that does not exist.
+ * The chat half is absent for a pane with no agent rather than shown disabled, because a permanently
+ * grey control promises a mode that does not exist.
  */
 @Composable
 private fun ReadingSelector(
     readings: List<AgentReading>,
     selected: AgentReading,
-    dot: Boolean,
     onSelect: (AgentReading) -> Unit,
 ) {
     val colors = ds()
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(DsRadius.pill))
-            .background(colors.well)
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    NeoWell(
+        modifier = Modifier.height(40.dp),
+        corner = DsRadius.pill,
     ) {
-        for (reading in readings) {
-            val active = reading == selected
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(DsRadius.pill))
-                    .background(if (active) colors.baseRaised else Color.Transparent)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) { onSelect(reading) }
-                    // The "words over there" dot is painted over the corner, never laid out: a dot
-                    // that took width made the control resize every time the chat gained a turn.
-                    .drawBehind {
-                        if (dot && reading == AgentReading.CHAT && !active) {
-                            drawCircle(colors.accent, radius = 2.5.dp.toPx(), center = Offset(size.width - 8.dp.toPx(), 8.dp.toPx()))
-                        }
-                    }
-                    .padding(horizontal = DsSpace.m, vertical = 7.dp),
-            ) {
-                Text(
-                    text = stringResource(reading.label),
-                    style = TextStyle(
-                        fontSize = 13.sp,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                        // The swap between the two halves is the only motion: a crossfade of weight
-                        // is enough to say "this one answered", and anything larger draws the eye
-                        // away from the conversation it just opened.
-                        letterSpacing = 0.sp,
-                    ),
-                    color = if (active) colors.text else colors.textSoft,
+        Row(
+            modifier = Modifier
+                .height(40.dp)
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            for (reading in readings) {
+                val active = reading == selected
+                val tint by animateColorAsState(
+                    targetValue = if (active) colors.accent else colors.textSoft,
+                    animationSpec = tween(motionMillis(160)),
+                    label = "readingTint",
                 )
+                val fill by animateColorAsState(
+                    targetValue = if (active) colors.baseRaised else Color.Transparent,
+                    animationSpec = tween(motionMillis(160)),
+                    label = "readingFill",
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(DsRadius.pill))
+                        .background(fill)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            role = Role.Tab,
+                        ) { onSelect(reading) }
+                        .semantics { this.selected = active }
+                        .padding(horizontal = DsSpace.m, vertical = 6.dp),
+                ) {
+                    NeoIcon(
+                        glyph = if (reading == AgentReading.TERMINAL) NeoGlyph.Terminal else NeoGlyph.Sparkle,
+                        modifier = Modifier.size(15.dp),
+                        tint = tint,
+                        contentDescription = null,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(reading.label),
+                        style = TextStyle(
+                            fontSize = 13.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            letterSpacing = 0.sp,
+                        ),
+                        color = if (active) colors.text else colors.textSoft,
+                    )
+                }
             }
         }
     }
@@ -226,6 +237,7 @@ enum class AgentReading(val label: Int) {
 private val TerminalBackground: Color @Composable get() = LocalTerminalTokens.current.background
 private val TerminalText: Color @Composable get() = LocalTerminalTokens.current.text
 private val TerminalMuted: Color @Composable get() = LocalTerminalTokens.current.muted
+private val TerminalAccent: Color @Composable get() = LocalTerminalTokens.current.accent
     /**
      * Where the follow should put the list, or null while it must not move yet.
      *
@@ -303,9 +315,6 @@ fun AgentScreen(
     onStartAgent: (() -> Unit)? = null,
     /** Raw-byte VT state. This is the terminal fact source; the polled snapshot is only a fallback. */
     paneTerminal: TerminalCoreState? = null,
-    /** True while our own control stream owns this pane's input. */
-    paneControlling: Boolean = false,
-    onToggleTakeover: (Boolean) -> Unit = {},
     /** The grid the reader really has, so a controlled pane can be resized to the phone. */
     onPaneViewport: (Int, Int) -> Unit = { _, _ -> },
     /** Which reading of the pane is on screen. Terminal is the one that always works. */
@@ -369,10 +378,6 @@ fun AgentScreen(
         accessibility.addTouchExplorationStateChangeListener(listener)
         onDispose { accessibility.removeTouchExplorationStateChangeListener(listener) }
     }
-    // Watching without touching. A pane you are reading may be somebody else's work — a hostile-key
-    // press sent by accident is not recoverable, so the whole writing surface has one switch.
-    var readOnly by rememberSaveable(agent.key) { mutableStateOf(false) }
-    var takeoverConfirm by remember { mutableStateOf(false) }
     // Visible lines of the composer: the key bar yields height to a tall draft, never the reverse.
     var composerLines by remember { mutableIntStateOf(1) }
     // The invisible IME endpoint for a controlled pane. Held so a tap on the grid can focus it and
@@ -477,9 +482,11 @@ fun AgentScreen(
     var gridSelectionText by remember(agent.key) { mutableStateOf("") }
     val selectionRows = remember(visibleText, liveSnapshot?.revision) {
         // Copying must read the same source that is painted. A live VT screen must not silently
-        // return text from the older polled snapshot.
-        liveSnapshot?.lines?.map(::gridRowFromVt)
-            ?: TerminalGrid.parse(visibleText)
+        // return text from the older polled snapshot, and a wider history must not be replaced by
+        // the short live screen.
+        val liveRows = liveSnapshot?.lines?.map(::gridRowFromVt).orEmpty()
+        val parsedRows = TerminalGrid.parse(visibleText)
+        if (liveSnapshot != null && liveRows.size >= parsedRows.size) liveRows else parsedRows
     }
     LaunchedEffect(selectionRows.size) {
         val current = gridSelection ?: return@LaunchedEffect
@@ -524,12 +531,22 @@ fun AgentScreen(
     // Live frames and polled reads are both just newer or older content, and the reducer decides.
     val liveRevision = liveSnapshot?.revision
     var snapshotSeq by remember(agent.key) { mutableLongStateOf(0L) }
-    LaunchedEffect(agent.key, liveRevision, detail.text, detail.loadedAt) {
+    var lastIncoming by remember(agent.key) { mutableStateOf("") }
+    LaunchedEffect(agent.key, liveRevision, detail.text, detail.loadedAt, stickToBottom) {
         // Live frames count from zero and polled reads carry epoch millis, so comparing them
         // would let one poll lock every later live frame out. Arrival order is the order here.
         val revision = ++snapshotSeq
-        val incoming = liveText ?: trimTrailingSpaces(detail.text)
-        if (incoming.isNotBlank()) {
+        val live = liveText
+        val history = trimTrailingSpaces(detail.text)
+        // Following means the live VT screen is the newest truth. Once the reader scrolls away,
+        // prefer the wider host history window when it is at least as tall as the live screen, so
+        // loadMoreHistory actually shows older rows instead of being overwritten by the short live
+        // screen on every frame.
+        val preferHistory = !stickToBottom && history.isNotBlank() &&
+            (live == null || history.count { it == '\n' } >= live.count { it == '\n' })
+        val incoming = if (preferHistory || live == null) history else live
+        if (incoming.isNotBlank() && incoming != lastIncoming) {
+            lastIncoming = incoming
             terminalEvent(TerminalEvent.Snapshot(incoming, revision = revision))
         }
         terminalEvent(TerminalEvent.Connection(connected = detail.hostConnected, streaming = paneTerminal?.streaming == true, error = detail.error))
@@ -696,30 +713,6 @@ fun AgentScreen(
                 )
 
                 NeoMenuDivider()
-                MenuSection(stringResource(R.string.agent_menu_section_input))
-                // Read-only and takeover are two answers to the same question — who types here — so
-                // they sit together and both carry their state instead of one of them being a
-                // sentence that says "释放输入" and reads like an action on the remote machine.
-                NeoMenuItem(
-                    label = stringResource(R.string.agent_menu_read_only_on),
-                    icon = NeoGlyph.Eye,
-                    checked = readOnly,
-                    onClick = { menu = false; readOnly = !readOnly },
-                )
-                // Owning the keyboard is the one action here that takes something away from another
-                // client, so it asks first and says exactly what it costs.
-                NeoMenuItem(
-                    label = stringResource(R.string.agent_menu_takeover_on),
-                    icon = NeoGlyph.Link,
-                    checked = paneControlling,
-                    onClick = {
-                        menu = false
-                        if (paneControlling) onToggleTakeover(false) else takeoverConfirm = true
-                    },
-                    enabled = !readOnly && (paneTerminal?.streaming == true || paneControlling),
-                )
-
-                NeoMenuDivider()
                 MenuSection(stringResource(R.string.agent_menu_section_screen))
                 NeoMenuItem(
                     label = stringResource(R.string.agent_menu_copy_screen),
@@ -832,7 +825,7 @@ fun AgentScreen(
                 // drawing an empty row: the status word is omitted for IDLE, no age is shown for
                 // IDLE and there is no mode chip, so what was left was a 7dp dot alone on a line —
                 // a grey speck under the title with 40dp of nothing to its right.
-                val showStatusLine = paneOnly || agent.status != AgentStatus.IDLE || paneControlling || agentMode != null
+                val showStatusLine = paneOnly || agent.status != AgentStatus.IDLE || agentMode != null
                 if (showStatusLine) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DsSpace.s)) {
                     // No mode tag here: the page says agent or shell in its status word and in the
                     // layout switch below, and the tag was eating the width the breadcrumb needed.
@@ -857,25 +850,6 @@ fun AgentScreen(
                     if (!compact && !paneOnly && agent.status != AgentStatus.IDLE) {
                         ElapsedLabel(agent.sinceMillis)
                     }
-                    // The program's own permission mode, when its footer says it. Read-only on
-                    // purpose: this is a fact from the screen, and turning it into a button would
-                    // mean sending ⇧Tab at a moment when the person only wanted to look.
-                    if (paneControlling) {
-                        // The whole chip is the way out, and it says so. It used to be a label that
-                        // did nothing while the release lived in the overflow menu — a reader who
-                        // owned the keyboard had to guess where to give it back.
-                        NeoChip(
-                            label = stringResource(R.string.agent_takeover_chip),
-                            selected = true,
-                            onClick = { onToggleTakeover(false) },
-                            contentDescription = stringResource(R.string.agent_takeover_release_a11y),
-                        )
-                    }
-                    // The takeover entry used to sit here as a full chip. It is not a status — it is
-                    // one action, taken once per session, and it competed for the same line as the
-                    // status word and the mode chip: on a phone the row ellipsised exactly the facts
-                    // that change. It now lives in the 输入 section of the overflow menu, where the
-                    // 只读旁观 / 独占输入 pair already describes the same choice.
                     if (agentMode != null) {
                         ModeChip(agentMode)
                     }
@@ -909,21 +883,10 @@ fun AgentScreen(
         // means "go back to the newest line", because that is the other thing a reader wants when
         // they have scrolled away from it.
         val onGridTap: (Int, Int) -> Unit = { _, _ ->
-            when {
-                // The whole row is the target: reading the pane and typing into it were two
-                // different gestures on a screen where a terminal has only one.
-                paneControlling -> {
-                    // Keyboard only. Jumping to the newest line on every touch turned scrolling
-                    // up into a fight: one tap to reach for the keyboard and the page snapped back
-                    // to the bottom before the keyboard appeared.
-                    paneInputView?.requestInput()
-                }
-                !readOnly && paneTerminal?.streaming == true -> takeoverConfirm = true
-                !stickToBottom -> {
-                    stickToBottom = true
-                    unseenOutput = false
-                }
-            }
+            // A terminal has one primary touch intent: put the cursor here and raise the keyboard.
+            // Input ownership is automatic on this page, so a tap never has to ask for permission
+            // or jump back to the bottom before the keyboard appears.
+            paneInputView?.requestInput()
         }
         // Two readings of one pane, one at a time. This row costs 36dp of the grid, which is the
         // price of the conversation being reachable at all: a menu item three taps deep was never
@@ -937,7 +900,10 @@ fun AgentScreen(
         // It used to be two plain words with a 2dp underline and nothing else — on a page that is
         // otherwise a wall of monospace it read as a caption, and the reader had to be told it was
         // tappable. A segmented control says "two of these, pick one" before it is touched.
-        Row(
+        // A shell has only one reading, so the whole band is dead chrome there: the grid and the
+        // key bar already use every row. The switch appears only when there really is a second
+        // reading to move to.
+        if (agent.hasAgent || view == AgentReading.CHAT) Row(
             Modifier
                 .fillMaxWidth()
                 .padding(horizontal = DsSpace.l, vertical = DsSpace.xs)
@@ -945,23 +911,32 @@ fun AgentScreen(
                 .heightIn(min = 48.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            ReadingSelector(
-                readings = if (agent.hasAgent) listOf(AgentReading.TERMINAL, AgentReading.CHAT) else listOf(AgentReading.TERMINAL),
-                selected = view,
-                dot = detail.transcript?.isEmpty == false,
-                onSelect = onSelectReading,
-            )
+            if (agent.hasAgent) {
+                ReadingSelector(
+                    readings = listOf(AgentReading.TERMINAL, AgentReading.CHAT),
+                    selected = view,
+                    onSelect = onSelectReading,
+                )
+            }
             Spacer(Modifier.weight(1f))
             if (view == AgentReading.CHAT) {
                 // An icon button, not a word: it is a property of the reading, not an action on the
-                // pane, and a lone clickable word at the far right read as leftover text.
-                NeoIconButton(
-                    glyph = if (showThinking) NeoGlyph.EyeOff else NeoGlyph.Eye,
-                    onClick = { onToggleThinking(!showThinking) },
-                    contentDescription = stringResource(
-                        if (showThinking) R.string.agent_chat_hide_thinking else R.string.agent_chat_show_thinking,
-                    ),
-                )
+                // pane. When thinking is visible the control carries a quiet accent wash so the
+                // state reads before the glyph is decoded.
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(DsRadius.control))
+                        .background(if (showThinking) colors.accentWash else Color.Transparent),
+                ) {
+                    NeoIconButton(
+                        glyph = if (showThinking) NeoGlyph.EyeOff else NeoGlyph.Eye,
+                        onClick = { onToggleThinking(!showThinking) },
+                        tint = if (showThinking) colors.accent else colors.textSoft,
+                        contentDescription = stringResource(
+                            if (showThinking) R.string.agent_chat_hide_thinking else R.string.agent_chat_show_thinking,
+                        ),
+                    )
+                }
             }
         }
         // The reading surface is a Box so the status strip can float over it instead of pushing it
@@ -1104,7 +1079,13 @@ fun AgentScreen(
                                     }
                                 },
                                 following = stickToBottom,
-                                onScanner = { gridScanner = it },
+                                onScanner = {
+                                    gridScanner = it
+                                    // The remote PTY must be told the phone's real grid size; the
+                                    // page otherwise never resized a controlled pane and wrapped
+                                    // lines at the host's old 80 columns.
+                                    onPaneViewport(it.columnsOnScreen, it.rowsOnScreen)
+                                },
                                 onMaxScrollRows = { ceiling ->
                                     // A page that believes it is following has to be told the
                                     // ceiling moved, or it stops following the moment the keyboard
@@ -1149,13 +1130,7 @@ fun AgentScreen(
                                     }
                                 },
                                 onSelectionText = { text -> gridSelectionText = text },
-                                onTap = if (paneControlling && !readOnly) {
-                                    ({ _, _ -> paneInputView?.requestInput() })
-                                } else if (readOnly) {
-                                    null
-                                } else {
-                                    ({ col, row -> onGridTap(col, row) })
-                                },
+                                onTap = { col, row -> onGridTap(col, row) },
                             )
                             }
                         }
@@ -1190,8 +1165,10 @@ fun AgentScreen(
                                     horizontalArrangement = Arrangement.spacedBy(DsSpace.xs),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    NeoButton(
+                                    TerminalOverlayAction(
                                         label = stringResource(R.string.common_copy),
+                                        emphasized = true,
+                                        enabled = gridSelectionText.isNotBlank(),
                                         onClick = {
                                             if (gridSelectionText.isNotBlank()) {
                                                 clipboard.setText(AnnotatedString(gridSelectionText))
@@ -1199,15 +1176,10 @@ fun AgentScreen(
                                             }
                                             gridSelection = null
                                         },
-                                        tone = NeoButtonTone.Ghost,
-                                        compact = true,
-                                        enabled = gridSelectionText.isNotBlank(),
                                     )
-                                    NeoButton(
+                                    TerminalOverlayAction(
                                         label = stringResource(R.string.common_cancel),
                                         onClick = { gridSelection = null },
-                                        tone = NeoButtonTone.Ghost,
-                                        compact = true,
                                     )
                                 }
                             } else {
@@ -1233,7 +1205,7 @@ fun AgentScreen(
                             AndroidView(
                                 factory = { context -> TerminalInputView(context).also { paneInputView = it } },
                                 update = { view ->
-                                    view.isEnabled = !readOnly
+                                    view.isEnabled = true
                                     view.onBytes = { out ->
                                         // Echoed locally before it leaves: the phone must show the
                                         // character the moment the key is pressed, not when the
@@ -1306,7 +1278,7 @@ fun AgentScreen(
                     // question and a way back to the options.
                     collapsed = typing,
                     onExpand = { optionsOpen = true },
-                    enabled = detail.canChoose && !readOnly,
+                    enabled = detail.canChoose,
                     blockedReason = detail.error ?: detail.operationNotice ?: when {
                         detail.truncated -> stringResource(R.string.agent_blocked_truncated)
                         detail.operationUncertain -> stringResource(R.string.agent_blocked_unverified)
@@ -1320,7 +1292,7 @@ fun AgentScreen(
             // The key bar is part of the terminal mode, not a switch: in 终端 you are driving a
             // shell, and the keys a shell needs are always the same. In 对话 there is nothing to
             // send keys to, so the bar is simply absent.
-            AnimatedVisibility(view == AgentReading.TERMINAL && paneControlling && !readOnly && keyBarRows(typing, compact, composerLines) > 0) {
+            AnimatedVisibility(view == AgentReading.TERMINAL && keyBarRows(typing, compact, composerLines) > 0) {
                 Column {
                     // Same key material as the terminal key bar: NeoKey, not an outlined Material
                     // button, so a thumb learns one key shape across both pages. Two fixed rows
@@ -1422,29 +1394,7 @@ fun AgentScreen(
                 detail.canVerifyOperation -> R.string.agent_send_blocked_verify
                 else -> R.string.agent_send_blocked_busy
             }
-            if (readOnly) {
-                // Silent watcher: the composer and the keys are gone, and one bar says why so the
-                // page never looks broken and the way back is a tap away.
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = DsSpace.s, vertical = DsSpace.xs),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(DsSpace.s),
-                ) {
-                    NeoIcon(glyph = NeoGlyph.Eye, tint = colors.textSoft)
-                    Text(
-                        stringResource(R.string.agent_read_only_banner),
-                        style = DsTypography.caption,
-                        color = colors.textSoft,
-                        modifier = Modifier.weight(1f),
-                    )
-                    NeoButton(
-                        label = stringResource(R.string.agent_read_only_resume),
-                        onClick = { readOnly = false },
-                        tone = NeoButtonTone.Quiet,
-                        compact = true,
-                    )
-                }
-            } else Column(Modifier.fillMaxWidth()) {
+            if (view == AgentReading.CHAT) Column(Modifier.fillMaxWidth()) {
             // Answering a queue used to mean back -> scroll -> hunt -> open, once per agent. The
             // page already knows who else is waiting; offer that one and nothing when nobody is.
             // The chip may only point at a page this screen is allowed to open. It used to be
@@ -1460,7 +1410,7 @@ fun AgentScreen(
                         modifier = Modifier.padding(start = DsSpace.m, bottom = DsSpace.xs),
                     )
                 }
-            if (sendHint != null && !paneControlling) {
+            if (sendHint != null) {
                 Text(
                     stringResource(sendHint),
                     style = DsTypography.caption,
@@ -1468,19 +1418,7 @@ fun AgentScreen(
                     modifier = Modifier.padding(start = DsSpace.m, bottom = DsSpace.xxs),
                 )
             }
-            // Direct pane ownership only belongs to Terminal. Switching to Chat changes the reading,
-            // not ownership: keep the lease, dismiss the terminal IME, and show the natural-language
-            // composer so a controlled terminal never turns Chat into a keyboard hint.
-            if (view == AgentReading.TERMINAL && paneControlling) {
-                Text(
-                    stringResource(R.string.agent_pane_direct_hint),
-                    style = DsTypography.caption,
-                    color = colors.textSoft,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth().padding(start = DsSpace.m, top = DsSpace.xs, bottom = DsSpace.s),
-                )
-            } else NeoWell(
+            NeoWell(
                 Modifier.fillMaxWidth().padding(bottom = DsSpace.xs),
                 corner = DsRadius.control,
             ) {
@@ -1507,8 +1445,8 @@ fun AgentScreen(
                         ),
                         keyboardActions = KeyboardActions(
                             onSend = {
-                                if (!readOnly && detail.draft.isNotBlank() && detail.canSend) {
-                                    if (view == AgentReading.CHAT) onSendPrompt(detail.draft) else onSendInput(detail.draft)
+                                if (detail.draft.isNotBlank() && detail.canSend) {
+                                    onSendPrompt(detail.draft)
                                 }
                             },
                         ),
@@ -1522,7 +1460,7 @@ fun AgentScreen(
                             .onPreviewKeyEvent { event ->
                                 val isEnter = event.key == Key.Enter || event.key == Key.NumPadEnter
                                 if (isEnter && event.type == KeyEventType.KeyDown && !event.isShiftPressed) {
-                                    if (!readOnly && detail.draft.isNotBlank() && detail.canSend) onSendInput(detail.draft)
+                                    if (detail.draft.isNotBlank() && detail.canSend) onSendPrompt(detail.draft)
                                     true
                                 } else {
                                     false
@@ -1556,18 +1494,16 @@ fun AgentScreen(
                             inner()
                         },
                     )
-                    // The options chevron only exists while the TUI draws a menu. Reserving its
-                    // slot either way keeps the send button from sliding sideways under the
-                    // thumb that was already on it.
-                    Box(Modifier.width(48.dp + DsSpace.s)) {
-                        if (screenMenu != null) {
-                            NeoIconButton(
-                                glyph = NeoGlyph.ChevronDown,
-                                contentDescription = stringResource(R.string.agent_menu_options),
-                                onClick = { optionsOpen = true },
-                                modifier = Modifier.padding(end = DsSpace.s),
-                            )
-                        }
+                    // The options chevron only exists while the TUI draws a menu. It used to
+                    // reserve a 56dp slot even when empty, stealing width from every draft for a
+                    // control that was not there; now the field simply gets the room.
+                    if (screenMenu != null) {
+                        NeoIconButton(
+                            glyph = NeoGlyph.ChevronDown,
+                            contentDescription = stringResource(R.string.agent_menu_options),
+                            onClick = { optionsOpen = true },
+                            modifier = Modifier.padding(end = DsSpace.xs),
+                        )
                     }
                     run {
                         // A slash command is something you type TO the agent, so it belongs in both
@@ -1588,9 +1524,9 @@ fun AgentScreen(
                                 else -> R.string.agent_pane_send
                             },
                         ),
-                        onClick = { onSendInput(detail.draft) },
+                        onClick = { onSendPrompt(detail.draft) },
                         tone = NeoButtonTone.Primary,
-                        enabled = !readOnly && detail.draft.isNotBlank() && detail.canSend,
+                        enabled = detail.draft.isNotBlank() && detail.canSend,
                         compact = true,
                         modifier = Modifier
                             .padding(vertical = DsSpace.xs)
@@ -1658,16 +1594,6 @@ fun AgentScreen(
             onConfirm = { confirmVerification = false; onVerifyOperation() },
             dismissLabel = stringResource(R.string.agent_confirm_verify_dismiss),
             confirmEnabled = detail.canVerifyOperation,
-        )
-    }
-    if (takeoverConfirm) {
-        NeoDialog(
-            onDismissRequest = { takeoverConfirm = false },
-            title = stringResource(R.string.agent_takeover_title),
-            subtitle = stringResource(R.string.agent_takeover_body),
-            confirmLabel = stringResource(R.string.agent_takeover_confirm),
-            onConfirm = { takeoverConfirm = false; onToggleTakeover(true) },
-            dismissLabel = stringResource(R.string.agent_takeover_cancel),
         )
     }
     if (renaming) {
@@ -2280,6 +2206,38 @@ private fun BoxScope.CutBands(
                 }
             }
         }
+    }
+}
+
+/**
+ * A small action inside the terminal's dark selection overlay.
+ *
+ * NeoButton's ghost tone uses the page text colour, which is near-black in the light theme and
+ * vanished against the near-black terminal. These actions draw in terminal ink instead.
+ */
+@Composable
+private fun TerminalOverlayAction(
+    label: String,
+    onClick: () -> Unit,
+    emphasized: Boolean = false,
+    enabled: Boolean = true,
+) {
+    val ink = if (emphasized) TerminalAccent else TerminalText
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(DsRadius.pill))
+            .background(if (emphasized && enabled) Color.White.copy(alpha = 0.10f) else Color.Transparent)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .defaultMinSize(minHeight = 36.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = DsTypography.bodyStrong,
+            color = ink.copy(alpha = if (enabled) 1f else 0.38f),
+            maxLines = 1,
+        )
     }
 }
 

@@ -236,7 +236,7 @@ private var nextSendId: Long = 1
  * Only an overflow guard remains, plus the natural stopping points: `truncated = false` (the host
  * has nothing older) and a failed read (the retry row appears and the reader decides).
  */
-private const val MAX_HISTORY_LINES = 12_000
+private const val MAX_HISTORY_LINES = 48_000
 
 /** The widest a conversation read may grow. A log this big is not a conversation to scroll. */
 private const val MAX_TRANSCRIPT_BYTES = 16 * 1024 * 1024
@@ -313,17 +313,16 @@ class AppViewModel(
     /**
      * Opt-in input ownership for the pane page.
      *
-     * Read-only streaming is the default because `--takeover` takes the keyboard away from whoever
-     * is driving the pane (usually the desktop Herdr window). The page only asks for it when the
-     * person taps 独占输入 and confirms; the flag is remembered per page visit, not per host, so a
-     * later visit never seizes input silently.
+     * A terminal page is an editor, not a viewer: while it is open the phone takes input so typing
+     * goes straight to the pane, and releases it on the way back. The flag is still exposed so the
+     * stream lifecycle tests can assert that ownership never leaks across pages.
      */
     private val takeoverRequested = MutableStateFlow(false)
 
     /** Last grid the page measured, so a stream that starts controlling can fit itself at once. */
     private var paneViewport: Pair<Int, Int>? = null
 
-    /** Mirrors [takeoverRequested] for the UI, so the menu item can read its own state back. */
+    /** Mirrors [takeoverRequested] for the stream policy tests. */
     val paneTakeover: StateFlow<Boolean> = takeoverRequested.asStateFlow()
 
     /**
@@ -339,18 +338,6 @@ class AppViewModel(
         viewModelScope.launch { stream.resizeViewport(cols, rows) }
     }
 
-    fun setPaneTakeover(on: Boolean) {
-        if (takeoverRequested.value == on) return
-        val agent = _ui.value.detail.agent
-        if (agent == null) {
-            takeoverRequested.value = false
-            return
-        }
-        // Re-dial: the stream's mode is part of its command line, not something it can switch. This
-        // is the only caller that may dial with takeover: it follows an explicit confirmation.
-        restartPaneStream(agent, takeover = on)
-    }
-
     /** Watches the running stream: fits the viewport once it owns input, restarts it when it dies. */
     private var streamJob: Job? = null
 
@@ -364,7 +351,7 @@ class AppViewModel(
      * Starts streaming only when the host is actually connected: the stream dials its own exec
      * channel, so opening one while the bridge is down would just fail and fall back immediately.
      */
-    private fun startPaneStream(agent: Agent, takeover: Boolean = false) {
+    private fun startPaneStream(agent: Agent) {
         // One stream per page. A dead one is not replaced here but by [watchForDeath], which
         // paces the redial; redialling on every bridge emission would hammer a failing host.
         if (paneStream.value != null) return
@@ -382,10 +369,10 @@ class AppViewModel(
             scope = viewModelScope,
             config = runtime.host,
             paneId = agent.paneId,
-            control = takeover,
-            takeover = takeover,
+            control = true,
+            takeover = true,
         )
-        takeoverRequested.value = takeover
+        takeoverRequested.value = true
         paneStream.value = stream
         paneTerminalJob?.cancel()
         paneTerminalJob = viewModelScope.launch {
@@ -477,9 +464,9 @@ class AppViewModel(
         _paneTerminal.value = null
     }
 
-    private fun restartPaneStream(agent: Agent, takeover: Boolean = false) {
+    private fun restartPaneStream(agent: Agent) {
         stopPaneStream()
-        startPaneStream(agent, takeover)
+        startPaneStream(agent)
     }
 
     /** The session this page is driving, if there is one. */

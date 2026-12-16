@@ -66,7 +66,7 @@ object TerminalGrid {
     private const val TAB_STOP = 8
 
     /** Max rows kept: a screenful is a few hundred; this bounds memory for a 12k-line history. */
-    const val MAX_ROWS = 12_000
+    const val MAX_ROWS = 48_000
 
     fun parse(text: String): List<GridRow> {
         if (text.isEmpty()) return emptyList()

@@ -91,7 +91,6 @@
     <string name="agent_run">Run</string>
     <string name="agent_pane_placeholder">Type here…</string>
     <string name="agent_pane_send">Send</string>
-    <string name="agent_pane_direct_hint">Tap the screen to type · keys above</string>
     <string name="agent_menu_start_agent">Start an agent here</string>
     
     <string name="agent_history_more">Load older content</string>
@@ -118,18 +117,7 @@
     <string name="agent_mode_plan">plan mode</string>
     <string name="agent_mode_bypass">bypass permissions</string>
     <string name="agent_mode_a11y">%1$s — read from the mode line at the bottom of the screen; Shift+Tab cycles it</string>
-    <string name="agent_menu_read_only_on">Watch only (no input)</string>
-<string name="agent_read_only_banner">Watching only — keys and input are hidden so nothing is sent by accident</string>
-    <string name="agent_read_only_resume">Allow input</string>
     <string name="agent_replies_title">Common replies (fills the box, never sends)</string>
-    <string name="agent_menu_takeover_on">Own the keyboard</string>
-<string name="agent_takeover_title">Type into this pane from the phone?</string>
-    <string name="agent_takeover_body">Herdr allows one input owner per pane. While this is on, the desktop window cannot type into this pane until you release it here or leave this page. The header shows “Owned”.</string>
-    <string name="agent_takeover_confirm">Take over</string>
-    <string name="agent_takeover_cancel">Stay read-only</string>
-    <string name="agent_takeover_chip">Owned</string>
-    <string name="agent_takeover_release_a11y">Release the keyboard and go back to read-only</string>
-
     <string name="agent_spec_a11y">%1$s, command %2$s</string>
     <string name="agent_spec_unavailable_a11y">%1$s (%2$s), not available on this machine</string>
     <string name="agent_specs_unverified">This host has not reported its agents yet; the list below is a generic one, and the name is what counts</string>
@@ -139,8 +127,26 @@
     <string name="agent_chat_show_thinking">Show thinking</string>
     <string name="agent_chat_hide_thinking">Hide thinking</string>
     <string name="agent_menu_section_pane">This pane</string>
-    <string name="agent_menu_section_input">Input</string>
     <string name="agent_menu_section_screen">Screen</string>
     <string name="agent_menu_section_agent">Agent</string>
     <string name="agent_commands_type_it">Type it in the composer</string>
+    <string name="agent_chat_source_log">%1$d messages · session log</string>
+    <string name="agent_chat_source_file">%1$d messages · %2$s</string>
+    <string name="agent_chat_loading">Reading…</string>
+    <string name="agent_chat_reading_title">Reading the conversation</string>
+    <string name="agent_chat_no_session_yet">No session yet</string>
+    <string name="agent_chat_reading_session">Reading session…</string>
+    <string name="agent_chat_read">Read</string>
+    <string name="agent_chat_no_content">The session log has nothing yet</string>
+    <string name="agent_chat_shell_empty">This is a shell, not an agent: it keeps no session log, so there is no conversation to lay out.</string>
+    <string name="agent_chat_no_session_file">This agent has not reported its session file yet, so there is no way to know what it said. Everything it printed is still in Terminal — it just has no structure to lay out.</string>
+    <string name="agent_chat_empty_reason">%1$s\nEverything this agent printed is still in Terminal.</string>
+    <string name="agent_chat_empty_title">Nothing here yet</string>
+    <string name="agent_chat_session_file">Session %1$s</string>
+    <string name="agent_chat_reload">Reload</string>
+    <string name="agent_chat_author_you">You</string>
+    <string name="agent_chat_author_agent">Agent</string>
+    <string name="agent_chat_copied">Copied</string>
+    <string name="agent_chat_copy">Copy</string>
+    <string name="agent_chat_table_more">More columns to the right — swipe the table to see them →</string>
 </resources>

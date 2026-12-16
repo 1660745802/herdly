@@ -68,7 +68,9 @@ BridgeCodec 映射 `blocked → WAITING`、`unknown → UNKNOWN`、`done → REV
 
 `pane.read` 没有宽度参数，`pane.resize` 改的是分屏布局而不是列数（见 `docs/herdr-api-schema.json`），所以远端 pty 永远按它自己的宽度渲染，手机拿到的行可能比屏幕宽得多。`ui/TerminalDump.kt` 因此分两类画：散文行按视口宽度折行（否则右侧内容直接看不见），含制表符框线（`hasBoxDrawing`）的行保持原宽、单行裁剪并可横向平移（`horizontalScroll` 常开），整行都是框线（`isBoxRule`）时当作一条线画出来。早先统一折行会把一条 `──────` 折成三四行、并给每一行加上幻影 `│`。
 
-读取是静默的：`pane.read(recent_unwrapped, lines, format=ansi, strip_ansi=false)`。`lines` 从 `PANE_READ_LINES = 1200` 起步，上滑到顶按 `historyLines` 翻倍，直到 `truncated=false`。`ReadSource` 没有历史游标，"更早"只能请求更长的尾部，每次响应都是上一次的超集；所以唯一的天然终点是主机自己说"没有了"。`MAX_HISTORY_LINES = 1_000_000` 只是防溢出的护栏，不是产品上限 —— 早先把它压到 12k/20k 的理由是"更大的请求会超时"，那是传输问题，不该变成"历史只有这么多"的规则；超时就报超时，让读者决定要不要再试。读取失败保留旧原文并标注错误与过期状态。
+读取是静默的：`pane.read(recent_unwrapped, lines, format=ansi, strip_ansi=false)`。`lines` 从 `PANE_READ_LINES = 3000` 起步，上滑到顶按 `historyLines` 翻倍，直到 `truncated=false` 或触到 `MAX_HISTORY_LINES = 48_000`（与 `TerminalGrid.MAX_ROWS = 48_000` 对齐，避免渲染层截掉已取回的尾部）。`ReadSource` 没有历史游标，"更早"只能请求更长的尾部，每次响应都是上一次的超集；所以唯一的天然终点是主机自己说"没有了"，或产品护栏 48k 行。读取失败保留旧原文并标注错误与过期状态；重试按上次成功宽度重发。
+
+两种读法的历史长度不同：终端视图读主机分屏缓冲区（`pane.read`，受主机缓冲限制，最多 48k 行）；对话视图读磁盘上的会话日志尾部（`transcriptBytes` 从 `MAX_TRANSCRIPT_BYTES = 16 * 1024 * 1024` 中从 256KB 翻倍到 16MB）。因此对话页通常能上滑看到比终端页更早的内容。终端渲染（`ui/TerminalCanvas.kt`）只有跟随底部时才用实时 VT 快照；离开底部阅读时用 `detail.text`（含已取回历史）渲染，否则历史会被 22 行的实时快照盖掉。
 
 ### 权限模式胶囊只读屏幕底部
 
@@ -79,6 +81,8 @@ BridgeCodec 映射 `blocked → WAITING`、`unknown → UNKNOWN`、`done → REV
 两条渲染路径：整机终端走 `term/VtScreen.kt`（真 VT 解析：备用屏幕、SGR、括号粘贴、OSC 标题、BEL），分屏走 `ui/TerminalDump.kt`（按列对齐的等宽网格，默认自动换行——快照没有横向滚动，不换行等于丢掉右半边）。`ui/ContrastColor.kt` 把远端假设为浅底终端的墨色提到深底可读。审批证据、复制与核对始终用原始文本；复制整屏只做去 ANSI，不做压缩。
 
 终端输入只有一条链路：`ui/TerminalInputView.kt` 是 `onCheckIsTextEditor()` 为真的自定义 View，`InputConnection` 把 IME 的 commit / deleteSurroundingText（UTF-16 与码点两种）/ 方向键译成 PTY 字节，本地只留一份诊断镜像行；会话切换与重连按 generation 丢弃迟到提交。输入类型是 `TYPE_CLASS_TEXT | MULTI_LINE | NO_SUGGESTIONS | TYPE_TEXT_VARIATION_URI`：URI 变体让 MIUI/EMUI 给出拉丁键盘而不是拼音候选，同时避开 `VISIBLE_PASSWORD` 触发的安全键盘黑屏。`⇧Tab`、`⌫`、`PgUp`、`PgDn` 绕过输入框直接发字节（`ESC[Z` / DEL / `ESC[5~` / `ESC[6~`），桥的按键词表没有这些名字。
+
+Agent 分屏的终端视图复用同一个隐藏 `TerminalInputView`，点按屏幕唤起 IME，字节经 `PaneStream` / `pane.send_input` 直写 PTY，没有可见输入框与草稿；shell 分屏同样只有终端视图。只有对话视图有输入框，提交走 prompt（`sendPrompt`），不占用终端输入链路。旧的只读旁观 / 独占输入状态机已删除，进入终端视图即与分屏流建立控制并持有输入所有权。
 
 AskParser 去 ANSI / 控制字符后只解析末尾的连续编号菜单、y/n、Enter/Esc：编号必须从 1 连续开始，菜单后出现新业务输出时不复用旧选项，英文意图按词匹配（避免把 token 当作 ok）。问题与全部选项完整展示。
 
@@ -91,12 +95,6 @@ AskParser 去 ANSI / 控制字符后只解析末尾的连续编号菜单、y/n�
 5. 发送所选原始按键，不依据按钮标题重新推导。
 
 发送结果区分 RPC 已接受、屏幕变化、未变化、后续读取失败。屏幕未变化不能证明没送到，变化也不能证明任务成功。同一份审批证据禁止重复辅助提交；结果不确定时阻止继续写入，需要刷新、阅读并显式核对后解除。长期授权二次确认，中断始终确认 Ctrl-C。回复草稿只在 RPC 接受后清除同一版本，失败或用户已编辑新草稿时保留。三个发送入口（prompt / keys / input）都过同一个 `canSend` 闸门。
-
-### 为什么没有"对话视图"
-
-屏幕快照里没有角色标签、没有工具调用边界，只有像素排出来的行。照着它重建消息流，只能靠启发式猜轮次，而 pane 读的是视口：一轮回答变长时首行会滚出缓冲区，猜出来的块身份随之漂移，读者刚展开的卡片会自己合上。做过一版（`59cd68d` 之前），真机上既不像终端也不像聊天，已删除。
-
-现在的答案：**分屏详情就是终端本身**（保留颜色、等宽、可横向平移、按键直接写进 PTY），阅读辅助只有折叠装饰线、全屏读屏、读取更早内容。想要结构化事件，得有 agent 侧的 hook 或 attach 流，这两样都不在本项目的能力范围内（见 §6 协议边界）。
 
 - 进程真的被杀时，不存在能活下来的 socket：重新进入终端会走一次正常建连，而不是展示一个已经死掉的会话。
 
@@ -114,11 +112,11 @@ AskParser 去 ANSI / 控制字符后只解析末尾的连续编号菜单、y/n�
 
 ## 10. 验证
 
-JVM 单元测试 306 个，覆盖 AskParser、BridgeCodec、ApprovalPolicy、ApprovalCopy、OperationState、OperationRpc、HostStore、HostEndpoint、HerdRepository、HerdrClientTransport、ConnectionSummary、KeyboardInteractive、ReadingPause、HistoryLoad、SentMessage、PageStack、PaneInput、DesignTokens、NeoGlyph、ContrastColor、TextLinks、TerminalDump、TerminalInputView、TerminalRetryPolicy、TerminalScreen、DailyWorkflow、AgentCommandCatalog、ModelMenu、MenuAnswer、TerminalProblem、InboxPreview、StructureHelpers、VtScreen、UpdateChecker、AttentionAlerts、SeenMarks。
+JVM 单元测试 486 个，覆盖 AskParser、BridgeCodec、ApprovalPolicy、ApprovalCopy、OperationState、OperationRpc、HostStore、HostEndpoint、HerdRepository、HerdrClientTransport、ConnectionSummary、KeyboardInteractive、ReadingPause、HistoryLoad、SentMessage、PageStack、PaneStreamPolicy、DesignTokens、NeoGlyph、ContrastColor、TextLinks、TerminalDump、TerminalInputView、TerminalRetryPolicy、TerminalScreen、DailyWorkflow、AgentCommandCatalog、ModelMenu、MenuAnswer、TerminalProblem、InboxPreview、StructureHelpers、VtScreen、UpdateChecker、AttentionAlerts、SeenMarks。
 
 - DailyWorkflow：队列顺序与 pane ID 搜索、收起搜索保留查询、结构返回来源页（含重复打开）、阅读位置离开后重进保留、连接挂起期间重复重连合并。
 - Repository：编辑后迟到连接、后台迟到快照、回前台立即刷新、取消清理、慢 / 故障主机隔离、主机锁等待超时、同代刷新合并、离线缓存、已接受写入后的刷新失败、首次 pin 保存失败、密钥变化与逐台信任；用虚拟时间与 `runTest` 的 `backgroundScope`。
-- 终端：VT 解析（备用屏幕、SGR、2004 括号粘贴、OSC 标题、BEL）、重连退避 ladder 与不可重试分类、输入提交的 enter 语义、链接提取（含成对括号）。
+- 终端：VT 解析（备用屏幕、SGR、2004 括号粘贴、OSC 标题、BEL）、重连退避 ladder 与不可重试分类、输入提交的 enter 语义、链接提取（含成对括号）、分屏输入所有权与历史回溯策略。
 
 Python 模拟桥接测试覆盖状态转换、并发 mutation、故障原子性、方法级延迟、聚合状态发布，以及无回复 / 不执行 shell 就关闭传输，含真实 Paramiko socket-pair 传输。JVM 传输测试直接跑 JSch → 回环 Paramiko SSH，验证自身请求超时与外部取消的区别、取消关闭 socket 与新连接恢复、写入已提交但回包丢失且不自动重发、认证失败与 pin 不匹配。无 Python / Paramiko 时相关测试明确跳过，用 `HERDR_TEST_PYTHON` 指定解释器。
 

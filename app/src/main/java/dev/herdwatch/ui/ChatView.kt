@@ -4,19 +4,24 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -37,6 +42,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -49,9 +55,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.herdwatch.R
 import dev.herdwatch.domain.Turn
 import dev.herdwatch.domain.Transcript
 import dev.herdwatch.ui.design.DsColors
@@ -60,6 +68,10 @@ import dev.herdwatch.ui.design.DsSpace
 import dev.herdwatch.ui.design.LocalDs
 import dev.herdwatch.ui.design.NeoButton
 import dev.herdwatch.ui.design.NeoButtonTone
+import dev.herdwatch.ui.design.NeoEmptyState
+import dev.herdwatch.ui.design.NeoGlyph
+import dev.herdwatch.ui.design.NeoIcon
+import dev.herdwatch.ui.design.NeoSpinner
 
 /**
  * The conversation view: what the agent said and did, instead of what it painted.
@@ -155,9 +167,9 @@ internal fun ChatView(
             modifier = Modifier.fillMaxSize(),
             state = state,
             contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                start = DsSpace.l, end = DsSpace.l, top = DsSpace.m, bottom = DsSpace.xl,
+                start = DsSpace.l, end = DsSpace.l, top = DsSpace.m, bottom = DsSpace.xxl,
             ),
-            verticalArrangement = Arrangement.spacedBy(DsSpace.s),
+            verticalArrangement = Arrangement.spacedBy(DsSpace.l),
         ) {
             items(visible.size, key = { keys[it] }) { index ->
                 val turn = visible[index]
@@ -172,39 +184,53 @@ internal fun ChatView(
                 }
             }
             item {
+                val path = transcript.source
+                val file = path.substringAfterLast('/').ifBlank { path }
                 Text(
-                    text = sourceLine(transcript, visible.size),
+                    text = if (file.isBlank()) {
+                        stringResource(R.string.agent_chat_source_log, visible.size)
+                    } else {
+                        stringResource(R.string.agent_chat_source_file, visible.size, file)
+                    },
                     style = TextStyle(fontSize = 11.sp),
                     color = colors.textFaint,
-                    modifier = Modifier.fillMaxWidth().padding(top = DsSpace.m),
+                    modifier = Modifier.fillMaxWidth().padding(top = DsSpace.s, start = 2.dp),
                 )
             }
         }
 
-        // Routine refresh is automatic and therefore invisible. A permanent refresh pill spent
-        // conversation space on an action the reader should never have to perform. While a read is
-        // actually in flight, keep only a tiny timestamp/progress hint at the edge; failures and empty
-        // states expose their own explicit retry controls below.
+        // Routine refresh is automatic and therefore invisible. While a read is actually in
+        // flight, keep only a small progress/timestamp chip at the edge; failures and empty
+        // states expose their own explicit retry controls.
         if (loading || readAt > 0L) {
-            Text(
-                text = if (loading) "正在读取…" else clockOf(readAt),
-                style = TextStyle(fontSize = 11.sp),
-                color = colors.textFaint,
+            Row(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = DsSpace.l, bottom = DsSpace.xs)
-                    .background(colors.baseRaised, RoundedCornerShape(DsRadius.pill))
-                    .padding(horizontal = DsSpace.s, vertical = 3.dp),
-            )
+                    .padding(end = DsSpace.l, bottom = DsSpace.s)
+                    .clip(RoundedCornerShape(DsRadius.pill))
+                    .background(colors.baseRaised)
+                    .border(1.dp, colors.rim.copy(alpha = 0.55f), RoundedCornerShape(DsRadius.pill))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (loading) {
+                    NeoSpinner(size = 11.dp, color = colors.accent, strokeWidth = 1.5.dp)
+                } else {
+                    NeoIcon(
+                        glyph = NeoGlyph.Clock,
+                        modifier = Modifier.size(11.dp),
+                        tint = colors.textFaint,
+                    )
+                }
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    text = if (loading) stringResource(R.string.agent_chat_loading) else clockOf(readAt),
+                    style = TextStyle(fontSize = 10.sp, fontFamily = FontFamily.Monospace),
+                    color = colors.textFaint,
+                )
+            }
         }
     }
-}
-
-/** What the header cannot claim once there are rows: nothing. The footer cites the log instead. */
-private fun sourceLine(transcript: Transcript?, shown: Int): String {
-    val path = transcript?.source.orEmpty()
-    val file = path.substringAfterLast('/').ifBlank { path }
-    return if (file.isBlank()) "$shown 条 · 来自会话日志" else "$shown 条 · $file"
 }
 
 /** "14:07:32" in the phone's own clock: the moment this reading was taken. */
@@ -213,6 +239,9 @@ internal fun clockOf(millis: Long, zone: java.util.TimeZone = java.util.TimeZone
         .apply { timeZone = zone }
         .format(java.util.Date(millis))
 
+private fun clockHm(millis: Long): String =
+    java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(millis))
+
 @Composable
 private fun ChatPlaceholder(
     loading: Boolean,
@@ -220,18 +249,24 @@ private fun ChatPlaceholder(
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = if (loading) "正在读取会话…" else "还没有读到会话",
-                style = TextStyle(fontSize = 14.sp),
-                color = colors.textSoft,
-            )
-            if (!loading) {
-                Spacer(Modifier.height(DsSpace.m))
-                NeoButton(label = "读取", onClick = onRefresh, tone = NeoButtonTone.Ghost, compact = true)
-            }
-        }
+    Box(modifier.fillMaxSize().padding(DsSpace.xl), contentAlignment = Alignment.Center) {
+        NeoEmptyState(
+            icon = NeoGlyph.Agent,
+            title = stringResource(
+                if (loading) R.string.agent_chat_reading_title else R.string.agent_chat_no_session_yet,
+            ),
+            body = if (loading) stringResource(R.string.agent_chat_reading_session) else null,
+            action = if (!loading) {
+                {
+                    NeoButton(
+                        label = stringResource(R.string.agent_chat_read),
+                        onClick = onRefresh,
+                        tone = NeoButtonTone.Ghost,
+                        compact = true,
+                    )
+                }
+            } else null,
+        )
     }
 }
 
@@ -244,48 +279,49 @@ private fun ChatEmpty(
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val reason = transcript?.failure ?: if (loading) "正在读取会话…" else "会话日志里暂时没有内容"
-    Box(modifier.fillMaxSize().padding(DsSpace.xl), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            // The headline and the sentence under it used to say the same thing twice, and the
-            // sentence prefixed a reason that already reads as a whole sentence ("日志读到了，但
-            // 没有…：日志是空的：这个会话还没有任何内容。" — a colon inside a colon, in a page whose
-            // whole job at that moment is to explain one fact clearly).
-            Text(
-                text = if (loading && transcript == null) "正在读取对话" else "这一页暂时没有对话",
-                style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Medium),
-                color = colors.text,
-            )
-            Spacer(Modifier.height(DsSpace.s))
-            Text(
-                text = when {
-                    loading -> "正在读取会话…"
-                    // A shell has no conversation to keep. Saying "this agent has not reported its
-                    // session file" sent the reader looking for a missing file when the truth was
-                    // simpler: nothing here ever kept a log. The caller passes the distinction in,
-                    // because only it knows whether a CLI is running in the pane at all.
-                    paneOnly ->
-                        "这是一个 shell，不是 agent：它没有会话日志，所以没有可以整理的对话。"
-                    reason == Transcript.NO_SESSION ->
-                        "这个 agent 还没有向我们报告它的会话文件，所以我们无从知道它说了什么。终端视图里它写下的一切都在，只是没有结构可以整理。"
-                    else -> "$reason\n终端视图里这个 agent 打印的一切都在。"
-                },
-                style = TextStyle(fontSize = 12.sp, lineHeight = 19.sp, textAlign = TextAlign.Center),
-                color = colors.textSoft,
-            )
-            if (!transcript?.source.isNullOrBlank()) {
-                Spacer(Modifier.height(DsSpace.xs))
-                Text(
-                    text = "会话 " + transcript.source.substringAfterLast('/'),
-                    style = TextStyle(fontSize = 11.sp, fontFamily = FontFamily.Monospace),
-                    color = colors.textFaint,
-                )
-            }
-            Spacer(Modifier.height(DsSpace.l))
-            Row(horizontalArrangement = Arrangement.spacedBy(DsSpace.s)) {
-                NeoButton(label = "重新读取", onClick = onRefresh, tone = NeoButtonTone.Ghost, compact = true)
-            }
-        }
+    val reason = transcript?.failure
+        ?: if (loading) stringResource(R.string.agent_chat_reading_session) else stringResource(R.string.agent_chat_no_content)
+    val body = when {
+        loading -> stringResource(R.string.agent_chat_reading_session)
+        // A shell has no conversation to keep. Saying "this agent has not reported its session
+        // file" sent the reader looking for a missing file when the truth was simpler: nothing
+        // here ever kept a log.
+        paneOnly -> stringResource(R.string.agent_chat_shell_empty)
+        reason == Transcript.NO_SESSION -> stringResource(R.string.agent_chat_no_session_file)
+        else -> stringResource(R.string.agent_chat_empty_reason, reason)
+    }
+    Box(modifier.fillMaxSize().padding(horizontal = DsSpace.l, vertical = DsSpace.xl), contentAlignment = Alignment.Center) {
+        NeoEmptyState(
+            icon = if (paneOnly) NeoGlyph.Shell else NeoGlyph.Sparkle,
+            title = stringResource(
+                if (loading) R.string.agent_chat_reading_title else R.string.agent_chat_empty_title,
+            ),
+            body = body,
+            action = {
+                if (loading) {
+                    NeoSpinner(size = 20.dp, color = colors.accent, strokeWidth = 1.8.dp)
+                }
+                if (!transcript?.source.isNullOrBlank()) {
+                    Text(
+                        text = stringResource(
+                            R.string.agent_chat_session_file,
+                            transcript.source.substringAfterLast('/'),
+                        ),
+                        style = TextStyle(fontSize = 11.sp, fontFamily = FontFamily.Monospace),
+                        color = colors.textFaint,
+                    )
+                }
+                if (!loading) {
+                    NeoButton(
+                        label = stringResource(R.string.agent_chat_reload),
+                        onClick = onRefresh,
+                        tone = NeoButtonTone.Ghost,
+                        icon = NeoGlyph.Refresh,
+                        compact = true,
+                    )
+                }
+            },
+        )
     }
 }
 
@@ -295,36 +331,72 @@ private fun MessageRow(turn: Turn) {
     val mine = turn.author == Turn.Author.USER
     val context = LocalContext.current
     val clipboard = remember(context) { context.getSystemService(ClipboardManager::class.java) }
+    val copied = stringResource(R.string.agent_chat_copied)
+    val shape = if (mine) {
+        RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp)
+    } else {
+        RoundedCornerShape(topStart = 6.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 20.dp)
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = if (mine) Alignment.End else Alignment.Start,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(start = if (mine) 0.dp else 2.dp, end = if (mine) 2.dp else 0.dp, bottom = 5.dp),
+        ) {
+            if (!mine) {
+                Box(
+                    Modifier
+                        .size(18.dp)
+                        .clip(RoundedCornerShape(DsRadius.pill))
+                        .background(colors.accentWash),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    NeoIcon(
+                        glyph = NeoGlyph.Sparkle,
+                        modifier = Modifier.size(11.dp),
+                        tint = colors.accent,
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+            }
             Text(
-                text = if (mine) "我" else "agent",
-                style = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.4.sp),
-                color = if (mine) colors.accent else colors.textFaint,
+                text = stringResource(if (mine) R.string.agent_chat_author_you else R.string.agent_chat_author_agent),
+                style = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.2.sp),
+                color = if (mine) colors.accent else colors.textSoft,
             )
+            if (turn.at != null) {
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = clockHm(turn.at),
+                    style = TextStyle(fontSize = 10.sp, fontFamily = FontFamily.Monospace),
+                    color = colors.textFaint,
+                )
+            }
         }
-        Spacer(Modifier.height(DsSpace.xs))
         Box(
             modifier = Modifier
-                // The bubble is a faint wash, never a saturated one: a long reply inside a coloured
-                // block reads as a quote of itself.
-                .background(
-                    color = if (mine) colors.accentWash else colors.baseRaised,
-                    shape = RoundedCornerShape(DsRadius.card),
+                .then(if (mine) Modifier.widthIn(max = 320.dp) else Modifier.fillMaxWidth())
+                .clip(shape)
+                // The bubble is a faint wash, never a saturated one: a long reply inside a
+                // coloured block reads as a quote of itself.
+                .background(color = if (mine) colors.accentWash else colors.baseRaised)
+                .border(
+                    width = 1.dp,
+                    color = if (mine) colors.accent.copy(alpha = 0.14f) else colors.rim.copy(alpha = 0.55f),
+                    shape = shape,
                 )
-                .padding(horizontal = DsSpace.m, vertical = DsSpace.s)
                 // Long-press copies the turn. Text selection inside a LazyColumn fights the
                 // scroll gesture on a phone, so copy is the whole affordance.
                 .pointerInput(turn.text) {
                     detectTapGestures(onLongPress = {
                         clipboard?.setPrimaryClip(ClipData.newPlainText("turn", turn.text))
-                        Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, copied, Toast.LENGTH_SHORT).show()
                     })
-                },
+                }
+                .padding(horizontal = DsSpace.m, vertical = 10.dp),
         ) {
             ProseBlockList(turn.text, muted = false)
         }
@@ -335,52 +407,90 @@ private fun MessageRow(turn: Turn) {
 private fun ToolRow(turn: Turn, expanded: Boolean, onToggle: () -> Unit) {
     val colors = LocalDs.current
     val label = turn.tool ?: "tool"
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onToggle)
-            .padding(vertical = DsSpace.xs),
-        verticalAlignment = Alignment.Top,
-    ) {
-        Text(
-            text = if (expanded) "▾" else "▸",
-            style = TextStyle(fontSize = 11.sp),
-            color = colors.textFaint,
-            modifier = Modifier.width(14.dp),
-        )
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = label,
-                    style = TextStyle(fontSize = 11.sp, fontFamily = FontFamily.Monospace),
-                    color = colors.accent,
-                    modifier = Modifier
-                        .background(colors.accentWash, RoundedCornerShape(DsRadius.pill))
-                        .padding(horizontal = 6.dp, vertical = 1.dp),
-                )
-                Spacer(Modifier.width(DsSpace.s))
-                Text(
-                    text = firstLineOfBody(turn),
-                    style = TextStyle(fontSize = 12.sp, fontFamily = FontFamily.Monospace),
-                    color = colors.textSoft,
-                    maxLines = if (expanded) Int.MAX_VALUE else 1,
+    val summary = firstLineOfBody(turn)
+    val shape = RoundedCornerShape(14.dp)
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(colors.well)
+                .clickable(onClick = onToggle)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier
+                    .size(26.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(colors.accentWash),
+                contentAlignment = Alignment.Center,
+            ) {
+                NeoIcon(
+                    glyph = NeoGlyph.Command,
+                    modifier = Modifier.size(14.dp),
+                    tint = colors.accent,
                 )
             }
-            if (expanded) {
-                Spacer(Modifier.height(DsSpace.xs))
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .background(colors.well, RoundedCornerShape(DsRadius.card))
-                        .horizontalScroll(rememberScrollState())
-                        .padding(DsSpace.s),
-                ) {
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = turn.text,
-                        style = TextStyle(fontSize = 12.sp, fontFamily = FontFamily.Monospace, lineHeight = 17.sp),
-                        color = colors.text,
+                        text = label,
+                        style = TextStyle(
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = colors.accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (turn.at != null) {
+                        Spacer(Modifier.width(DsSpace.s))
+                        Text(
+                            text = clockHm(turn.at),
+                            style = TextStyle(fontSize = 10.sp, fontFamily = FontFamily.Monospace),
+                            color = colors.textFaint,
+                        )
+                    }
+                }
+                if (summary.isNotBlank() && !expanded) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = summary,
+                        style = TextStyle(fontSize = 12.sp, fontFamily = FontFamily.Monospace),
+                        color = colors.textSoft,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
+            Spacer(Modifier.width(DsSpace.xs))
+            NeoIcon(
+                glyph = if (expanded) NeoGlyph.ChevronUp else NeoGlyph.ChevronDown,
+                modifier = Modifier.size(16.dp),
+                tint = colors.textFaint,
+            )
+        }
+        if (expanded) {
+            Spacer(Modifier.height(DsSpace.xs))
+            val codeShape = RoundedCornerShape(14.dp)
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(codeShape)
+                    .background(colors.wellDeep)
+                    .border(1.dp, colors.rim.copy(alpha = 0.35f), codeShape)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(DsSpace.m),
+            ) {
+                Text(
+                    text = turn.text,
+                    style = TextStyle(fontSize = 12.sp, fontFamily = FontFamily.Monospace, lineHeight = 18.sp),
+                    color = colors.text,
+                )
             }
         }
     }
@@ -408,9 +518,9 @@ private fun ProseBlockList(text: String, muted: Boolean) {
                 is ProseBlock.Rule -> Box(
                     Modifier
                         .fillMaxWidth()
+                        .padding(vertical = DsSpace.s)
                         .height(1.dp)
-                        .background(colors.textFaint.copy(alpha = 0.3f))
-                        .padding(vertical = DsSpace.s),
+                        .background(colors.textFaint.copy(alpha = 0.3f)),
                 )
                 is ProseBlock.Lines -> LinesBlock(block, colors)
             }
@@ -430,7 +540,13 @@ private fun LinesBlock(block: ProseBlock.Lines, colors: DsColors) {
         else -> colors.text
     }
     val lineHeight = (size.value * 1.5f).sp
-    Column(verticalArrangement = Arrangement.spacedBy(if (block.ordered || block.kind == ProseBlock.LineKind.ITEM) 2.dp else 4.dp)) {
+    val gap = when {
+        block.kind == ProseBlock.LineKind.HEADING -> 10.dp
+        block.kind == ProseBlock.LineKind.QUOTE -> 8.dp
+        block.ordered || block.kind == ProseBlock.LineKind.ITEM -> 3.dp
+        else -> 6.dp
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(gap)) {
         for (item in block.items) {
             val annotated = inlineMarkdown(item, colors, size)
             when (block.kind) {
@@ -440,8 +556,8 @@ private fun LinesBlock(block: ProseBlock.Lines, colors: DsColors) {
                         Text(
                             text = bullet,
                             style = TextStyle(fontSize = size, lineHeight = lineHeight),
-                            color = colors.textSoft,
-                            modifier = Modifier.width(14.dp),
+                            color = colors.textFaint,
+                            modifier = Modifier.width(16.dp),
                         )
                         Text(
                             text = annotated,
@@ -451,12 +567,13 @@ private fun LinesBlock(block: ProseBlock.Lines, colors: DsColors) {
                         )
                     }
                 }
-                ProseBlock.LineKind.QUOTE -> Row {
+                ProseBlock.LineKind.QUOTE -> Row(Modifier.height(IntrinsicSize.Min)) {
                     Box(
                         Modifier
-                            .width(2.dp)
-                            .height(16.dp)
-                            .background(colors.textFaint.copy(alpha = 0.5f)),
+                            .width(3.dp)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(colors.accent.copy(alpha = 0.45f)),
                     )
                     Spacer(Modifier.width(DsSpace.s))
                     Text(
@@ -481,34 +598,67 @@ private fun LinesBlock(block: ProseBlock.Lines, colors: DsColors) {
 private fun CodeBlock(block: ProseBlock.Code, colors: DsColors) {
     val context = LocalContext.current
     val clipboard = remember(context) { context.getSystemService(ClipboardManager::class.java) }
+    val copied = stringResource(R.string.agent_chat_copied)
+    val shape = RoundedCornerShape(16.dp)
     Column(
         Modifier
             .fillMaxWidth()
-            .background(colors.wellDeep, RoundedCornerShape(DsRadius.card)),
+            .clip(shape)
+            .background(colors.wellDeep)
+            .border(1.dp, colors.rim.copy(alpha = 0.4f), shape),
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = DsSpace.s, vertical = 4.dp),
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = block.language ?: "code",
-                style = TextStyle(fontSize = 10.sp, fontFamily = FontFamily.Monospace),
-                color = colors.textFaint,
-                modifier = Modifier.weight(1f),
+                style = TextStyle(fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium),
+                color = colors.textSoft,
+                modifier = Modifier
+                    .background(colors.well, RoundedCornerShape(DsRadius.pill))
+                    .padding(horizontal = 7.dp, vertical = 2.dp),
             )
-            Text(
-                text = "复制",
-                style = TextStyle(fontSize = 11.sp),
-                color = colors.accent,
-                modifier = Modifier.clickable {
-                    clipboard?.setPrimaryClip(ClipData.newPlainText("code", block.text))
-                    Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
-                }.padding(horizontal = DsSpace.s, vertical = 2.dp),
-            )
+            Spacer(Modifier.weight(1f))
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(DsRadius.control))
+                    .clickable {
+                        clipboard?.setPrimaryClip(ClipData.newPlainText("code", block.text))
+                        Toast.makeText(context, copied, Toast.LENGTH_SHORT).show()
+                    }
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                NeoIcon(
+                    glyph = NeoGlyph.Copy,
+                    modifier = Modifier.size(12.dp),
+                    tint = colors.accent,
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = stringResource(R.string.agent_chat_copy),
+                    style = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium),
+                    color = colors.accent,
+                )
+            }
         }
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(colors.rim.copy(alpha = 0.35f)),
+        )
         // Code scrolls sideways instead of wrapping: a wrapped line of code no longer looks like
         // the line the agent wrote, and indentation is the part that gets destroyed first.
-        Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(DsSpace.s)) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = DsSpace.m, vertical = 10.dp),
+        ) {
             Text(
                 text = block.text,
                 style = TextStyle(fontSize = 12.sp, fontFamily = FontFamily.Monospace, lineHeight = 18.sp),
@@ -523,13 +673,16 @@ private fun CodeBlock(block: ProseBlock.Code, colors: DsColors) {
 private fun TableBlock(block: ProseBlock.Table, colors: DsColors) {
     val headers = remember(block.header) { block.header }
     val scroll = rememberScrollState()
+    val shape = RoundedCornerShape(16.dp)
     Column(Modifier.fillMaxWidth()) {
         Row(
             Modifier
                 .fillMaxWidth()
+                .clip(shape)
+                .background(colors.well)
+                .border(1.dp, colors.rim.copy(alpha = 0.4f), shape)
                 .horizontalScroll(scroll)
-                .background(colors.well, RoundedCornerShape(DsRadius.card))
-                .padding(DsSpace.s),
+                .padding(DsSpace.m),
             horizontalArrangement = Arrangement.spacedBy(DsSpace.m),
         ) {
             headers.forEachIndexed { column, header ->
@@ -540,29 +693,26 @@ private fun TableBlock(block: ProseBlock.Table, colors: DsColors) {
                         style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                         color = colors.text,
                     )
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(6.dp))
                     for (row in block.rows) {
                         Text(
                             text = row.getOrElse(column) { "" },
                             style = TextStyle(fontSize = 12.sp, lineHeight = 17.sp),
                             color = colors.textSoft,
-                            modifier = Modifier.padding(bottom = 4.dp),
+                            modifier = Modifier.padding(bottom = 5.dp),
                         )
                     }
                 }
             }
         }
-        // A table wider than the phone was cut off with nothing to say so, and a reader taking the
-        // screenshot at face value saw cells truncated mid-character ("持平 ("). The table does
-        // scroll sideways — but a scrollable row gives no hint that more columns exist, so the
-        // page said "the table ends here" when it did not. The line only appears when part of the
-        // table is outside the viewport, so a narrow table costs no vertical space.
+        // A table wider than the phone was cut off with nothing to say so. The line only appears
+        // when part of the table is outside the viewport, so a narrow table costs no height.
         if (scroll.maxValue > 0 && scroll.value < scroll.maxValue) {
             Text(
-                text = "右侧还有没显示出来的列，横滑表格可看全 →",
+                text = stringResource(R.string.agent_chat_table_more),
                 style = TextStyle(fontSize = 11.sp),
                 color = colors.textFaint,
-                modifier = Modifier.padding(start = DsSpace.s, top = 4.dp),
+                modifier = Modifier.padding(start = DsSpace.s, top = 5.dp),
             )
         }
     }

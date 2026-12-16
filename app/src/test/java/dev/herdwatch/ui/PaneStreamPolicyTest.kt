@@ -41,7 +41,7 @@ class PaneStreamPolicyTest {
         },
     )
 
-    @Test fun `takeover consent does not survive switching to another pane`() = runTest {
+    @Test fun `terminal ownership is automatic and does not leak across pages`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)
         val models = ViewModelStore()
@@ -54,16 +54,18 @@ class PaneStreamPolicyTest {
 
             vm.openPane(host.id, "w:p")
             runCurrent()
-            vm.setPaneTakeover(true)
-            runCurrent()
             assertTrue(vm.paneTakeover.value)
 
             vm.openPane(host.id, "w:q")
             runCurrent()
-            assertFalse(vm.paneTakeover.value)
+            assertTrue(vm.paneTakeover.value)
 
-            vm.setPaneTakeover(true)
+            // The previous pane page is still on the stack, so returning to it owns its input again.
+            vm.back()
             runCurrent()
+            assertTrue(vm.paneTakeover.value)
+
+            // Leaving the detail screen for the inbox releases the pane.
             vm.back()
             runCurrent()
             assertFalse(vm.paneTakeover.value)

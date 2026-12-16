@@ -27,7 +27,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import dev.herdwatch.terminal.InputOwnership
 import dev.herdwatch.ConnectionService
 import dev.herdwatch.R
 import androidx.lifecycle.Lifecycle
@@ -310,8 +309,6 @@ fun HerdwatchRoot(vm: AppViewModel) {
                                 { vm.openStartAgent(pane.hostId, pane.paneId) }
                             },
                             paneTerminal = paneTerminal,
-                            paneControlling = paneTerminal?.input?.ownership == InputOwnership.OWNED,
-                            onToggleTakeover = vm::setPaneTakeover,
                             onPaneViewport = vm::resizePaneViewport,
                             reading = ui.detail.reading,
                             onSelectReading = vm::selectReading,
