@@ -26,6 +26,14 @@ class VtScreenTest {
 
     private fun VtSnapshot.screen(): List<String> = (0 until rows).map { visible(it) }
 
+    private fun VtScreen.renderedRows(): List<String> = snapshot().lines
+        .map { line -> line.runs.joinToString("") { it.text }.trimEnd() }
+        .filter { it.isNotEmpty() }
+
+    private fun VtScreen.joinedRows(): String = snapshot().lines
+        .joinToString("") { line -> line.runs.joinToString("") { it.text } }
+        .trimEnd()
+
     @Test
     fun `plain text and CRLF move to the next line`() {
         val vt = screen()
@@ -618,11 +626,7 @@ class VtScreenTest {
         val vt = screen(cols = 6, rows = 3)
         vt.feedText("abc   defgh")
         vt.resize(4, 3)
-        val joined = vt.snapshot().lines
-            .map { line -> line.runs.joinToString("") { it.text } }
-            .joinToString("")
-            .trimEnd()
-        assertEquals("abc   defgh", joined)
+        assertEquals("abc   defgh", vt.joinedRows())
     }
 
     @Test
@@ -631,10 +635,7 @@ class VtScreenTest {
         vt.feedText("abcdef")
         vt.feedText("\u001b[1;1H\u001b[2KXYZ")
         vt.resize(3, 3)
-        val rows = vt.snapshot().lines
-            .map { line -> line.runs.joinToString("") { it.text }.trimEnd() }
-            .filter { it.isNotEmpty() }
-        assertEquals(listOf("XYZ", "f"), rows)
+        assertEquals(listOf("XYZ", "f"), vt.renderedRows())
     }
 
     @Test
@@ -642,10 +643,7 @@ class VtScreenTest {
         val vt = screen(cols = 3, rows = 3)
         vt.feedText("中")
         vt.resize(1, 3)
-        val rows = vt.snapshot().lines
-            .map { line -> line.runs.joinToString("") { it.text }.trimEnd() }
-            .filter { it.isNotEmpty() }
-        assertEquals(listOf("中"), rows)
+        assertEquals(listOf("中"), vt.renderedRows())
     }
 
     @Test
@@ -655,15 +653,9 @@ class VtScreenTest {
         assertEquals("ab中cd", vt.snapshot().visible(0))
 
         vt.resize(4, 3)
-        val wide = vt.snapshot().lines
-            .map { line -> line.runs.joinToString("") { it.text }.trimEnd() }
-            .filter { it.isNotEmpty() }
-        assertEquals(listOf("ab中", "cd"), wide)
+        assertEquals(listOf("ab中", "cd"), vt.renderedRows())
 
         vt.resize(2, 3)
-        val narrow = vt.snapshot().lines
-            .map { line -> line.runs.joinToString("") { it.text }.trimEnd() }
-            .filter { it.isNotEmpty() }
-        assertEquals(listOf("ab", "中", "cd"), narrow)
+        assertEquals(listOf("ab", "中", "cd"), vt.renderedRows())
     }
 }

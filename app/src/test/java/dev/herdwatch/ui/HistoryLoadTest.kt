@@ -359,5 +359,4 @@ class HistoryLoadTest {
             Dispatchers.resetMain()
         }
     }
-
 }

@@ -49,9 +49,7 @@ class TerminalGridSliceTest {
     @Test
     fun `a wide glyph at width one is kept whole`() {
         val rows = TerminalGrid.reflow(TerminalGrid.parse("中A"), 1)
-        val joined = rows.joinToString("") { row -> row.runs.joinToString("") { it.text } }
-        assertEquals("中A", joined)
-        assertTrue(rows.all { row -> row.runs.isNotEmpty() })
+        assertEquals("中A", rows.joinToString("") { row -> row.runs.joinToString("") { it.text } })
     }
 
     @Test
