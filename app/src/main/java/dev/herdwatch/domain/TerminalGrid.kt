@@ -119,6 +119,13 @@ object TerminalGrid {
                     index = line.length
                     continue
                 }
+                if (line[end] != 'm') {
+                    // Only SGR ends with 'm'. `ESC[K`, `ESC[?25l`, `ESC[2J` and friends are not
+                    // style changes; passing them through applySgr reset the span to PLAIN and
+                    // corrupted every colour after them on the row.
+                    index = end + 1
+                    continue
+                }
                 flush(plain.length)
                 spanStart = plain.length
                 style = applySgr(style, line, index + 2, end)
@@ -338,53 +345,72 @@ fun reflow(rows: List<GridRow>, width: Int): List<GridRow> {
             out.add(row)
             continue
         }
-        var offset = 0
-        while (offset < row.cells) {
-            val end = minOf(offset + width, row.cells)
-            val runs = ArrayList<GridRun>(2)
-            for (run in row.runs) {
-                val runStart = run.col
-                val runEnd = run.col + run.cells
-                if (runEnd <= offset) continue
-                if (runStart >= end) break
-                val from = maxOf(runStart, offset)
-                // Stop the cut at the break. A wide glyph straddling it is left for the next row
-                // rather than split in half (half a character pastes as mojibake), but the run
-                // itself keeps going on that next row: this row simply ends here.
-                val to = minOf(runEnd, end)
-                if (to <= from) continue
-                val slice = sliceCells(run, from, to)
-                if (slice.text.isNotEmpty()) {
-                    runs.add(GridRun(col = from - offset, cells = to - from, text = slice.text, style = run.style))
+        // Measure every glyph once. The old implementation rescanned all runs from column zero
+        // for every chunk, making a long prose row quadratic in its cell count, and its boundary
+        // fallback cut a wide glyph in half when the row was narrower than the glyph.
+        val glyphs = ArrayList<Glyph>(row.cells)
+        for (run in row.runs) {
+            var col = run.col
+            var i = 0
+            while (i < run.text.length) {
+                val cp = run.text.codePointAt(i)
+                val chars = Character.charCount(cp)
+                val cells = cellWidth(cp)
+                val text = run.text.substring(i, i + chars)
+                if (cells == 0 && glyphs.isNotEmpty()) {
+                    // A zero-width mark belongs to the preceding glyph, even across a style run.
+                    val last = glyphs[glyphs.lastIndex]
+                    glyphs[glyphs.lastIndex] = last.copy(text = last.text + text)
+                } else {
+                    glyphs.add(Glyph(col, cells, run.style, text))
+                    col += cells
                 }
+                i += chars
             }
-            out.add(GridRow(cells = runs.lastOrNull()?.let { it.col + it.cells } ?: 0, runs = runs, framed = false))
-            offset = end
+        }
+        if (glyphs.isEmpty()) {
+            out.add(row)
+            continue
+        }
+        var g = 0
+        while (g < glyphs.size) {
+            val offset = glyphs[g].col
+            val limit = offset + width
+            // The first glyph is always taken whole, even when it is wider than the target
+            // width (a CJK glyph at width 1). Following glyphs must fit inside this row.
+            var end = g + 1
+            while (end < glyphs.size && glyphs[end].col + glyphs[end].cells <= limit) end++
+
+            val runs = ArrayList<GridRun>(2)
+            var curCol = glyphs[g].col - offset
+            var curStyle = glyphs[g].style
+            var curCells = 0
+            var lastCol = curCol
+            val sb = StringBuilder()
+            fun flush() {
+                if (sb.isEmpty()) return
+                runs.add(GridRun(col = curCol, cells = curCells, text = sb.toString(), style = curStyle))
+                sb.setLength(0)
+                curCells = 0
+            }
+            for (idx in g until end) {
+                val glyph = glyphs[idx]
+                if (glyph.style != curStyle) {
+                    flush()
+                    curCol = glyph.col - offset
+                    curStyle = glyph.style
+                }
+                sb.append(glyph.text)
+                curCells += glyph.cells
+                lastCol = glyph.col - offset + glyph.cells
+            }
+            flush()
+            out.add(GridRow(cells = lastCol, runs = runs, framed = false))
+            g = end
         }
     }
     return out
 }
 
-/**
- * Cuts [from, to) cells out of a run.
- *
- * A run's text is one short string, so the cell columns are not necessarily the character
- * indexes: a CJK glyph occupies two cells. Walking the string once and counting each glyph's
- * width is the only way to cut where the reader's eye says the line ends.
- */
-private fun sliceCells(run: GridRun, from: Int, to: Int): GridRun {
-    val sb = StringBuilder()
-    var col = run.col
-    var i = 0
-    while (i < run.text.length) {
-        val cp = run.text.codePointAt(i)
-        val cells = cellWidth(cp)
-        val start = col
-        col += cells
-        // Only whole glyphs are kept; a glyph half inside the range would be a broken character.
-        if (col > from && start < to && start >= from && col <= to) sb.appendCodePoint(cp)
-        i += Character.charCount(cp)
-    }
-    return GridRun(col = from, cells = to - from, text = sb.toString(), style = run.style)
-}
+private data class Glyph(val col: Int, val cells: Int, val style: CellStyle, val text: String)
 }

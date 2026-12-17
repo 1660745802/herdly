@@ -13,9 +13,11 @@ import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -37,6 +39,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextMeasurer
@@ -85,6 +88,8 @@ import dev.herdwatch.ui.theme.TerminalTokens
 @Composable
 internal fun TerminalCanvas(
     text: String,
+    /** Rows the caller already parsed off the main thread; when set [text] is not parsed here. */
+    preParsedRows: List<GridRow>? = null,
     tokens: TerminalTokens,
     /** Live VT snapshot; when present it is the sole source of styled terminal rows. */
     snapshot: VtSnapshot? = null,
@@ -212,8 +217,13 @@ internal fun TerminalCanvas(
     // the new snapshot: every three seconds the grid was cleared, re-parsed and painted, and the
     // page blinked. The parse is now derived frame-delayed (a frame of latency nobody can see) and
     // the previous grid stays on screen until the next one exists, so a poll never shows a gap.
-    val parsed = remember(text) { mutableStateOf(emptyList<GridRow>()) }
-    LaunchedEffect(text) { parsed.value = TerminalGrid.parse(text) }
+    val fallbackParsed = remember { mutableStateOf(emptyList<GridRow>()) }
+    LaunchedEffect(text, preParsedRows) {
+        if (preParsedRows == null) {
+            fallbackParsed.value = withContext(Dispatchers.Default) { TerminalGrid.parse(text) }
+        }
+    }
+    val parsed = preParsedRows ?: fallbackParsed.value
     val liveRows = remember(snapshot) { snapshot?.lines?.map(::gridRowFromVt).orEmpty() }
     // A blank snapshot keeps the previous grid: `pane.read` legitimately returns nothing while a
     // full-screen program repaints, and replacing the screen with nothing is exactly the blink.
@@ -224,7 +234,7 @@ internal fun TerminalCanvas(
     // the 22-row live snapshot win hid that history and left the page with nothing to scroll.
     // Prefer the live screen only when it is at least as tall as the rendered history; otherwise
     // the rendered text is the better picture of the pane.
-    val rawRows = if (snapshot != null && liveRows.size >= parsed.value.size) liveRows else parsed.value.ifEmpty { lastRows }
+    val rawRows = if (snapshot != null && liveRows.size >= parsed.size) liveRows else parsed.ifEmpty { lastRows }
     // Remembered, not assigned during composition: a write to state while composing is a recomposition
     // loop the lint rule is right to reject.
     LaunchedEffect(rawRows) { if (rawRows.isNotEmpty()) lastRows = rawRows }
@@ -514,6 +524,8 @@ internal data class GridMetrics(
     val cellWidth: Float,
     val rowHeight: Float,
     val baseline: Float,
+    /** The size the grid was measured at; the painter must draw with this exact size. */
+    val fontSize: Float,
 ) {
     companion object {
         private const val PROBE = "MMMMMMMMMMWWWWWWWWWWiiiiiiiiiiiiiiii"
@@ -531,6 +543,7 @@ internal data class GridMetrics(
                 cellWidth = cellWidth,
                 rowHeight = lineHeightPx,
                 baseline = baseline,
+                fontSize = fontSize,
             )
         }
 
@@ -647,7 +660,7 @@ private fun DrawScope.drawGrid(
         val top = i * rowHeight - offsetPx
         val baseline = top + metrics.baseline
         drawRowBackgrounds(row, tokens, metrics, top)
-        drawRowText(row, tokens, metrics, measurer, baseline)
+        drawRowText(row, tokens, metrics, measurer, baseline, top)
         if (selection != null) {
             // The highlight is drawn after the glyphs so it reads as a mark ON the text rather than
             // the pane's own background colour, which a run's SGR can very well be.
@@ -695,12 +708,12 @@ private fun DrawScope.drawRowText(
     metrics: GridMetrics,
     measurer: TextMeasurer,
     baseline: Float,
+    rowTop: Float,
 ) {
-    // Where the next run's first glyph goes. Not `run.col * cellWidth`: that is the width table's
-    // opinion, and the font that actually draws the glyphs disagrees with it for emoji and
-    // private-use icons often enough to matter — on a real Claude Code pane it stacked three
-    // lines of text on top of each other.
-    var pen = 0f
+    // Each run is anchored to the column the grid says it starts at, never to a running pen:
+    // background and selection are painted at `run.col * cellWidth`, and a pen that drifts by a
+    // wide glyph or a fallback font's advance left the text permanently ahead of its own
+    // highlight. Anchor here, clip to the run's own cells, and the geometry is shared by both.
     for (run in row.runs) {
         if (run.text.isEmpty()) continue
         val paint = run.paint(tokens)
@@ -708,6 +721,7 @@ private fun DrawScope.drawRowText(
             text = run.text,
             style = TextStyle(
                 fontFamily = DsMono,
+                fontSize = metrics.fontSize.sp,
                 fontWeight = if (paint.bold) FontWeight.Bold else FontWeight.Normal,
                 fontStyle = if (paint.italic) FontStyle.Italic else FontStyle.Normal,
                 textDecoration = if (paint.underline) TextDecoration.Underline else null,
@@ -715,17 +729,23 @@ private fun DrawScope.drawRowText(
             maxLines = 1,
             softWrap = false,
         )
-        drawText(
-            textLayoutResult = layout,
-            color = paint.ink,
-            topLeft = Offset(pen, baseline - layout.firstBaseline),
-        )
-        // Advance by what was actually drawn, in whole cells so the next glyph lands on the
-        // terminal's own grid instead of a fraction of a cell off it. A glyph wider than the
-        // width table claimed pushes the rest of the row right; one narrower leaves the gap the
-        // font itself chose, which is still better than a fixed guess that overprints.
-        val drawn = layout.size.width / metrics.cellWidth
-        pen += (if (drawn > run.cells) ceil(drawn) else run.cells.toFloat()) * metrics.cellWidth
+        val startX = run.col * metrics.cellWidth
+        val cellsWidth = run.cells * metrics.cellWidth
+        val topLeft = Offset(startX, baseline - layout.firstBaseline)
+        if (layout.size.width > cellsWidth + 0.5f) {
+            // A fallback glyph wider than the cell table claimed must not bleed into the next
+            // run: trim it at this run's own boundary instead of shifting every later run.
+            clipRect(
+                left = startX,
+                top = rowTop - metrics.rowHeight,
+                right = startX + cellsWidth,
+                bottom = rowTop + metrics.rowHeight * 2f,
+            ) {
+                drawText(textLayoutResult = layout, color = paint.ink, topLeft = topLeft)
+            }
+        } else {
+            drawText(textLayoutResult = layout, color = paint.ink, topLeft = topLeft)
+        }
     }
 }
 

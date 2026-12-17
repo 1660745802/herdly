@@ -88,6 +88,7 @@ import dev.herdwatch.domain.replySnippets
 import dev.herdwatch.model.Agent
 import dev.herdwatch.domain.AgentMode
 import dev.herdwatch.domain.GridSelection
+import dev.herdwatch.domain.GridRow
 import dev.herdwatch.domain.TerminalGrid
 import dev.herdwatch.domain.detectAgentMode
 import dev.herdwatch.model.AgentStatus
@@ -124,8 +125,10 @@ import dev.herdwatch.ui.design.NeoWell
 import dev.herdwatch.ui.design.ds
 import dev.herdwatch.ui.theme.LocalTerminalTokens
 import dev.herdwatch.ui.theme.MonoStyle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import dev.herdwatch.ui.theme.agentStatusColor
 import dev.herdwatch.ui.motionMillis
 import dev.herdwatch.ui.design.spacing
@@ -471,11 +474,23 @@ fun AgentScreen(
     }
     var gridSelection by remember(agent.key) { mutableStateOf<GridSelection?>(null) }
     var gridSelectionText by remember(agent.key) { mutableStateOf("") }
-    val parsedVisibleRows = remember(visibleText) { TerminalGrid.parse(visibleText) }
-    val selectionRows = parsedVisibleRows
-    LaunchedEffect(selectionRows.size) {
+    // Parse once, off the main thread, and reuse the rows for both the canvas and the width cap.
+    // The previous parse stays published until the new one is ready, so a poll never blanks the
+    // page while 48k lines are being scanned.
+    val parsedTerminalState = remember(agent.key) { mutableStateOf<ParsedTerminal?>(null) }
+    LaunchedEffect(agent.key, visibleText) {
+        val parsed = withContext(Dispatchers.Default) { parseTerminal(visibleText) }
+        parsedTerminalState.value = parsed
+    }
+    val parsedTerminal = parsedTerminalState.value
+    val parsedVisibleRows = parsedTerminal?.rows.orEmpty()
+    val columnsCap = parsedTerminal?.columnsCap ?: 0
+    // Selection coordinates are in the rows the canvas actually draws. With prose re-flow on,
+    // those rows no longer match the raw parse, so validate against what the grid reported.
+    val selectionRowCount = gridScanner?.rowCount ?: parsedVisibleRows.size
+    LaunchedEffect(selectionRowCount) {
         val current = gridSelection ?: return@LaunchedEffect
-        if (current.anchor.second !in selectionRows.indices || current.focus.second !in selectionRows.indices) {
+        if (current.anchor.second !in 0 until selectionRowCount || current.focus.second !in 0 until selectionRowCount) {
             gridSelection = null
         }
     }
@@ -485,9 +500,10 @@ fun AgentScreen(
     // agent CLI is the opposite case: it draws its own wide panels, which the phone cannot show
     // without re-folding, so there re-flow stays the default. The switch below still offers the
     // other choice on either page.
-    // Terminals keep their own layout. Re-folding the host's wrapped rows turned agent TUIs into
-    // an unreadable and misleading document; only chat mode formats prose for a phone.
-    val rawLayout = true
+    // A shell arrives already laid out by its PTY, so it keeps the host's columns. An agent CLI
+    // draws wide panels the phone cannot show at a legible size, so its prose re-flows by default.
+    // The reader can switch either way from the overflow menu.
+    var rawLayout by rememberSaveable(agent.key, paneOnly) { mutableStateOf(paneOnly) }
     var findOpen by remember(agent.key) { mutableStateOf(false) }
     var findQuery by remember(agent.key) { mutableStateOf("") }
     var findAt by remember(agent.key) { mutableIntStateOf(0) }
@@ -726,6 +742,14 @@ fun AgentScreen(
                 }
                 NeoMenuDivider()
                 MenuSection(stringResource(R.string.agent_menu_section_screen))
+                NeoMenuItem(
+                    label = stringResource(
+                        if (rawLayout) R.string.agent_menu_wrap_prose else R.string.agent_menu_raw_layout,
+                    ),
+                    icon = NeoGlyph.Edit,
+                    onClick = { menu = false; rawLayout = !rawLayout },
+                    enabled = detail.text.isNotBlank(),
+                )
                 NeoMenuItem(
                     label = stringResource(R.string.agent_menu_copy_screen),
                     icon = NeoGlyph.Copy,
@@ -1047,6 +1071,11 @@ fun AgentScreen(
                         loading = detail.loading && detail.text.isNotBlank(),
                         failed = detail.historyFailed,
                         ended = detail.historyEnded && !stickToBottom,
+                        unsupported = detail.historyUnsupported,
+                        // A short screen cannot be scrolled up to trigger the automatic request,
+                        // so give it a one-tap way to ask for older content explicitly.
+                        canLoad = !detail.loading && !detail.historyFailed && !detail.historyEnded &&
+                            detail.text.isNotBlank() && gridMaxScroll <= 1f,
                         onLoad = onLoadOlder,
                     )
                 }
@@ -1067,16 +1096,17 @@ fun AgentScreen(
                             // Without the key, coming back from 对话 reused the instance whose
                             // layout state belonged to the old grid. Switching readings is a new
                             // look at the pane, not a recomposition of the old one.
-                            key(view) {
+                            key(agent.key, view) {
                             TerminalCanvas(
                                 text = visibleText,
+                                preParsedRows = parsedTerminal?.rows,
                                 snapshot = liveSnapshot,
                                 // A real pane is 100–230 columns because the host's terminal is wide,
                                 // not because the agent uses them: `pane.read` pads every row out to
                                 // the pane width. Clipping the layout to the ink the agent actually drew
                                 // is what turns "somebody else's 230-column screen" into a terminal
                                 // that fits a phone, so this page asks for the cap.
-                                columnsCap = drawnColumns(visibleText).let { if (it <= 0) 0 else it + 2 },
+                                columnsCap = columnsCap,
                                 tokens = LocalTerminalTokens.current,
                                 // The type gives way before the layout does. A 100-column agent
                                 // drawn at 13 sp needs about 850 dp of width and a phone has 400; at
@@ -2525,15 +2555,19 @@ private fun TerminalHistoryBar(
     loading: Boolean,
     failed: Boolean,
     ended: Boolean,
+    unsupported: Boolean,
+    canLoad: Boolean,
     onLoad: () -> Unit,
 ) {
-    if (!loading && !failed && !ended) return
+    if (!loading && !failed && !ended && !canLoad) return
     val label = when {
         loading -> stringResource(R.string.agent_reading_older)
         failed -> stringResource(R.string.agent_history_retry)
-        else -> stringResource(R.string.agent_history_end)
+        ended && unsupported -> stringResource(R.string.agent_history_unsupported)
+        ended -> stringResource(R.string.agent_history_earliest)
+        else -> stringResource(R.string.agent_history_more)
     }
-    val actionable = failed && !loading
+    val actionable = (failed || canLoad) && !loading
     Row(
         Modifier
             .fillMaxWidth()
@@ -2722,10 +2756,23 @@ private fun ModeChip(mode: AgentMode) {
  * So the width comes from the ink: the furthest a row actually puts a glyph. Blank rows (the pane's
  * own viewport padding, or a program that has not drawn its bottom half) contribute nothing.
  */
-internal fun drawnColumns(text: String): Int {
+internal data class ParsedTerminal(val rows: List<GridRow>, val columnsCap: Int)
+
+/** Parses [text] once and derives the width cap from the same rows. */
+internal fun parseTerminal(text: String): ParsedTerminal {
     val rows = TerminalGrid.parse(text)
+    val columns = drawnColumns(rows)
+    return ParsedTerminal(rows, if (columns <= 0) 0 else columns + 2)
+}
+
+internal fun drawnColumns(text: String): Int = drawnColumns(TerminalGrid.parse(text))
+
+internal fun drawnColumns(rows: List<GridRow>): Int {
     return rows.maxOfOrNull { row ->
-        row.runs.sumOf { run -> if (run.text.isBlank()) 0 else run.col + run.cells }
+        // The width of a row is where its rightmost run ends, not the sum of every run's
+        // position: summing made a styled 40-column line look 2000 columns wide and shrank the
+        // whole page to the 7sp floor.
+        row.runs.maxOfOrNull { run -> if (run.text.isBlank()) 0 else run.col + run.cells } ?: 0
     } ?: 0
 }
 

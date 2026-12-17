@@ -3,6 +3,7 @@ package dev.herdwatch.term
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Base64
@@ -578,5 +579,91 @@ class VtScreenTest {
         val snapshot = vt.snapshot()
         assertEquals("working", snapshot.status?.state)
         assertNull(snapshot.status?.title)
+    }
+
+    @Test
+    fun `snapshot reuses unchanged row renders and invalidates edited rows`() {
+        val vt = screen(cols = 10, rows = 3)
+        vt.feedText("one\r\ntwo\r\nthree")
+        val first = vt.snapshot()
+        // Cursor sits on row 2, so rows 0 and 1 went through the per-row cache.
+        vt.feedText("\u001b[2;1HX\u001b[3;1H")
+        val second = vt.snapshot()
+        assertSame(first.lines[0], second.lines[0])
+        assertEquals("Xwo", second.visible(1))
+        val third = vt.snapshot()
+        assertSame(second.lines[1], third.lines[1])
+    }
+
+    @Test
+    fun `plain lines round-trip into scrollback at the new width`() {
+        val source = screen(cols = 10, rows = 3, scrollback = 4)
+        source.feedText("one\r\ntwo\r\nthree\r\nfour\r\nfive")
+        val lines = source.plainLines()
+        assertTrue(lines.contains("one"))
+        assertTrue(lines.contains("five"))
+
+        val restored = screen(cols = 4, rows = 2, scrollback = 4)
+        restored.restoreScrollback(listOf("old1", "中文字"))
+        val snapshot = restored.snapshot()
+        assertEquals(2, snapshot.scrollbackCount)
+        assertEquals("old1", snapshot.line(0))
+        // A wide line wider than the restored width is clipped cleanly at the edge.
+        assertEquals("中文", snapshot.line(1))
+        assertEquals(listOf("old1", "中文"), restored.plainLines().take(2))
+    }
+
+    @Test
+    fun `resize keeps real spaces on soft-wrapped rows`() {
+        val vt = screen(cols = 6, rows = 3)
+        vt.feedText("abc   defgh")
+        vt.resize(4, 3)
+        val joined = vt.snapshot().lines
+            .map { line -> line.runs.joinToString("") { it.text } }
+            .joinToString("")
+            .trimEnd()
+        assertEquals("abc   defgh", joined)
+    }
+
+    @Test
+    fun `erasing a wrapped row clears its wrap flag`() {
+        val vt = screen(cols = 5, rows = 3)
+        vt.feedText("abcdef")
+        vt.feedText("\u001b[1;1H\u001b[2KXYZ")
+        vt.resize(3, 3)
+        val rows = vt.snapshot().lines
+            .map { line -> line.runs.joinToString("") { it.text }.trimEnd() }
+            .filter { it.isNotEmpty() }
+        assertEquals(listOf("XYZ", "f"), rows)
+    }
+
+    @Test
+    fun `resize to width one keeps a wide glyph instead of splitting it`() {
+        val vt = screen(cols = 3, rows = 3)
+        vt.feedText("中")
+        vt.resize(1, 3)
+        val rows = vt.snapshot().lines
+            .map { line -> line.runs.joinToString("") { it.text }.trimEnd() }
+            .filter { it.isNotEmpty() }
+        assertEquals(listOf("中"), rows)
+    }
+
+    @Test
+    fun `resize reflows wide characters without splitting them`() {
+        val vt = screen(cols = 6, rows = 3)
+        vt.feedText("ab中cd")
+        assertEquals("ab中cd", vt.snapshot().visible(0))
+
+        vt.resize(4, 3)
+        val wide = vt.snapshot().lines
+            .map { line -> line.runs.joinToString("") { it.text }.trimEnd() }
+            .filter { it.isNotEmpty() }
+        assertEquals(listOf("ab中", "cd"), wide)
+
+        vt.resize(2, 3)
+        val narrow = vt.snapshot().lines
+            .map { line -> line.runs.joinToString("") { it.text }.trimEnd() }
+            .filter { it.isNotEmpty() }
+        assertEquals(listOf("ab", "中", "cd"), narrow)
     }
 }

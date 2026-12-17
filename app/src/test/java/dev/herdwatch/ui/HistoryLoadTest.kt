@@ -322,4 +322,42 @@ class HistoryLoadTest {
         }
     }
 
+    @Test
+    fun `host without scrollback reports unsupported instead of the earliest line`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val models = ViewModelStore()
+        try {
+            val host = HostConfig("h", "local", "localhost", user = "test", fingerprint = "SHA256:test")
+            val agent = agent()
+            val prefs = RepositoryPreferences().apply { store.save(listOf(host)) }
+            val base = FakeHostConnection(host, Snapshot("test", 1, listOf(agent), HerdStructure()))
+            val client = object : HostConnection by base {
+                override suspend fun readPane(paneId: String, lines: Int, source: String): PaneText =
+                    PaneText("screen only", 1, false)
+
+                override suspend fun paneScroll(paneId: String) =
+                    throw UnsupportedOperationException("scroll is not available on this connection")
+            }
+            val repo = HerdRepository(prefs.store, { client }, backgroundScope, dispatcher)
+            val vm = AppViewModel(repo, PreferencesStore.inMemory())
+            models.put("vm", vm)
+            runCurrent()
+            vm.openAgent(agent)
+            runCurrent()
+            // Widen the tail fallback until it hits its local cap; the host never promised that
+            // the earliest line was reached, so the page must keep the distinction.
+            repeat(8) {
+                vm.loadMoreHistory()
+                runCurrent()
+            }
+            assertTrue(vm.ui.value.detail.historyEnded)
+            assertTrue(vm.ui.value.detail.historyUnsupported)
+            assertFalse(vm.ui.value.detail.historyFailed)
+        } finally {
+            models.clear()
+            Dispatchers.resetMain()
+        }
+    }
+
 }

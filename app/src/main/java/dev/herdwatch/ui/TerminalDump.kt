@@ -150,14 +150,33 @@ internal fun <T> emptyLineIndex(): LineIndex<T> = LineIndex(emptyList(), emptyLi
  * lines are handled because the match is positional over the whole region, not per-line content.
  */
 internal fun <T> advanceLineIndex(previous: LineIndex<T>, lines: List<T>): LineIndex<T> {
-    if (lines == previous.lines) return previous
+    if (lines === previous.lines) return previous
+    if (lines == previous.lines) return previous.copy(lines = lines)
     val max = minOf(previous.lines.size, lines.size)
+    val oldHash = prefixHash(previous.lines)
+    val newHash = prefixHash(lines)
+    val powers = LongArray(max + 1)
+    powers[0] = 1L
+    for (i in 1..max) powers[i] = powers[i - 1] * LINE_HASH_BASE
+    // Overlap lengths are found with O(1) rolling-hash comparisons and verified by full equality,
+    // so a frame with no overlap does not compare every offset cell by cell (O(n^2) on long
+    // scrollbacks). The verification keeps a hash collision from silently aliasing lines.
     // Old tail == new head: append, or the visible window sliding forward over scrollback.
     var head = max
-    while (head > 0 && !regionEquals(previous.lines, previous.lines.size - head, lines, 0, head)) head--
+    while (head > 0 && !(
+            hashOf(oldHash, powers, previous.lines.size - head, previous.lines.size) ==
+                hashOf(newHash, powers, 0, head) &&
+                regionEquals(previous.lines, previous.lines.size - head, lines, 0, head)
+            )
+    ) head--
     // Old head == new tail: older history prepended above the rows already on screen.
     var tail = max
-    while (tail > 0 && !regionEquals(previous.lines, 0, lines, lines.size - tail, tail)) tail--
+    while (tail > 0 && !(
+            hashOf(oldHash, powers, 0, tail) ==
+                hashOf(newHash, powers, lines.size - tail, lines.size) &&
+                regionEquals(previous.lines, 0, lines, lines.size - tail, tail)
+            )
+    ) tail--
     var next = previous.nextOrdinal
     val keys = when {
         head >= tail && head > 0 ->
@@ -168,6 +187,20 @@ internal fun <T> advanceLineIndex(previous: LineIndex<T>, lines: List<T>): LineI
     }
     return LineIndex(lines, keys, next)
 }
+
+private const val LINE_HASH_BASE = 1_000_003L
+
+private fun <T> prefixHash(lines: List<T>): LongArray {
+    val out = LongArray(lines.size + 1)
+    for (i in lines.indices) {
+        val value = lines[i]?.hashCode() ?: 0
+        out[i + 1] = out[i] * LINE_HASH_BASE + (value.toLong() and 0xFFFF_FFFFL) + 1L
+    }
+    return out
+}
+
+private fun hashOf(prefix: LongArray, powers: LongArray, from: Int, to: Int): Long =
+    prefix[to] - prefix[from] * powers[to - from]
 
 private fun <T> regionEquals(a: List<T>, aFrom: Int, b: List<T>, bFrom: Int, count: Int): Boolean {
     for (i in 0 until count) {

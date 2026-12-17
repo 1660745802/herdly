@@ -629,6 +629,10 @@ class HerdRepository internal constructor(
         } catch (unsupported: UnsupportedOperationException) {
             return@useHost null
         }
+        // No scroll range means the host buffer is only the visible viewport. Returning a
+        // successful empty read here used to make the caller mark history exhausted on the very
+        // first attempt, so a wider `pane.read` was never tried.
+        if (first.maxOffsetFromBottom <= 0) return@useHost null
         val overlap = minOf(8, maxOf(1, first.viewportRows / 6))
         val original = first.offsetFromBottom
         var info = first
@@ -636,6 +640,8 @@ class HerdRepository internal constructor(
         var moved = false
         var pages = 0
         var reachedTop = false
+        var lastTarget = -1
+        var stalled = 0
         try {
             var offset = maxOf(0, rows.size - overlap)
             while (pages < maxPages && !reachedTop) {
@@ -659,11 +665,20 @@ class HerdRepository internal constructor(
                     reachedTop = true
                     break
                 }
+                if (added == 0) {
+                    if (target == lastTarget) stalled++ else stalled = 0
+                    if (stalled >= 1) break
+                } else {
+                    stalled = 0
+                }
+                lastTarget = target
                 val step = maxOf(1, pageLines.size - overlap)
                 offset = if (added > 0) rows.size - overlap else target + step
                 offset = offset.coerceAtMost(after.maxOffsetFromBottom)
             }
-            val older = rows.subList(0, rows.size - heldRows.size).toList()
+            val older = if (rows.size > heldRows.size) {
+                rows.subList(0, rows.size - heldRows.size).toList()
+            } else emptyList()
             ScrollbackRead(older, reachedTop)
         } finally {
             if (moved) runCatching { host.scrollPane(agent.paneId, original) }

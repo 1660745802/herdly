@@ -9,6 +9,7 @@ import dev.herdwatch.data.HerdRepository
 import dev.herdwatch.data.LanguageMode
 import dev.herdwatch.data.AppPreferences
 import dev.herdwatch.data.AppPresence
+import dev.herdwatch.data.PaneHistoryCache
 import dev.herdwatch.data.PreferencesStore
 import dev.herdwatch.data.RepoState
 import dev.herdwatch.data.SeenMarks
@@ -47,7 +48,9 @@ import dev.herdwatch.terminal.TerminalCoreState
 import dev.herdwatch.terminal.TerminalSessionCore
 import dev.herdwatch.terminal.ViewportAnchor
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
@@ -137,6 +140,13 @@ data class DetailState(
      */
     val historyFailed: Boolean = false,
     /**
+     * Set when the host cannot page scrollback at all (no scroll control or no scroll range) and
+     * the widening tail read was the only fallback. Kept separate from [historyEnded] so the page
+     * can say "this host does not keep scrollback" instead of claiming the reader reached the
+     * earliest line of a buffer that does not exist.
+     */
+    val historyUnsupported: Boolean = false,
+    /**
      * What this app has sent to the pane, newest last.
      *
      * The bridge returns a screen, not a transcript: our own message only becomes visible once the
@@ -219,6 +229,7 @@ internal const val PANE_FRAME_MILLIS = 33L
 internal const val PANE_STREAM_RETRY_CAP_MILLIS = 30_000L
 private const val STREAM_REFRESH_MILLIS = 250L
 private const val STREAM_FALLBACK_MILLIS = 3_000L
+private const val HISTORY_AUTO_RETRY_DELAY_MS = 800L
 
 /** Backoff before redialling a dead pane stream: 1 s, 2 s, 4 s ... capped at 30 s. */
 internal fun paneStreamRetryDelayMillis(failures: Int): Long =
@@ -272,8 +283,21 @@ class AppViewModel(
      * thrown away does not close the socket. In JVM tests there is no Application, so the same
      * object is created against the test scope and disposed with the ViewModel.
      */
-    private val ownsTerminal = (appContext as? dev.herdwatch.HerdwatchApp)?.terminalSessions == null
-    private val sessions = (appContext as? dev.herdwatch.HerdwatchApp)?.terminalSessions
+    /**
+     * History the app has already managed to page back, keyed by agent/pane key.
+     *
+     * Page state is discarded when the reader leaves, and hosts only return a short tail on the
+     * next open; keeping the merged buffer locally is what makes those older lines survive a
+     * revisit, a reconnect or a process restart. Null application context (JVM tests) uses memory.
+     */
+    private val appHost = appContext as? dev.herdwatch.HerdwatchApp
+    private val paneHistoryCache = appHost?.paneHistoryCache ?: PaneHistoryCache(
+        dir = appContext?.let { File(it.filesDir, "pane-history") },
+        scope = viewModelScope,
+    )
+
+    private val ownsTerminal = appHost?.terminalSessions == null
+    private val sessions = appHost?.terminalSessions
         ?: TerminalSessions(
             scope = viewModelScope,
             onFingerprintTrusted = { hostId, fingerprint ->
@@ -282,6 +306,7 @@ class AppViewModel(
                 Unit
             },
             applicationContext = appContext,
+            historyCache = paneHistoryCache,
         )
 
     /** Which host the terminal page is showing. The sessions themselves outlive this. */
@@ -337,12 +362,33 @@ class AppViewModel(
      */
     fun resizePaneViewport(cols: Int, rows: Int) {
         val next = cols to rows
+        // A resize while history is being paged changes the host's line layout and offsets
+        // underneath the read, which makes the page either fail or splice mismatched rows.
+        // Defer it until the history operation has finished instead of dropping it.
+        if (historyReadActive()) {
+            pendingPaneViewport = next
+            return
+        }
+        sendViewportResize(next)
+    }
+
+    private fun sendViewportResize(next: Pair<Int, Int>) {
         // The canvas reports its scanner on every content change; only a real viewport change may
         // send another resize control line (each one triggers host SIGWINCH/redraw churn).
         if (paneViewport == next) return
         paneViewport = next
         val stream = paneStream.value?.takeIf { it.controls } ?: return
-        viewModelScope.launch { stream.resizeViewport(cols, rows) }
+        viewModelScope.launch { stream.resizeViewport(next.first, next.second) }
+    }
+
+    private fun historyReadActive(): Boolean =
+        scrollbackJob?.isActive == true || (loadIsHistory && loadJob?.isActive == true)
+
+    private fun flushPendingPaneResize(force: Boolean = false) {
+        if (!force && historyReadActive()) return
+        val pending = pendingPaneViewport ?: return
+        pendingPaneViewport = null
+        sendViewportResize(pending)
     }
 
     /** Watches the running stream: fits the viewport once it owns input, restarts it when it dies. */
@@ -517,6 +563,8 @@ class AppViewModel(
     private var loadJob: Job? = null
     private var scrollbackJob: Job? = null
     private var loadIsHistory = false
+    private var pendingPaneViewport: Pair<Int, Int>? = null
+    private var historyAutoRetries = 0
     private var transcriptJob: Job? = null
     private var pageGeneration = 0L
     private var readGeneration = 0L
@@ -610,8 +658,19 @@ class AppViewModel(
     }
 
     private fun leavePage() {
+        _ui.value.detail.agent?.let { agent ->
+            val d = _ui.value.detail
+            if (d.text.isNotBlank()) {
+                paneHistoryCache.put(
+                    agent.key,
+                    PaneHistoryCache.Entry(d.text, d.historyEnded, d.historyLines, d.historyFailed),
+                )
+            }
+        }
         pageGeneration++
         readGeneration++
+        historyAutoRetries = 0
+        pendingPaneViewport = null
         loadJob?.cancel()
         scrollbackJob?.cancel()
         // Consent to take the keyboard was for the pane that was on screen.
@@ -1273,14 +1332,45 @@ class AppViewModel(
         leavePage()
         val restored = restoredDraft
         restoredDraft = null
+        val cached = paneHistoryCache.peek(agent.key)
         // The composer is fed from the operation store, so seeding only DetailState would be
         // overwritten by the first sync. Put the recovered text where the field actually reads it.
         if (!restored.isNullOrBlank()) operations.setDraft(agent.key, restored)
         _ui.update {
             it.copy(screen = Screen.Detail(agent.key), detail = decorate(DetailState(agent = agent, loading = true,
                 draft = restored.orEmpty(),
+                text = cached?.text.orEmpty(),
+                historyLines = maxOf(PANE_READ_LINES, cached?.historyLines ?: PANE_READ_LINES),
+                readLines = maxOf(PANE_READ_LINES, cached?.historyLines ?: PANE_READ_LINES),
+                historyEnded = cached?.historyEnded ?: false,
+                historyFailed = false,
+                historyUnsupported = false,
+                loadedAt = if (cached != null) System.currentTimeMillis() else null,
                 readingPosition = readingPositions[agent.key] ?: ReadingPosition(),
                 readingPaused = readingPositions[agent.key]?.paused == true)))
+        }
+        if (cached == null) {
+            // Memory miss (usually the first open after a process restart): the disk copy holds
+            // the older lines, while the fresh tail below is merged into it once both are here.
+            // Capture this page's ticket before the disk read: a slow load from an earlier visit
+            // to the same agent must not merge into a later visit that happens to share the key.
+            val openPage = ticket()
+            if (openPage != null) viewModelScope.launch {
+                val loaded = withContext(Dispatchers.IO) { paneHistoryCache.load(agent.key) } ?: return@launch
+                val page = ticket() ?: return@launch
+                if (page != openPage || page.agentKey != agent.key) return@launch
+                updateDetail(page) { cur ->
+                    if (loaded.text.isBlank()) return@updateDetail cur
+                    val merged = PaneHistory.merge(loaded.text, cur.text)
+                    cur.copy(
+                        text = merged,
+                        historyLines = maxOf(cur.historyLines, loaded.historyLines),
+                        readLines = maxOf(cur.readLines, loaded.historyLines),
+                        historyEnded = cur.historyEnded || loaded.historyEnded,
+                        loadedAt = cur.loadedAt ?: System.currentTimeMillis(),
+                    )
+                }
+            }
         }
         AppPresence.detailKey = agent.key
         loadPane(agent)
@@ -1482,7 +1572,7 @@ class AppViewModel(
         operations.observe(page.agentKey, ApprovalPolicy.evidence(pane))
         updateDetail(page) { current ->
             val changed = current.text != mergedText
-            reconcileSent(current, mergedText).copy(
+            val next = reconcileSent(current, mergedText).copy(
                 text = mergedText,
                 textChangedAt = if (changed || current.textChangedAt == 0L) System.currentTimeMillis() else current.textChangedAt,
                 revisionChangedAt = if (pane.revision != current.revision || current.revisionChangedAt == 0L) {
@@ -1507,6 +1597,13 @@ class AppViewModel(
                 // reader acts on it; only an explicit refresh or a new action clears it.
                 error = if (current.errorSticky) current.error else null,
             )
+            if (next.text.isNotBlank()) {
+                paneHistoryCache.put(
+                    page.agentKey,
+                    PaneHistoryCache.Entry(next.text, next.historyEnded, next.historyLines, next.historyFailed),
+                )
+            }
+            next
         }
     }
 
@@ -1646,6 +1743,7 @@ class AppViewModel(
         val request = ++readGeneration
         loadJob?.cancel()
         loadIsHistory = history
+        if (!history) flushPendingPaneResize(force = true)
         updateDetail(page) {
             val keep = quiet && it.errorSticky
             // A history read is a long, widening request even when it is "quiet" (no error strip).
@@ -1684,6 +1782,7 @@ class AppViewModel(
                         // that same width again, not for a bigger one: widening after a failure
                         // grows exactly the request that just timed out.
                         if (history) {
+                            historyAutoRetries = 0
                             it.copy(readLines = lines, historyFrontier = lines, historyEnded = complete)
                         } else if (visible) {
                             it
@@ -1695,6 +1794,7 @@ class AppViewModel(
                             it.copy(readLines = maxOf(it.readLines, lines))
                         }
                     }
+                    if (history) flushPendingPaneResize(force = true)
                     // The page is on screen and the content has been rendered: this finished turn is
                     // no longer news. Only agents have a turn to acknowledge.
                     if (agent.hasAgent) SeenMarks.mark(agent.key, agent.completionSeq)
@@ -1715,6 +1815,10 @@ class AppViewModel(
                             error = Str.get(R.string.vm_read_failed, dev.herdwatch.data.humanize(timedOut)),
                         )
                     }
+                    if (history) {
+                        scheduleHistoryAutoRetry(agent, page)
+                        flushPendingPaneResize(force = true)
+                    }
                 }
             } catch (cancelled: CancellationException) {
                 // Superseded, not broken: whoever replaced this read owns the page state now.
@@ -1726,22 +1830,26 @@ class AppViewModel(
                         _paneTerminal.value = paneTerminalCore.historyFailed(lines, dev.herdwatch.data.humanize(t))
                     }
                     updateDetail(page) {
+                        if (history) {
+                            // The screen keeps what it already shows and says so quietly; an error strip
+                            // for "we could not fetch older lines" read as a broken connection. This is
+                            // retryable, unlike exhaustion, so the page offers the action again.
+                            it.copy(loading = false, historyFailed = true, historyEnded = false)
+                        } else {
+                            it.copy(
+                                loading = false,
+                                stale = true,
+                                error = Str.get(R.string.vm_read_failed, dev.herdwatch.data.humanize(t)),
+                            )
+                        }
+                    }
                     if (history) {
-                        // The screen keeps what it already shows and says so quietly; an error strip
-                        // for "we could not fetch older lines" read as a broken connection. This is
-                        // retryable, unlike exhaustion, so the page offers the action again.
-                        it.copy(loading = false, historyFailed = true, historyEnded = false)
-                    } else {
-                        it.copy(
-                            loading = false,
-                            stale = true,
-                            error = Str.get(R.string.vm_read_failed, dev.herdwatch.data.humanize(t)),
-                        )
+                        scheduleHistoryAutoRetry(agent, page)
+                        flushPendingPaneResize(force = true)
                     }
                 }
             }
         }
-    }
     }
 
     /**
@@ -1811,12 +1919,15 @@ class AppViewModel(
                 updateDetail(page) {
                     it.copy(loading = false, historyFailed = true, historyEnded = false)
                 }
+                scheduleHistoryAutoRetry(agent, page)
+                flushPendingPaneResize(force = true)
                 return@launch
             }
             val read = outcome.getOrNull()
             if (read == null) {
-                // This host has no scroll control: keep the old widening read working.
-                retryWiderHistory(agent, _ui.value.detail)
+                // This host has no scroll control (or no scroll range): keep the old widening read
+                // working, and remember that any "no more" answer comes from a host limitation.
+                retryWiderHistory(agent, _ui.value.detail, unsupported = true)
                 return@launch
             }
             val latest = _ui.value.detail
@@ -1830,6 +1941,14 @@ class AppViewModel(
                 updateDetail(page) {
                     it.copy(loading = false, historyFailed = true, historyEnded = false)
                 }
+                scheduleHistoryAutoRetry(agent, page)
+                flushPendingPaneResize(force = true)
+                return@launch
+            }
+            if (read.olderRows.isEmpty() && !read.reachedTop) {
+                // The scrollback pager made no progress and did not reach the top. Rather than
+                // reporting "earliest" (which locks the page), fall back to the wider tail read.
+                retryWiderHistory(agent, latest, unsupported = true)
                 return@launch
             }
             val merged = if (read.olderRows.isEmpty()) latestRows else read.olderRows + latestRows
@@ -1837,27 +1956,58 @@ class AppViewModel(
                 merged.subList(merged.size - MAX_HISTORY_LINES, merged.size)
             } else merged
             updateDetail(page) {
-                it.copy(
+                val next = it.copy(
                     text = capped.joinToString("\n"),
                     loading = false,
                     historyFailed = false,
+                    historyUnsupported = false,
                     // Also end when the local cap dropped rows: paging again would only re-fetch
                     // and re-discard the same oldest rows forever.
                     historyEnded = read.reachedTop || merged.size >= MAX_HISTORY_LINES,
                     historyLines = maxOf(it.historyLines, capped.size),
                     readLines = maxOf(it.readLines, capped.size),
                 )
+                paneHistoryCache.put(
+                    agent.key,
+                    PaneHistoryCache.Entry(next.text, next.historyEnded, next.historyLines, false),
+                )
+                next
             }
+            historyAutoRetries = 0
+            flushPendingPaneResize(force = true)
         }
     }
 
-    private fun retryWiderHistory(agent: Agent, detail: DetailState) {
+    /** One automatic retry after a history failure; a second failure leaves the retry row up. */
+    private fun scheduleHistoryAutoRetry(agent: Agent, page: PageTicket) {
+        if (historyAutoRetries >= 1) return
+        historyAutoRetries++
+        viewModelScope.launch {
+            delay(HISTORY_AUTO_RETRY_DELAY_MS)
+            if (!matches(page) || _ui.value.detail.agent?.key != agent.key) return@launch
+            val detail = _ui.value.detail
+            if (!detail.historyFailed || detail.sending) return@launch
+            // A manual retry (or any other history read) may have started during the delay;
+            // force-loading now would cancel that live request. Leave it to its own outcome.
+            if (detail.loading || scrollbackJob?.isActive == true || (loadIsHistory && loadJob?.isActive == true)) return@launch
+            loadMoreHistory(force = true)
+        }
+    }
+
+    private fun retryWiderHistory(agent: Agent, detail: DetailState, unsupported: Boolean = false) {
         val base = if (detail.historyFailed) detail.historyFrontier else detail.historyLines
         val next = (base * 2).coerceAtMost(MAX_HISTORY_LINES)
         // Compared with the base, not with the last attempt: after a failure the last attempt WAS
         // this width, and asking for it again is the retry the page promises.
         if (next == base) {
-            updateDetail(ticket() ?: return) { it.copy(historyEnded = true) }
+            updateDetail(ticket() ?: return) {
+                it.copy(
+                    historyEnded = true,
+                    historyUnsupported = it.historyUnsupported || unsupported,
+                )
+            }
+            // No wider read will run to release a resize deferred during this history attempt.
+            flushPendingPaneResize(force = true)
             return
         }
         updateDetail(ticket() ?: return) {
@@ -1866,6 +2016,7 @@ class AppViewModel(
                 historyFrontier = base,
                 historyFailed = false,
                 historyEnded = false,
+                historyUnsupported = it.historyUnsupported || unsupported,
             )
         }
         loadPane(agent, quiet = true, history = true)

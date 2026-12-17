@@ -3,6 +3,7 @@ package dev.herdwatch
 import android.app.Application
 import dev.herdwatch.data.HostStore
 import dev.herdwatch.data.HerdRepository
+import dev.herdwatch.data.PaneHistoryCache
 import dev.herdwatch.data.PreferencesStore
 import dev.herdwatch.i18n.Str
 import dev.herdwatch.ui.TerminalSessions
@@ -10,6 +11,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import java.io.File
 
 class HerdwatchApp : Application() {
     lateinit var repository: HerdRepository
@@ -27,15 +29,23 @@ class HerdwatchApp : Application() {
      * kind of thing that happens while the user is in another app. The process is held by
      * [ConnectionService]; this scope outlives every window.
      */
+    private val terminalScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    /** Local copy of agent/terminal history shared by all pages and sessions. */
+    internal val paneHistoryCache: PaneHistoryCache by lazy {
+        PaneHistoryCache(dir = File(filesDir, "pane-history"), scope = terminalScope)
+    }
+
     val terminalSessions: TerminalSessions by lazy {
         TerminalSessions(
-            scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+            scope = terminalScope,
             onFingerprintTrusted = { hostId, fingerprint ->
                 // Trusting a key writes a pin to disk; it must not run on the caller's thread.
                 CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { runCatching { repository.updateFingerprint(hostId, fingerprint) } }
                 Unit
             },
             applicationContext = this,
+            historyCache = paneHistoryCache,
         )
     }
 

@@ -176,4 +176,29 @@ class TerminalDumpTest {
         assertTrue(isBoxRule("┌────┬────┐"))
         assertTrue(isBoxRule("\u001b[90m│ name │ value │\u001b[0m"))
     }
+
+    @Test
+    fun `long windows keep overlap identities for append and prepend`() {
+        val old = List(4000) { "line $it" }
+        val first = advanceLineIndex(emptyLineIndex<String>(), old)
+
+        val shifted = old.drop(123) + List(123) { "new $it" }
+        val appended = advanceLineIndex(first, shifted)
+        assertEquals(first.keys.drop(123), appended.keys.take(4000 - 123))
+        assertTrue(appended.keys.takeLast(123).none { it in first.keys })
+
+        val prependedLines = List(500) { "old $it" } + old
+        val prepended = advanceLineIndex(first, prependedLines)
+        assertEquals(first.keys, prepended.keys.takeLast(4000))
+        assertTrue(prepended.keys.take(500).none { it in first.keys })
+    }
+
+    @Test
+    fun `parsed terminal exposes rows and drawn columns once`() {
+        val parsed = parseTerminal("abc\n你好")
+        assertEquals(2, parsed.rows.size)
+        assertEquals(4, drawnColumns(parsed.rows))
+        assertEquals(6, parsed.columnsCap)
+        assertEquals(drawnColumns("abc\n你好"), drawnColumns(parsed.rows))
+    }
 }

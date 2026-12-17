@@ -1,6 +1,7 @@
 package dev.herdwatch.ui
 
 import android.content.Context
+import dev.herdwatch.data.PaneHistoryCache
 import dev.herdwatch.model.HostConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -24,6 +25,7 @@ class TerminalSessions(
     private val scope: CoroutineScope,
     private val onFingerprintTrusted: (hostId: String, fingerprint: String) -> Unit,
     private val applicationContext: Context?,
+    private val historyCache: PaneHistoryCache? = null,
     private val maxSessions: Int = MAX_SESSIONS,
 ) {
     private val controllers = LinkedHashMap<String, TerminalController>()
@@ -87,6 +89,7 @@ class TerminalSessions(
             scope = scope,
             onFingerprintTrusted = onFingerprintTrusted,
             applicationContext = applicationContext,
+            historyCache = historyCache,
         )
         controllers[config.id] = controller
         val target = states.getOrPut(config.id) { MutableStateFlow(TerminalUiState()) }

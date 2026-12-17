@@ -1,5 +1,7 @@
 package dev.herdwatch.ui
 
+import dev.herdwatch.domain.GridSelection
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -880,154 +882,95 @@ private fun TerminalGrid(
     /** Line the search is currently on, so the grid can jump to it. */
     activeLine: Int = -1,
 ) {
-    // No bottom reserve for controls: the screen already lays out its own strip above this grid,
-    // and reserving a second one here would spend that height twice.
     val term = LocalTerminalTokens.current
     val density = LocalDensity.current
-    val clipboard = LocalClipboardManager.current
-    val listState = rememberLazyListState()
-    var viewportPx by remember { mutableIntStateOf(0) }
+    val measurer = rememberTextMeasurer()
     val lineHeightSp = fontSize * 1.3f
     val lineHeight = with(density) { lineHeightSp.sp.toDp() }
-    val textStyle = TextStyle(
-        fontFamily = DsMono,
-        fontSize = fontSize.sp,
-        lineHeight = lineHeightSp.sp,
-        color = term.text,
-    )
 
-    // Measure the real advance width once per font size, and measure a full run of glyphs: the
-    // single-glyph result is rounded to whole pixels, and that ~1% error accumulates across 46
-    // columns until the right edge becomes unreachable.
+    // Measure the real advance width once per font size from a long run: a single-glyph result is
+    // rounded to whole pixels, and that error accumulates over a 200-column ssh session.
     val probeStyle = TextStyle(fontFamily = DsMono, fontSize = fontSize.sp)
-    val measurer = rememberTextMeasurer()
     val charWidthPx = remember(fontSize, probeStyle, measurer, density) {
         (measurer.measure("M".repeat(PROBE_COLUMNS), probeStyle).size.width.toFloat() / PROBE_COLUMNS)
             .coerceAtLeast(1f)
     }
 
-    // Inset OUTSIDE the measuring box so maxWidth is already the usable width, and the same inset
-    // is not applied again inside the scroller (doing both hid the last columns permanently).
-    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 6.dp)) {
-        val charWidth = with(density) { charWidthPx.toDp() }
-        // No horizontal inset here: any inset has to be panned past, and a fractional column left
-        // over would clip the final character. Edge breathing room comes from the glyph box itself.
-        // One column of slack: glyph advances are fractional, so the measured estimate can be a
-        // hair short and the last character would sit past the end of the pan range.
-        val cols = (maxWidth / charWidth).toInt().coerceAtLeast(20)
-        // The grid is sized by the largest window it has had, not the current one. Both the IME and
-        // the key bar shrink this box, and every shrink used to send a TIOCSWINSZ; a shell answers
-        // a window change by redrawing its prompt, so tapping the screen three times left three
-        // copies of the prompt in scrollback. The PTY keeps one stable size and the visible window
-        // is simply shorter while typing.
-        var tallestHeight by remember(fontSize) { mutableStateOf(0.dp) }
-        LaunchedEffect(maxHeight, fontSize) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        // TerminalCanvas insets its own grid horizontally by 6dp on each side; measure against the
+        // width the PTY actually gets so the resize sent to the host matches what can be drawn.
+        val usableWidth = (maxWidth - 12.dp).coerceAtLeast(0.dp)
+        val cols = (usableWidth / with(density) { charWidthPx.toDp() }).toInt().coerceAtLeast(20)
+        // Keep the tallest height only for a fixed column count: that is what stops the IME
+        // animating in from firing a resize (and host redraw) on every frame. A rotation or split
+        // screen changes cols, and that is a real layout change: the retained height must be
+        // dropped so the new rows are computed instead of leaving a strip of blank rows.
+        var tallestHeight by remember(fontSize, cols) { mutableStateOf(0.dp) }
+        LaunchedEffect(maxHeight, fontSize, cols) {
             if (maxHeight > tallestHeight) tallestHeight = maxHeight
         }
         val gridHeight = if (maxHeight > tallestHeight) maxHeight else tallestHeight
-        val rows = (gridHeight / lineHeight).toInt()
-        // Debounced: while the keyboard slides in, height changes one row at a time and each
-        // change would emit a TIOCSWINSZ. A full-screen TUI redraws on every one of those, and the
-        // resize notices pile up in scrollback. Waiting for the layout to settle sends exactly one.
+        val rows = (gridHeight / lineHeight).toInt().coerceAtLeast(1)
         LaunchedEffect(cols, rows) {
-            if (cols <= 0 || rows <= 0) return@LaunchedEffect
             delay(RESIZE_SETTLE_MS)
             onResize(cols, rows)
         }
 
-        val gridScroll = rememberScrollState()
-        val stickToBottom by remember { derivedStateOf { !listState.canScrollForward } }
-        LaunchedEffect(stickToBottom) { onScrolledUp(!stickToBottom) }
-
-        // Follow new output only while the user is already at the bottom.
-        //
-        // A full-screen program (vim, less, htop, tmux) owns the viewport: its grid is exactly the
-        // PTY size, and "scroll to the last row" pushed the whole screen off the top so the app
-        // looked blank. While the alternate screen is up we therefore render ONLY that grid, with
-        // no scrollback above it — which is what a real terminal does — and keep the top row pinned.
         val fullScreen = snapshot.alternateScreen
-        val visibleLines = if (fullScreen) snapshot.lines.takeLast(snapshot.rows) else snapshot.lines
-        // Stable ordinal keys: scrollback prepends shift every index, and index keys would re-anchor
-        // the first visible row to different content whenever history loads. Ordinals survive
-        // prepends, so LazyColumn keeps the reader on the same line.
-        val identityState = remember { mutableStateOf(emptyLineIndex<dev.herdwatch.term.VtLine>()) }
-        val lineIndex = remember(visibleLines) {
-            advanceLineIndex(identityState.value, visibleLines).also { identityState.value = it }
-        }
-        val visibleLast = visibleLines.lastIndex
-        // Aligning the LAST row to the TOP of the viewport leaves the rest of the screen empty.
-        // Once the grid is taller than the visible area — which is exactly what happens when the
-        // keyboard opens over a fixed-size grid — that reads as "the terminal went blank". Keep the
-        // last row at the bottom instead, by scrolling to the first row that is still on screen.
-        val lineHeightPx = with(density) { lineHeight.toPx() }
-        val rowsInView = if (lineHeightPx > 0f && viewportPx > 0) {
-            (viewportPx / lineHeightPx).toInt().coerceAtLeast(1)
-        } else {
-            Int.MAX_VALUE
-        }
-        // Follow the CURSOR, not the last row. The grid is deliberately taller than the visible
-        // area (that is what keeps the PTY from resizing when the keyboard opens), so its trailing
-        // rows are padding: scrolling to the bottom of the buffer hides a prompt that sits at the
-        // top of a mostly empty screen. The cursor is where the shell is attending; below it there
-        // is nothing to read.
-        val focusRow = terminalFocusRow(snapshot, fullScreen)
-            .coerceIn(0, visibleLast.coerceAtLeast(0))
-        val bottomTarget = (focusRow - rowsInView + 1).coerceAtLeast(0)
-        LaunchedEffect(snapshot.revision, stickToBottom, fullScreen, rowsInView) {
+        // A full-screen program owns the viewport; its scrollback (if any from before it started)
+        // is not part of what it is painting, so render only the active grid rows.
+        val displaySnapshot = remember(snapshot) {
             if (fullScreen) {
-                if (listState.firstVisibleItemIndex != 0) listState.scrollToItem(0)
-            } else if (stickToBottom && visibleLast >= 0) {
-                listState.scrollToItem(bottomTarget)
+                snapshot.copy(
+                    lines = snapshot.lines.takeLast(snapshot.rows),
+                    scrollbackCount = 0,
+                )
+            } else {
+                snapshot
             }
         }
+
+        var scrollRows by remember { mutableStateOf(0f) }
+        var maxScrollRows by remember { mutableStateOf(0f) }
+        val following = scrollRows >= maxScrollRows - 0.5f
+        LaunchedEffect(following) { onScrolledUp(!following) }
+
+        // Search result navigation: bring the active match to the top like the previous list did.
         LaunchedEffect(activeLine, fullScreen) {
-            if (activeLine >= 0 && activeLine <= visibleLast) {
-                listState.animateScrollToItem(activeLine)
+            if (activeLine >= 0) {
+                scrollRows = activeLine.toFloat().coerceIn(0f, maxScrollRows)
             }
         }
         LaunchedEffect(followRequests, fullScreen) {
-            if (fullScreen) listState.scrollToItem(0) else if (visibleLast >= 0) listState.scrollToItem(bottomTarget)
+            scrollRows = if (fullScreen) 0f else maxScrollRows
         }
 
-        // Long lines must stay readable: the grid is as wide as the PTY, which on a phone is wider
-        // than the viewport, so the whole grid pans horizontally instead of clipping the right edge.
-        // One shared scroll state keeps every row aligned — per-row scrolling would tear columns.
-        // Width comes from the measured font metrics, not the sizing estimate: a few percent of
-        // drift over 47 columns would leave the last character permanently clipped. Wide glyphs
-        // (CJK, emoji) occupy two cells, so a row can outgrow the viewport-derived column count;
-        // the grid must cover the widest row or its tail is clipped. Limitation (deliberate): rows
-        // are one Text each, not a positioned cell grid, so alignment relies on the monospace font
-        // painting wide glyphs at exactly twice the ASCII advance.
-        val widestCells = remember(visibleLines) {
-            visibleLines.maxOfOrNull { line -> line.runs.sumOf { terminalCells(it.text) } } ?: 0
-        }
-        val gridWidth = charWidthPx * maxOf(cols, widestCells)
-        SelectionContainer {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize()
-                    .onSizeChanged { viewportPx = it.height }
-                    .horizontalScroll(gridScroll),
-            ) {
-                itemsIndexed(visibleLines, key = { index, _ -> lineIndex.keys[index] }) { index, line ->
-                    Text(
-                        text = line.annotated(
-                            defaultText = term.text,
-                            defaultBackground = term.background,
-                            query = query,
-                            strong = index == activeLine,
-                            mark = term.accent,
-                        ),
-                        style = textStyle,
-                        softWrap = false,
-                        maxLines = 1,
-                        modifier = Modifier.width(with(density) { gridWidth.toDp() }),
-                    )
-                }
+        val activeSelection = remember(activeLine, displaySnapshot.rows) {
+            if (activeLine in 0 until displaySnapshot.lines.size) {
+                GridSelection(0 to activeLine, Int.MAX_VALUE to activeLine)
+            } else {
+                null
             }
         }
 
-
+        TerminalCanvas(
+            text = "",
+            tokens = term,
+            snapshot = displaySnapshot,
+            fontSize = fontSize,
+            modifier = Modifier.fillMaxSize(),
+            scrollRows = scrollRows,
+            onScrollRows = { scrollRows = it },
+            following = following,
+            fill = true,
+            onMaxScrollRows = { maxLines ->
+                maxScrollRows = maxLines
+                if (following) scrollRows = maxLines
+            },
+            columnsCap = 0,
+            wrapProse = false,
+            selection = activeSelection,
+        )
     }
 }
 

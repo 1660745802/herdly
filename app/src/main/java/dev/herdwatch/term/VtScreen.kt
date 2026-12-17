@@ -30,7 +30,7 @@ class VtScreen(
     /** Active grid. While the alternate screen is up, [primaryGrid] holds the other one. */
     private var grid: Array<Row> = newGrid(height, width)
     private var primaryGrid: Array<Row>? = null
-    private val scrollback = ArrayDeque<VtLine>()
+    private val scrollback = ArrayDeque<Row>()
 
     private var alternate = false
     private var cursorRow = 0
@@ -92,22 +92,173 @@ class VtScreen(
         val newWidth = cols.coerceAtLeast(1)
         val newHeight = rows.coerceAtLeast(1)
         if (newWidth == width && newHeight == height) return
-        val dropped = (grid.size - newHeight).coerceAtLeast(0)
         if (!alternate) {
-            for (i in 0 until minOf(dropped, grid.size)) pushScrollback(renderRow(grid[i]))
+            reflow(newWidth, newHeight)
+        } else {
+            val dropped = (grid.size - newHeight).coerceAtLeast(0)
+            grid = resizedGrid(grid, newWidth, newHeight)
+            primaryGrid = primaryGrid?.let { resizedGrid(it, newWidth, newHeight) }
+            if (dropped > 0) cursorRow = (cursorRow - dropped).coerceAtLeast(0)
+            width = newWidth
+            height = newHeight
+            cursorRow = cursorRow.coerceIn(0, height - 1)
+            cursorCol = cursorCol.coerceIn(0, width - 1)
         }
-        grid = resizedGrid(grid, newWidth, newHeight)
-        primaryGrid = primaryGrid?.let { resizedGrid(it, newWidth, newHeight) }
-        if (dropped > 0) cursorRow = (cursorRow - dropped).coerceAtLeast(0)
-        width = newWidth
-        height = newHeight
-        cursorRow = cursorRow.coerceIn(0, height - 1)
-        cursorCol = cursorCol.coerceIn(0, width - 1)
         scrollTop = 0
         scrollBottom = height - 1
         wrapPending = false
         markDirty()
     }
+
+    /**
+     * Rewraps scrollback and the visible grid to [newWidth] without cutting any cell off.
+     *
+     * The grid keeps the bottom [newHeight] rows, with the cursor row kept visible. Rows that no
+     * longer fit move into scrollback instead of being truncated; wide characters are never split
+     * across the old/new right edge.
+     */
+    private fun reflow(newWidth: Int, newHeight: Int) {
+        val source = ArrayList<Row>(scrollback.size + grid.size)
+        source.addAll(scrollback)
+        source.addAll(grid)
+        val cursorSourceRow = scrollback.size + cursorRow
+
+        data class Logical(
+            val cells: ArrayList<Cell>,
+            val sourceRows: MutableList<Int> = ArrayList(),
+            val rowCellOffsets: MutableList<Int> = ArrayList(),
+        )
+
+        val logical = ArrayList<Logical>()
+        var current = Logical(ArrayList())
+        for ((index, row) in source.withIndex()) {
+            // A soft-wrapped row was completely filled by the terminal, so its trailing spaces
+            // are real content (e.g. indentation spanning the line break). Only the final row
+            // of a logical line may have padding trimmed off.
+            val kept = if (row.wrapped) row.cells.asList() else trimmedCells(row.cells)
+            current.sourceRows.add(index)
+            current.rowCellOffsets.add(current.cells.size)
+            for (cell in kept) current.cells.add(copyCell(cell))
+            if (!row.wrapped) {
+                logical.add(current)
+                current = Logical(ArrayList())
+            }
+        }
+        if (current.sourceRows.isNotEmpty()) logical.add(current)
+
+        // Cursor position in the old cell stream (logical line + cell offset inside that line).
+        var cursorLogical = 0
+        var cursorCellOffset = 0
+        for ((li, line) in logical.withIndex()) {
+            val at = line.sourceRows.indexOf(cursorSourceRow)
+            if (at >= 0) {
+                cursorLogical = li
+                val rowOffset = line.rowCellOffsets[at]
+                cursorCellOffset = rowOffset + cursorCol
+                break
+            }
+        }
+
+        val rewrapped = ArrayList<Row>()
+        var cursorAbsoluteRow = 0
+        var cursorNewCol = 0
+        for ((li, line) in logical.withIndex()) {
+            val startRow = rewrapped.size
+            val cells = line.cells
+            if (cells.isEmpty()) {
+                rewrapped.add(Row(newWidth))
+            } else {
+                var row = Row(newWidth)
+                var col = 0
+                var i = 0
+                while (i < cells.size) {
+                    val cell = cells[i]
+                    if (cell.cont) {
+                        i++
+                        continue
+                    }
+                    // A two-column glyph cannot be represented by two cells on a one-column
+                    // grid; keep the glyph as a single wide=false cell instead of emitting a
+                    // half-written wide cell with no continuation column.
+                    val cellWidth = if (cell.wide && newWidth >= 2) 2 else 1
+                    if (col + cellWidth > newWidth) {
+                        row.wrapped = true
+                        rewrapped.add(row)
+                        row = Row(newWidth)
+                        col = 0
+                    }
+                    val target = row.cells[col]
+                    target.copyFrom(cell)
+                    target.cont = false
+                    target.wide = cellWidth == 2
+                    if (cellWidth == 2 && col + 1 < newWidth) {
+                        val continuation = row.cells[col + 1]
+                        continuation.reset()
+                        continuation.cont = true
+                        continuation.copyStyle(cell)
+                    }
+                    col += cellWidth
+                    i++
+                    if (i < cells.size && cells[i].cont) i++
+                }
+                rewrapped.add(row)
+            }
+            if (li == cursorLogical) {
+                var absolute = startRow
+                var consumed = 0
+                for (r in startRow until rewrapped.size) {
+                    val rowCells = rewrapped[r].cells
+                    val next = consumed + rowCells.size
+                    if (cursorCellOffset < next || r == rewrapped.size - 1) {
+                        absolute = r
+                        cursorNewCol = (cursorCellOffset - consumed).coerceIn(0, newWidth - 1)
+                        break
+                    }
+                    consumed = next
+                }
+                cursorAbsoluteRow = absolute
+            }
+        }
+
+        // Keep the cursor visible when possible, and otherwise keep the newest rows.
+        val gridStart = (cursorAbsoluteRow - (newHeight - 1))
+            .coerceAtLeast(0)
+            .coerceAtMost((rewrapped.size - newHeight).coerceAtLeast(0))
+        val prefix = if (gridStart > 0) rewrapped.subList(0, gridStart) else emptyList()
+        scrollback.clear()
+        val keepFrom = (prefix.size - maxScrollback).coerceAtLeast(0)
+        for (i in keepFrom until prefix.size) scrollback.addLast(prefix[i])
+
+        val newGrid = Array(newHeight) { index ->
+            val from = gridStart + index
+            if (from < rewrapped.size) rewrapped[from] else Row(newWidth)
+        }
+        grid = newGrid
+        if (cursorAbsoluteRow < gridStart) {
+            cursorRow = 0
+        } else if (cursorAbsoluteRow >= gridStart + newHeight) {
+            cursorRow = newHeight - 1
+        } else {
+            cursorRow = cursorAbsoluteRow - gridStart
+        }
+        width = newWidth
+        height = newHeight
+        cursorRow = cursorRow.coerceIn(0, height - 1)
+        cursorCol = cursorNewCol.coerceIn(0, width - 1)
+    }
+
+    private fun trimmedCells(cells: Array<Cell>): List<Cell> {
+        var end = cells.size
+        while (end > 0 && isPadding(cells[end - 1])) end--
+        return if (end == cells.size) cells.asList() else cells.asList().subList(0, end)
+    }
+
+    private fun isPadding(cell: Cell): Boolean =
+        cell.cp == SPACE && !cell.cont && !cell.wide && cell.combining == null &&
+            cell.fg == DEFAULT_COLOR && cell.bg == DEFAULT_COLOR &&
+            !cell.bold && !cell.dim && !cell.italic && !cell.underline && !cell.inverse
+
+    private fun copyCell(cell: Cell): Cell = Cell().also { it.copyFrom(cell) }
 
     @Synchronized
     fun feed(bytes: ByteArray, length: Int = bytes.size) {
@@ -178,10 +329,10 @@ class VtScreen(
     @Synchronized
     fun snapshot(): VtSnapshot {
         val lines = ArrayList<VtLine>(scrollback.size + height)
-        lines.addAll(scrollback)
+        for (row in scrollback) lines.add(renderRowCached(row))
         for ((index, row) in grid.withIndex()) {
             val cursor = if (cursorVisible && index == cursorRow) cursorCol else null
-            lines.add(renderRow(row, cursor))
+            lines.add(if (cursor == null) renderRowCached(row) else renderRow(row, cursor))
         }
         return VtSnapshot(
             cols = width,
@@ -200,6 +351,86 @@ class VtScreen(
             status = programStatus,
             turn = turn,
         )
+    }
+
+    /**
+     * Every buffered row (scrollback and screen) as plain text, oldest first.
+     *
+     * Used to persist a shell's output across page changes and process restarts; attributes are
+     * intentionally dropped, the replay is plain text at the restored width.
+     */
+    @Synchronized
+    fun plainLines(): List<String> {
+        val lines = ArrayList<String>(scrollback.size + height)
+        for (row in scrollback) lines.add(plainRow(row))
+        for (row in grid) lines.add(plainRow(row))
+        return lines
+    }
+
+    /** Renders [row] once per version: an output frame usually changes only the bottom row. */
+    private fun renderRowCached(row: Row): VtLine {
+        val cached = row.cachedLine
+        if (cached != null && row.cachedVersion == row.version) return cached
+        val line = renderRow(row)
+        row.cachedLine = line
+        row.cachedVersion = row.version
+        return line
+    }
+
+    private fun plainRow(row: Row): String {
+        val out = StringBuilder(width)
+        for (cell in row.cells) {
+            if (cell.cont) continue
+            out.appendCodePoint(cell.cp)
+            cell.combining?.let { out.append(it) }
+        }
+        return out.toString().trimEnd()
+    }
+
+    /**
+     * Fills the scrollback buffer with previously persisted plain lines (oldest first).
+     *
+     * Only used on a freshly created buffer before the shell has produced output, so there is no
+     * live content to merge with. Lines wider than the current width are clipped at the edge.
+     */
+    @Synchronized
+    fun restoreScrollback(lines: List<String>) {
+        if (maxScrollback <= 0 || lines.isEmpty()) return
+        scrollback.clear()
+        val kept = lines.takeLast(maxScrollback)
+        for (text in kept) {
+            val row = Row(width)
+            var col = 0
+            var i = 0
+            while (i < text.length && col < width) {
+                val cp = text.codePointAt(i)
+                i += Character.charCount(cp)
+                val cw = charWidth(cp)
+                if (cw <= 0) {
+                    if (col > 0) {
+                        var prevCol = col - 1
+                        if (row.cells[prevCol].cont && prevCol > 0) prevCol--
+                        val prev = row.cells[prevCol]
+                        prev.combining = (prev.combining ?: StringBuilder()).appendCodePoint(cp)
+                    }
+                    continue
+                }
+                if (col + cw > width) break
+                val cell = row.cells[col]
+                cell.cp = cp
+                cell.wide = cw == 2
+                if (cw == 2 && col + 1 < width) {
+                    val cont = row.cells[col + 1]
+                    cont.cp = SPACE
+                    cont.cont = true
+                    cont.wide = false
+                }
+                col += cw
+            }
+            scrollback.addLast(row)
+        }
+        markDirty()
+        dirty = true
     }
 
     // ------------------------------------------------------------------ parser
@@ -675,13 +906,17 @@ class VtScreen(
             appendCombining(cp)
             return
         }
+        // At width 1 a wide glyph has no continuation cell; store it as a normal single cell.
+        val cellWidth = if (cells == 2 && width < 2) 1 else cells
         if (wrapPending) {
             wrapPending = false
+            grid[cursorRow].wrapped = true
             cursorCol = 0
             lineFeed()
         }
-        if (cells == 2 && cursorCol >= width - 1) {
+        if (cellWidth == 2 && cursorCol >= width - 1) {
             if (autowrap) {
+                grid[cursorRow].wrapped = true
                 cursorCol = 0
                 lineFeed()
             } else {
@@ -689,14 +924,17 @@ class VtScreen(
             }
         }
         val row = grid[cursorRow]
+        // Writing into a row means it is no longer a pristine soft-wrapped predecessor; a
+        // stale flag here would make a later reflow splice unrelated rows into one line.
+        row.wrapped = false
         clearWideNeighbour(row, cursorCol)
         val cell = row.cells[cursorCol]
         cell.reset()
         cell.cp = cp
-        cell.wide = cells == 2
+        cell.wide = cellWidth == 2
         cell.styleFrom(pen)
-        val last = cursorCol + cells - 1
-        if (cells == 2 && cursorCol + 1 < width) {
+        val last = cursorCol + cellWidth - 1
+        if (cellWidth == 2 && cursorCol + 1 < width) {
             clearWideNeighbour(row, cursorCol + 1)
             val continuation = row.cells[cursorCol + 1]
             continuation.reset()
@@ -709,6 +947,7 @@ class VtScreen(
         } else {
             cursorCol = last + 1
         }
+        row.touch()
         markDirty()
     }
 
@@ -720,6 +959,7 @@ class VtScreen(
         val cell = row.cells[index]
         val builder = cell.combining ?: StringBuilder(4).also { cell.combining = it }
         builder.appendCodePoint(cp)
+        row.touch()
         markDirty()
     }
 
@@ -783,7 +1023,7 @@ class VtScreen(
         val lines = count.coerceIn(1, bottom - top + 1)
         repeat(lines) {
             val removed = grid[top]
-            if (top == 0 && !alternate) pushScrollback(renderRow(removed))
+            if (top == 0 && !alternate) pushScrollback(removed)
             for (i in top until bottom) grid[i] = grid[i + 1]
             grid[bottom] = blankRow()
         }
@@ -800,10 +1040,10 @@ class VtScreen(
         markDirty()
     }
 
-    private fun pushScrollback(line: VtLine) {
+    private fun pushScrollback(row: Row) {
         if (maxScrollback <= 0) return
         while (scrollback.size >= maxScrollback) scrollback.removeFirst()
-        scrollback.addLast(line)
+        scrollback.addLast(row)
     }
 
     // ------------------------------------------------------------------ erase / edit
@@ -843,12 +1083,14 @@ class VtScreen(
 
     private fun eraseCells(row: Int, from: Int, to: Int) {
         val line = grid[row]
+        line.wrapped = false
         for (c in from.coerceAtLeast(0) until to.coerceAtMost(width)) {
             if (line.cells[c].cont && c > 0) line.cells[c - 1].reset()
             if (line.cells[c].wide && c + 1 < width) line.cells[c + 1].reset()
             line.cells[c].reset()
             line.cells[c].bg = pen.bg
         }
+        line.touch()
     }
 
     private fun insertChars(n: Int) {
@@ -866,6 +1108,8 @@ class VtScreen(
             }
         }
         row.cells = fresh
+        row.wrapped = false
+        row.touch()
         markDirty()
     }
 
@@ -884,6 +1128,8 @@ class VtScreen(
             }
         }
         row.cells = fresh
+        row.wrapped = false
+        row.touch()
         markDirty()
     }
 
@@ -1116,15 +1362,54 @@ class VtScreen(
             underline = other.underline
             inverse = other.inverse
         }
+
+        fun copyFrom(other: Cell) {
+            cp = other.cp
+            combining = other.combining?.let { StringBuilder(it) }
+            cont = other.cont
+            wide = other.wide
+            fg = other.fg
+            bg = other.bg
+            bold = other.bold
+            dim = other.dim
+            italic = other.italic
+            underline = other.underline
+            inverse = other.inverse
+        }
+
+        fun copyStyle(other: Cell) {
+            fg = other.fg
+            bg = other.bg
+            bold = other.bold
+            dim = other.dim
+            italic = other.italic
+            underline = other.underline
+            inverse = other.inverse
+        }
     }
 
     private class Row(cols: Int) {
         var cells: Array<Cell> = Array(cols) { Cell() }
+        /** True when this row soft-wrapped into the next row (its last cell overflowed). */
+        var wrapped: Boolean = false
+        /** Bumped on every cell mutation; lets [snapshot] reuse this row's rendered line. */
+        var version: Long = 0L
+        var cachedLine: VtLine? = null
+        var cachedVersion: Long = -1L
+
+        fun touch() {
+            version++
+        }
 
         fun resize(cols: Int) {
             if (cells.size == cols) return
             val previous = cells
-            cells = Array(cols) { index -> if (index < previous.size) previous[index] else Cell() }
+            val next = Array(cols) { index -> if (index < previous.size) previous[index] else Cell() }
+            // Never leave half of a wide character at either edge.
+            if (cols > 0 && next[cols - 1].wide) next[cols - 1].reset()
+            if (cols > 0 && next[0].cont) next[0].reset()
+            cells = next
+            touch()
         }
     }
 

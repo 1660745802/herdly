@@ -1,6 +1,7 @@
 package dev.herdwatch.ui
 
 import dev.herdwatch.R
+import dev.herdwatch.data.PaneHistoryCache
 import dev.herdwatch.i18n.Str
 import dev.herdwatch.model.HostConfig
 import dev.herdwatch.ssh.HostKeyMismatchException
@@ -99,6 +100,8 @@ class TerminalController(
      * time out (30s x 3) before noticing is not an answer. Null in JVM tests.
      */
     applicationContext: android.content.Context? = null,
+    /** Local copy of past output, so history survives reconnects and process restarts. */
+    private val historyCache: PaneHistoryCache? = null,
 ) {
     private val _state = MutableStateFlow(TerminalUiState())
     val state: StateFlow<TerminalUiState> = _state.asStateFlow()
@@ -114,6 +117,7 @@ class TerminalController(
     private var readJob: Job? = null
     private var pumpJob: Job? = null
     private var noticeJob: Job? = null
+    private var lastPersistAt = 0L
 
     // Written on Main, read by the IO write consumer below: without the volatile the consumer can
     // keep a stale epoch and deliver a keystroke into the session it was meant to abandon.
@@ -216,7 +220,7 @@ class TerminalController(
             beginReconnectedSession(previous, Str.get(R.string.terminal_session_separator))
             previous
         } else {
-            VtScreen(cols, rows, SCROLLBACK_LINES)
+            VtScreen(cols, rows, SCROLLBACK_LINES).also { restoreHistory(it, config.id) }
         }
         screen = buffer
         dirty = false
@@ -258,6 +262,7 @@ class TerminalController(
     }
 
     fun close() {
+        persistHistory()
         generation++
         retryJob?.cancel()
         retryJob = null
@@ -380,7 +385,7 @@ class TerminalController(
         val state = _state.value
         val cols = state.cols
         val rows = state.rows
-        val buffer = VtScreen(cols, rows, SCROLLBACK_LINES)
+        val buffer = VtScreen(cols, rows, SCROLLBACK_LINES).also { restoreHistory(it, pinned.id) }
         screen = buffer
         dirty = false
         _state.update {
@@ -472,9 +477,44 @@ class TerminalController(
                     dirty = false
                     val shot = screen?.snapshot() ?: continue
                     _state.update { it.copy(snapshot = shot) }
+                    val now = System.currentTimeMillis()
+                    if (now - lastPersistAt >= HISTORY_PERSIST_INTERVAL_MS) {
+                        lastPersistAt = now
+                        persistHistory()
+                    }
                 }
             }
         }
+    }
+
+    /** Replays a locally stored buffer into a freshly created screen (memory first, then disk). */
+    private fun restoreHistory(buffer: VtScreen, hostId: String) {
+        val cache = historyCache ?: return
+        fun apply(entry: PaneHistoryCache.Entry) {
+            val lines = entry.text.split('\n')
+            if (lines.any { it.isNotBlank() }) {
+                buffer.restoreScrollback(lines)
+                dirty = true
+            }
+        }
+        cache.peek(hostId)?.let { apply(it); return }
+        scope.launch {
+            val loaded = withContext(Dispatchers.IO) { cache.load(hostId) } ?: return@launch
+            // Only fill a screen that is still the live buffer and has not produced output yet.
+            if (screen !== buffer) return@launch
+            if (buffer.snapshot().scrollbackCount != 0) return@launch
+            apply(loaded)
+        }
+    }
+
+    private fun persistHistory() {
+        val cache = historyCache ?: return
+        val hostId = config?.id ?: return
+        val buffer = screen ?: return
+        val lines = buffer.plainLines()
+        val text = lines.dropLastWhile { it.isBlank() }.joinToString("\n")
+        if (text.isBlank()) return
+        cache.put(hostId, PaneHistoryCache.Entry(text, historyEnded = false, historyLines = lines.size, historyFailed = false))
     }
 
     private fun fail(error: Throwable) {
@@ -541,6 +581,7 @@ class TerminalController(
 
     private companion object {
         const val FRAME_MILLIS = 33L
+        const val HISTORY_PERSIST_INTERVAL_MS = 2_000L
         const val RESIZE_SETTLE_MILLIS = 180L
 
         /**

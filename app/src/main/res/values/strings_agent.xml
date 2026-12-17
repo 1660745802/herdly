@@ -7,6 +7,8 @@
     <!-- Agent 详情：更多菜单 -->
     <string name="agent_rename">重命名</string>
 <string name="agent_menu_copy_screen">复制完整屏幕</string>
+    <string name="agent_menu_wrap_prose">自动换行排版</string>
+    <string name="agent_menu_raw_layout">原始列宽布局</string>
     <string name="agent_toast_copied_screen">已复制完整屏幕</string>
     <string name="agent_menu_select_copy">选择并复制屏幕</string>
     <string name="agent_menu_stop">中断 Agent</string>
@@ -98,6 +100,8 @@
     <string name="agent_history_more">读取更早内容</string>
     <string name="agent_history_retry">读取失败，点一下重试</string>
     <string name="agent_history_end">这块分屏只保留最近的屏幕内容，更早的已经滚出缓冲区</string>
+    <string name="agent_history_earliest">已经到最早的内容了</string>
+    <string name="agent_history_unsupported">当前主机不支持读取更早的滚动内容</string>
     <string name="agent_commands">指令</string>
     <string name="agent_commands_title">这个 agent 的指令</string>
     <string name="agent_commands_body">每种 agent 的指令不一样，这里是它当前版本自己给的。点一下写进输入框，发不发由你决定。</string>

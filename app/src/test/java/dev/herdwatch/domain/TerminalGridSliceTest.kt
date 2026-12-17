@@ -47,6 +47,14 @@ class TerminalGridSliceTest {
     }
 
     @Test
+    fun `a wide glyph at width one is kept whole`() {
+        val rows = TerminalGrid.reflow(TerminalGrid.parse("中A"), 1)
+        val joined = rows.joinToString("") { row -> row.runs.joinToString("") { it.text } }
+        assertEquals("中A", joined)
+        assertTrue(rows.all { row -> row.runs.isNotEmpty() })
+    }
+
+    @Test
     fun `a narrow line is left whole`() {
         val rows = TerminalGrid.reflow(TerminalGrid.parse("short line"), 40)
         assertEquals(1, rows.size)

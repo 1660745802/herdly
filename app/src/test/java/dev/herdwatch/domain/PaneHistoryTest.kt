@@ -53,6 +53,15 @@ class PaneHistoryTest {
     }
 
     @Test
+    fun `a longer fresh read sharing only the suffix keeps the old prefix`() {
+        val old = "A\nB\nC\nx\ny\nz"
+        val fresh = "N1\nN2\nN3\nN4\nN5\nN6\nx\ny\nz"
+        val merged = PaneHistory.merge(old, fresh).lines()
+        assertEquals(listOf("A", "B", "C"), merged.take(3))
+        assertEquals("z", merged.last())
+    }
+
+    @Test
     fun `merged history is capped to the newest rows`() {
         val old = lines(0..99)
         val fresh = lines(80..110)
