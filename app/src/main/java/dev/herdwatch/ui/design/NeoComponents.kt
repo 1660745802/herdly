@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -78,6 +79,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.VisualTransformation
@@ -91,6 +93,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.herdwatch.ui.theme.LocalTerminalTokens
 import dev.herdwatch.R
 import dev.herdwatch.ui.motionMillis
@@ -801,6 +804,9 @@ fun NeoTabBar(
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    // Per-tab attention counts. A zero draws nothing; the badge is the only number on the bar,
+    // so a tab with work waiting for the person can say so without opening the page.
+    badges: List<Int> = emptyList(),
 ) {
     val colors = ds()
     Column(modifier = modifier.fillMaxWidth().background(colors.base)) {
@@ -830,6 +836,8 @@ fun NeoTabBar(
                     animationSpec = tween(motionMillis(DsMotion.quick)),
                     label = "tabWash",
                 )
+                val badge = badges.getOrElse(index) { 0 }
+                val badgeLabel = if (badge > 0) stringResource(R.string.app_tab_attention, badge) else null
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -841,11 +849,38 @@ fun NeoTabBar(
                         )
                         .clip(RoundedCornerShape(DsRadius.control))
                         .clickable(role = Role.Tab, onClick = { onSelect(index) })
-                        .semantics { this.selected = selected },
+                        .semantics {
+                            this.selected = selected
+                            if (badgeLabel != null) stateDescription = badgeLabel
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        NeoIcon(glyph, modifier = Modifier.size(21.dp), tint = tint, contentDescription = null)
+                        Box(contentAlignment = Alignment.TopEnd) {
+                            NeoIcon(glyph, modifier = Modifier.size(21.dp), tint = tint, contentDescription = null)
+                            if (badge > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .offset(x = 10.dp, y = (-5).dp)
+                                        .defaultMinSize(minWidth = 16.dp, minHeight = 16.dp)
+                                        .background(colors.accent, RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 4.dp)
+                                        .clearAndSetSemantics { },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        if (badge > 99) "99+" else badge.toString(),
+                                        style = DsTypography.micro.copy(
+                                            fontSize = 9.sp,
+                                            lineHeight = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
+                                        color = colors.onAccent,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
                         Spacer(Modifier.height(3.dp))
                         Text(
                             label,

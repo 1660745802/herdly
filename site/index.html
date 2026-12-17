@@ -19,7 +19,7 @@
 <meta name="theme-color" content="#15171C">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%2315171C'/%3E%3Cpath d='M5 8.5h14M8 8.5V6.2A1.2 1.2 0 0 1 9.2 5h5.6A1.2 1.2 0 0 1 16 6.2v2.3M6.5 8.5v8A1.5 1.5 0 0 0 8 18h8a1.5 1.5 0 0 0 1.5-1.5v-8' stroke='%237B9BEA' stroke-width='1.6' fill='none' stroke-linecap='round'/%3E%3Ccircle cx='12' cy='13' r='1.4' fill='%237B9BEA'/%3E%3C/svg%3E">
 <script type="application/ld+json">
-{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Herdly","applicationCategory":"DeveloperApplication","operatingSystem":"Android 8.0+","softwareVersion":"0.3.1","description":"A real SSH terminal on Android, plus one list of every coding agent waiting for a decision. Local credentials, no relay, no telemetry.","downloadUrl":"https://github.com/1660745802/herdly/releases/latest","codeRepository":"https://github.com/1660745802/herdly","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}
+{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Herdly","applicationCategory":"DeveloperApplication","operatingSystem":"Android 8.0+","softwareVersion":"0.3.2","description":"A real SSH terminal on Android, plus one list of every coding agent waiting for a decision. Local credentials, no relay, no telemetry.","downloadUrl":"https://github.com/1660745802/herdly/releases/latest","codeRepository":"https://github.com/1660745802/herdly","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}
 </script>
 <style>
   /* Tokens lifted from the app's own dark palette (ui/design/DsTokens.kt), so the page and the
@@ -233,7 +233,7 @@
     <a href="#terminal" data-i="nav_terminal">终端</a>
     <a href="#install" data-i="nav_install">安装</a>
   </nav>
-  <span class="spec" data-i="spec">v0.3.1　Android 8.0+</span>
+  <span class="spec" data-i="spec">v0.3.2　Android 8.0+</span>
   <span class="grow"></span>
   <div class="lang" role="group" aria-label="Language">
     <button type="button" data-lang="zh" aria-pressed="true">简体中文</button>
@@ -280,33 +280,33 @@
       </div>
     </div>
     <div class="release" role="note">
-      <span class="pill" data-i="rel_badge">NEW · v0.3.1</span>
-      <span data-i="rel_text">分屏历史按页拼接，对话日志读取更稳，新字体与终端细节优化。</span>
-      <a href="https://github.com/1660745802/herdly/releases/tag/v0.3.1" data-i="rel_link">查看更新 →</a>
+      <span class="pill" data-i="rel_badge">NEW · v0.3.2</span>
+      <span data-i="rel_text">首页 agent 分类与折叠、终端历史与布局修复，全局导航与操作优化。</span>
+      <a href="https://github.com/1660745802/herdly/releases/tag/v0.3.2" data-i="rel_link">查看更新 →</a>
     </div>
   </div>
 
   <section id="whatsnew">
     <div class="wrap">
       <div class="head">
-        <h2 data-i="new_h">0.3.1 把长历史和日志读顺</h2>
-        <p class="aside" data-i="new_aside">按页拼接历史、更稳的日志读取、全新字体与终端细节。</p>
+        <h2 data-i="new_h">0.3.2 更好找、更好读、更好用</h2>
+        <p class="aside" data-i="new_aside">agent 与 pane 分区、工作区折叠、终端连续历史与自适应布局。</p>
       </div>
       <div class="newgrid">
         <article>
-          <span class="tag" data-i="new_1t">历史分页</span>
-          <h3 data-i="new_1h">往上翻，按页拼接且不错位</h3>
-          <p data-i="new_1p">终端上滑取更早的分屏内容时，按偏移拼接并校验重叠部分；分屏在取页期间发生变化就重新请求，不再把两次无关的画面接在一起。</p>
+          <span class="tag" data-i="new_1t">首页组织</span>
+          <h3 data-i="new_1h">agent 单独成区，pane 按工作区折叠</h3>
+          <p data-i="new_1p">首页把 agent 从分屏树里提出来独立展示，分屏按机器、工作区、标签页归类，工作区可一键折叠，pane 再多也能快速找到想看的 agent 或终端。</p>
         </article>
         <article>
-          <span class="tag" data-i="new_2t">对话日志</span>
-          <h3 data-i="new_2h">长日志读取更稳</h3>
-          <p data-i="new_2p">对话视图直接读取 agent 写下的会话日志尾部，按字节范围增量读取并容错截断，工具调用与思考依旧可折叠、代码保格式、审批卡内联。</p>
+          <span class="tag" data-i="new_2t">终端与对话</span>
+          <h3 data-i="new_2h">历史连续加载，终端自动适配屏宽</h3>
+          <p data-i="new_2p">终端停在顶部会自动继续加载更早输出，历史不再提前判定结束；终端列宽自动缩放适配手机，对话页进入时默认落在真正底部。</p>
         </article>
         <article>
-          <span class="tag" data-i="new_3t">字体与细节</span>
-          <h3 data-i="new_3h">随包 Inter 与 JetBrains Mono</h3>
-          <p data-i="new_3p">界面改用 Inter、终端与代码改用 JetBrains Mono，随包保证各机型字形一致；终端搜索缓存文本、双指缩放按半点吸附，悬浮控制不再挤占终端行。</p>
+          <span class="tag" data-i="new_3t">全局导航</span>
+          <h3 data-i="new_3h">待处理角标、返回优先关搜索</h3>
+          <p data-i="new_3p">任务标签显示待处理数量；搜索打开时返回键先关闭搜索；重复点当前标签回到顶部；三个主页统一头部结构与最小 48dp 点击区域。</p>
         </article>
       </div>
     </div>
@@ -486,30 +486,29 @@
 </footer>
 
 <a class="mobile-cta" href="https://github.com/1660745802/herdly/releases/latest">
-  <span data-i="cta_mobile">下载 v0.3.1 APK</span>
+  <span data-i="cta_mobile">下载 v0.3.2 APK</span>
   <span class="mobile-cta-meta">Android 8.0+</span>
 </a>
 
 <script>
 // Every string lives here, so switching language never re-fetches or re-renders the page.
 const EN = {
-  spec:"v0.3.1　Android 8.0+",
+  spec:"v0.3.2　Android 8.0+",
   nav_features:"Features", nav_terminal:"Terminal", nav_install:"Install",
-  rel_badge:"NEW · v0.3.1",
-  rel_text:"Paged scrollback stitching, steadier transcript reading, bundled fonts and terminal polish.",
+  rel_badge:"NEW · v0.3.2",
+  rel_text:"Agent and pane sections on the home list, collapsible workspaces, continuous terminal history and better global navigation.",
   rel_link:"See what's new →",
-  new_h:"0.3.1 keeps long history and logs readable",
-  new_aside:"Paged scrollback, steadier log reading, new bundled fonts and terminal polish.",
-  new_1t:"Paged history",
-  new_1h:"Scroll up without misaligned stitches",
-  new_1p:"When terminal view loads older pane content, pages are stitched by offset and the overlap is verified; if the pane changed between pages, it retries instead of joining two unrelated screens.",
-  new_2t:"Transcript log",
-  new_2h:"Steadier reads of long session logs",
-  new_2p:"Chat view reads the tail of the log the agent writes, fetching incremental byte ranges and tolerating truncated tails, while tool calls and thinking fold, code keeps its shape and approval cards stay inline.",
-  new_3t:"Fonts & polish",
-  new_3h:"Inter and JetBrains Mono bundled",
-  new_3p:"The interface now uses Inter and terminals and code use JetBrains Mono, bundled for consistent glyphs across devices. Terminal search caches text, pinch zoom snaps to half points, and floating controls no longer steal a terminal row.",
-  cta_mobile:"Download v0.3.1 APK",
+  new_h:"0.3.2: easier to find, read and use",
+  new_aside:"Agent and pane sections, collapsible workspaces, continuous terminal history and adaptive layout.",
+  new_1t:"Home organisation",
+  new_1h:"Agents get their own section; panes fold by workspace",
+  new_1p:"The home list now separates agents from the pane tree. Panes are grouped by machine, workspace and tab, and each workspace collapses in one tap so the agent you want stays easy to find even with many panes.",
+  new_2t:"Terminal & chat",
+  new_2h:"Continuous history and a terminal that fits the screen",
+  new_2p:"Parking at the top of the terminal now keeps loading older output, and history is no longer marked finished too early. Column width scales to fit the phone, and chat opens at the true bottom of the conversation.",
+  new_3t:"Global navigation",
+  new_3h:"Attention badge, back closes search first",
+  new_3p:"The Tasks tab shows how many agents need attention. Back dismisses search before leaving, re-tapping the current tab returns to the top, and all three root pages share one header and 48dp touch targets.",
   h1:"Leave the desk.<br>Do not lose<br>the <span>agent</span> that waits for you.",
   herd_h:"Tasks",
   herd_s:"3 machines · 4 agents · 1 waiting on you",
@@ -526,6 +525,7 @@ const EN = {
   herd_f1:"SSH direct · no relay", herd_f2:"It only rings when that pane is off your screen",
   s3_aside:"Without this layer the agent list is just a chat window.",
   lede:"Herdly is a working SSH terminal first: a real PTY, colour, a key bar, vim and tmux. On top of that it collects the coding agents that stopped across your machines into one list — who is waiting, what the screen actually says, and which option to press.",
+  cta_mobile:"Download v0.3.2 APK",
   cta_dl:"Download APK", cta_src:"Source & docs", cta_dl2:"Download latest APK", cta_rel:"All releases & checksums",
   fine:"Open source. No account, no relay, no telemetry.",
   cap_hero:"Real device · terminal", cap_inbox:"Tasks", cap_agent:"Agent · approval card",

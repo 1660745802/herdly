@@ -140,9 +140,13 @@ internal fun ChatView(
     // the item heights do not, so `animateScrollToItem(last)` had nothing to measure against and
     // the list stayed at index 0.
     var settled by remember(transcript?.source) { mutableStateOf(false) }
+    val bottomIndex = visible.size
     LaunchedEffect(visible.size, state.layoutInfo.totalItemsCount) {
         if (!settled && state.layoutInfo.totalItemsCount > 0) {
-            state.scrollToItem(visible.lastIndex.coerceAtLeast(0))
+            // The source-log footer is the last list item (index visible.size), not the last turn.
+            // Landing on visible.lastIndex left the footer below the fold, so the conversation
+            // opened a line short of the bottom on every entry.
+            state.scrollToItem(state.layoutInfo.totalItemsCount - 1)
             settled = true
         }
     }
@@ -151,10 +155,13 @@ internal fun ChatView(
     // closed.
     LaunchedEffect(visible.size) {
         if (!settled) return@LaunchedEffect
+        val last = bottomIndex
         val atEnd = state.layoutInfo.visibleItemsInfo.lastOrNull()?.index?.let {
-            it >= visible.lastIndex
+            it >= last
         } ?: true
-        if (atEnd && visible.isNotEmpty()) state.animateScrollToItem(visible.lastIndex)
+        if (atEnd && visible.isNotEmpty()) {
+            state.animateScrollToItem((state.layoutInfo.totalItemsCount - 1).coerceAtLeast(last))
+        }
     }
     // Reaching the top is the request for what is above it. `onLoadOlder` is guarded by the view
     // model, so asking on every frame a held list sits at index 0 costs one read, not one per frame.

@@ -21,7 +21,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -33,6 +35,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.herdwatch.model.ConnState
 import dev.herdwatch.model.Screen
 import androidx.compose.ui.unit.dp
 
@@ -110,6 +113,13 @@ fun HerdwatchRoot(vm: AppViewModel) {
         enabled = ui.screen is Screen.Detail || ui.screen is Screen.Structure ||
             ui.screen is Screen.Terminal || ui.screen == Screen.Settings,
     ) { vm.back() }
+    // Back closes search before it leaves the app: on a root tab the system back used to exit
+    // outright while the search field was open. With a filter active but the field hidden, back
+    // clears the filter so the next press can still leave normally.
+    val inboxSearchActive = ui.screen == Screen.Inbox && (ui.searching || ui.query.isNotBlank())
+    BackHandler(enabled = inboxSearchActive) {
+        if (ui.searching) vm.setSearching(false) else vm.setQuery("")
+    }
 
     val tabInbox = stringResource(R.string.app_tab_inbox)
     val tabHosts = stringResource(R.string.app_tab_hosts)
@@ -122,6 +132,18 @@ fun HerdwatchRoot(vm: AppViewModel) {
         )
     }
     val showTabs = ui.screen == Screen.Inbox || ui.screen == Screen.Hosts || ui.screen == Screen.Settings
+    // The tab bar carries the one number that can change "which tab do I open": how many live
+    // agents need a person (waiting, unknown, or an unseen review). Cached agents on offline hosts
+    // are excluded for the same reason the inbox does not list them — there is nothing to act on.
+    val attentionCount = remember(ui.repo.hosts, ui.repo.agents, seen) {
+        val liveHosts = ui.repo.hosts.filter { it.conn is ConnState.Connected }.map { it.host.id }.toSet()
+        withSeen(ui.repo.agents, seen).count { it.hostId in liveHosts && isAttention(it) }
+    }
+    // Tapping the tab you are already on returns its list to the top, the same gesture every
+    // mobile app uses for a long feed. A different tab still navigates normally.
+    var inboxReselectTick by remember { mutableIntStateOf(0) }
+    var hostsReselectTick by remember { mutableIntStateOf(0) }
+    var settingsReselectTick by remember { mutableIntStateOf(0) }
     val pageState = rememberSaveableStateHolder()
     // Page transition durations, already scaled by the reduced-motion preference.
     val txEnter = motionMillis(180)
@@ -144,7 +166,18 @@ fun HerdwatchRoot(vm: AppViewModel) {
                 dev.herdwatch.ui.design.NeoTabBar(
                     tabs = tabs.map { it.label to it.icon },
                     selectedIndex = tabs.indexOfFirst { it.screen == ui.screen }.coerceAtLeast(0),
-                    onSelect = { vm.navigate(tabs[it].screen) },
+                    onSelect = { index ->
+                        val target = tabs[index].screen
+                        if (target != ui.screen) {
+                            vm.navigate(target)
+                        } else when (target) {
+                            Screen.Inbox -> inboxReselectTick++
+                            Screen.Hosts -> hostsReselectTick++
+                            Screen.Settings -> settingsReselectTick++
+                            else -> Unit
+                        }
+                    },
+                    badges = listOf(attentionCount, 0, 0),
                 )
             }
         },
@@ -193,6 +226,7 @@ fun HerdwatchRoot(vm: AppViewModel) {
                         Screen.Inbox -> InboxScreen(
                             ui = ui,
                             seen = seen,
+                            scrollToTopTick = inboxReselectTick,
                             onRefresh = vm::refresh,
                             onOpenAgent = vm::openAgent,
                             onQuery = vm::setQuery,
@@ -205,6 +239,7 @@ fun HerdwatchRoot(vm: AppViewModel) {
                         )
                         Screen.Hosts -> HostsScreen(
                             hosts = ui.repo.hosts,
+                            scrollToTopTick = hostsReselectTick,
                             onAdd = { vm.showAddHost(true) },
                             onReconnect = vm::reconnect,
                             onEdit = vm::editHost,
@@ -256,6 +291,7 @@ fun HerdwatchRoot(vm: AppViewModel) {
                         }
                         Screen.Settings -> SettingsScreen(
                             hosts = ui.repo.hosts,
+                            scrollToTopTick = settingsReselectTick,
                             preferences = prefs,
                             storeError = ui.repo.storeError,
                             onLanguage = vm::setLanguage,

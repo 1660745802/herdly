@@ -205,7 +205,7 @@ internal fun TerminalCanvas(
     val density = LocalDensity.current
     var lastRows by remember { mutableStateOf(emptyList<GridRow>()) }
     val measurer = rememberTextMeasurer(cacheSize = 512)
-    val metrics = remember(fontSize, measurer, density) {
+    val requestedMetrics = remember(fontSize, measurer, density) {
         GridMetrics.measure(fontSize, measurer, density)
     }
     // Parsing 12 000 rows is milliseconds of work, but it used to run inside the frame that carried
@@ -243,6 +243,22 @@ internal fun TerminalCanvas(
         val viewportWidthPx = with(density) { maxWidth.toPx() }
         val viewportHeightPx = with(density) { maxHeight.toPx() }
         val hScroll = rememberScrollState()
+        // A raw terminal keeps the host's column layout; shrinking the type is what makes that
+        // layout fit a phone instead of cutting it into horizontal slices. Below the legible floor
+        // the canvas stops shrinking and pans, rather than drawing overlapping glyphs.
+        val fittedFontSize = remember(fontSize, columnsCap, viewportWidthPx, requestedMetrics) {
+            if (columnsCap <= 0 || viewportWidthPx <= 0f) {
+                fontSize
+            } else {
+                val target = columnsCap.coerceAtLeast(1).toFloat()
+                val cellForTarget = viewportWidthPx / target
+                val scale = cellForTarget / requestedMetrics.cellWidth.coerceAtLeast(1f)
+                (fontSize * scale).coerceIn(minOf(fontSize, 7f), fontSize)
+            }
+        }
+        val metrics = remember(fittedFontSize, measurer, density) {
+            GridMetrics.measure(fittedFontSize, measurer, density)
+        }
         val columnsOnScreen = (viewportWidthPx / metrics.cellWidth).toInt().coerceAtLeast(20)
         val rowsOnScreen = (viewportHeightPx / metrics.rowHeight).toInt().coerceAtLeast(1)
         // Wrap prose to what the phone shows. Figures keep their own width; the grid then scrolls

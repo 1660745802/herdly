@@ -29,9 +29,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,6 +83,7 @@ import dev.herdwatch.ui.design.spacing
 @Composable
 fun SettingsScreen(
     hosts: List<HostRuntime>,
+    scrollToTopTick: Int = 0,
     preferences: AppPreferences = AppPreferences(),
     storeError: String? = null,
     onLanguage: (LanguageMode) -> Unit = {},
@@ -96,14 +99,25 @@ fun SettingsScreen(
 ) {
     var confirmReset by remember { mutableStateOf(false) }
     val colors = ds()
+    val scrollState = rememberScrollState()
+    var handledScrollTick by rememberSaveable { mutableStateOf(0) }
+    LaunchedEffect(scrollToTopTick) {
+        if (scrollToTopTick > handledScrollTick) {
+            handledScrollTick = scrollToTopTick
+            scrollState.animateScrollTo(0)
+        }
+    }
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        Modifier.fillMaxSize().verticalScroll(scrollState),
     ) {
         // Settings is a root tab, so it shows no back chevron: the tab bar is the way out, and a
         // chevron here was the reason this page's header was 12dp shorter than the other two roots.
         NeoPageHeader(
             title = stringResource(R.string.settings_title),
             subtitle = stringResource(R.string.settings_subtitle),
+            // Same root header chassis as the inbox and hosts.
+            leading = ({ BrandMark(mark = 28.dp) }),
+            compact = true,
         )
 
         // The credential store can fail independently of any host (a lost Keystore entry). Say so

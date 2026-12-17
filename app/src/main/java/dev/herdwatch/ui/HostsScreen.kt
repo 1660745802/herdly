@@ -17,14 +17,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,6 +86,7 @@ import dev.herdwatch.ui.design.spacing
 @Composable
 fun HostsScreen(
     hosts: List<HostRuntime>,
+    scrollToTopTick: Int = 0,
     onAdd: () -> Unit,    onReconnect: (String) -> Unit,
     onEdit: (HostConfig) -> Unit,
     onDelete: (String) -> Unit,
@@ -106,6 +110,14 @@ fun HostsScreen(
     var pendingTrust by remember { mutableStateOf<HostRuntime?>(null) }
     val compact = LocalConfiguration.current.run { screenWidthDp < 360 || fontScale >= 1.3f }
     val connected = hosts.count { it.conn is ConnState.Connected }
+    val listState = rememberLazyListState()
+    var handledScrollTick by rememberSaveable { mutableStateOf(0) }
+    LaunchedEffect(scrollToTopTick) {
+        if (scrollToTopTick > handledScrollTick) {
+            handledScrollTick = scrollToTopTick
+            if (listState.layoutInfo.totalItemsCount > 0) listState.animateScrollToItem(0)
+        }
+    }
     Column(Modifier.fillMaxSize()) {
         NeoPageHeader(
             title = stringResource(R.string.hosts_title),
@@ -114,7 +126,10 @@ fun HostsScreen(
             } else {
                 pluralStringResource(R.plurals.hosts_subtitle_count, hosts.size, hosts.size, connected)
             },
-            compact = compact,
+            // Same root header chassis as the inbox: the same mark, title scale and height, so
+            // switching tabs does not move the body or restyle the page name.
+            leading = ({ BrandMark(mark = 28.dp) }),
+            compact = true,
             actions = {
                 NeoIconButton(
                     glyph = NeoGlyph.Sliders,
@@ -144,6 +159,7 @@ fun HostsScreen(
 
         LazyColumn(
             Modifier.weight(1f),
+            state = listState,
             // Top padding is not cosmetic: the card's highlight is drawn outside its bounds, and
             // a LazyColumn clips at the viewport edge, so without it the first card's top rim is
             // sliced off (the inbox already had this breathing room).
@@ -726,6 +742,7 @@ private fun CardLink(label: String, glyph: NeoGlyph, onClick: () -> Unit) {
     val colors = ds()
     Row(
         modifier = Modifier
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(DsRadius.pill))
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = DsSpace.s, vertical = DsSpace.xs),
@@ -817,6 +834,7 @@ private fun SessionRow(session: TerminalUiState, onResume: () -> Unit, onEnd: ()
     }
     Row(
         Modifier.fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(DsRadius.control))
             .background(pressWash)
             .clickable(

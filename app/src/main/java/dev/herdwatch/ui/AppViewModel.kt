@@ -1775,15 +1775,11 @@ class AppViewModel(
         // Another trigger while a wider read is in flight would cancel it and double the request again.
         if (!force && loadIsHistory && loadJob?.isActive == true) return
         if (force) scrollbackJob?.cancel()
-        if (!force) {
-            // Nothing older to fetch only when the host returned LESS than we asked for. A full-width
-            // answer with no truncation flag can equally mean the host stopped at its own cap.
-            val returned = detail.text.count { it == '\n' } + 1
-            if (!detail.truncated && detail.text.isNotBlank() && returned < detail.readLines) {
-                updateDetail(ticket() ?: return) { it.copy(historyEnded = true) }
-                return
-            }
-        }
+        // Always try the host's real scrollback first. `pane.read recent` is capped at 1000 rows on
+        // the host, so a short tail read is not evidence that the pane has no older output; the
+        // old "returned less than asked => ended" shortcut marked history exhausted before the
+        // scrollback pager was ever asked. Falling back to the widening tail read is handled inside
+        // startScrollback when the host has no scroll control.
         startScrollback(agent, detail)
     }
 
@@ -1845,7 +1841,9 @@ class AppViewModel(
                     text = capped.joinToString("\n"),
                     loading = false,
                     historyFailed = false,
-                    historyEnded = read.reachedTop,
+                    // Also end when the local cap dropped rows: paging again would only re-fetch
+                    // and re-discard the same oldest rows forever.
+                    historyEnded = read.reachedTop || merged.size >= MAX_HISTORY_LINES,
                     historyLines = maxOf(it.historyLines, capped.size),
                     readLines = maxOf(it.readLines, capped.size),
                 )

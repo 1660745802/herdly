@@ -595,6 +595,25 @@ fun AgentScreen(
         gridRows = target
         anchorRows = (bottomRow() - gridRows).coerceAtLeast(0f)
     }
+    // Keep loading older rows while the reader is parked at the top, the way the chat page does.
+    // The drag callback only fires while a finger moves, so after one page landed the reader had to
+    // scroll again to ask for the next one; keying on the load state re-arms the request once it
+    // finishes and the viewport is still at the ceiling.
+    LaunchedEffect(
+        gridRows,
+        gridMaxScroll,
+        stickToBottom,
+        detail.loading,
+        detail.historyEnded,
+        detail.historyFailed,
+        detail.text.length,
+    ) {
+        if (!stickToBottom && gridRows <= 5f && !detail.loading &&
+            !detail.historyEnded && !detail.historyFailed
+        ) {
+            onLoadOlder()
+        }
+    }
     // A working agent is the one case where a three-second gap is visible: the pane is scrolling
     // and the page looks stuck. An idle pane does not deserve a round trip a second, so the cadence
     // follows the status instead of being one compromise number.

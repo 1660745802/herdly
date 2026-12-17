@@ -37,6 +37,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -109,6 +110,7 @@ import dev.herdwatch.ui.design.spacing
 fun InboxScreen(
     ui: UiState,
     seen: Map<String, Long> = emptyMap(),
+    scrollToTopTick: Int = 0,
     onRefresh: () -> Unit,
     onOpenAgent: (Agent) -> Unit,
     onQuery: (String) -> Unit,
@@ -177,6 +179,18 @@ fun InboxScreen(
     val phoneListState = rememberLazyListState()
     val wideAgentListState = rememberLazyListState()
     val widePaneListState = rememberLazyListState()
+    // Re-tapping the active tab jumps back to the top. The handled tick is saved with the page,
+    // so returning from another tab does not re-fire the last jump; guard the empty list because
+    // an empty LazyColumn has no item 0 to scroll to.
+    var handledScrollTick by rememberSaveable { mutableStateOf(0) }
+    LaunchedEffect(scrollToTopTick) {
+        if (scrollToTopTick > handledScrollTick) {
+            handledScrollTick = scrollToTopTick
+            if (phoneListState.layoutInfo.totalItemsCount > 0) phoneListState.animateScrollToItem(0)
+            if (wideAgentListState.layoutInfo.totalItemsCount > 0) wideAgentListState.animateScrollToItem(0)
+            if (widePaneListState.layoutInfo.totalItemsCount > 0) widePaneListState.animateScrollToItem(0)
+        }
+    }
     val freshHostOrder = liveHosts.sortedWith(
         hostBlockComparator(agentGroup.groupBy { it.hostId }, panes.groupBy { it.first.host.id }),
     ).map { it.host.id }
@@ -213,6 +227,12 @@ fun InboxScreen(
     }
     val keyboard = LocalSoftwareKeyboardController.current
     val colors = ds()
+    // Workspace groups collapse in place, so a machine with many panes stays scannable without
+    // hiding its agents behind the pane tree.
+    val collapsedWorkspaces = remember { mutableStateMapOf<String, Boolean>() }
+    val toggleWorkspace: (String) -> Unit = { key ->
+        collapsedWorkspaces[key] = collapsedWorkspaces[key] != true
+    }
 
     Column(Modifier.fillMaxSize()) {
         // Header describes the whole queue, not the current search/filter result; otherwise
@@ -404,6 +424,8 @@ fun InboxScreen(
                                         onOpenAgent = onOpenAgent,
                                         onOpenPane = onOpenPane,
                                         emitPanes = false,
+                                        collapsedWorkspaces = collapsedWorkspaces,
+                                        onToggleWorkspace = toggleWorkspace,
                                     )
                                 }
                             }
@@ -422,6 +444,8 @@ fun InboxScreen(
                                         onOpenAgent = onOpenAgent,
                                         onOpenPane = onOpenPane,
                                         emitAgents = false,
+                                        collapsedWorkspaces = collapsedWorkspaces,
+                                        onToggleWorkspace = toggleWorkspace,
                                     )
                                 }
                             }
@@ -459,6 +483,8 @@ fun InboxScreen(
                         now = now,
                         onOpenAgent = onOpenAgent,
                         onOpenPane = onOpenPane,
+                        collapsedWorkspaces = collapsedWorkspaces,
+                        onToggleWorkspace = toggleWorkspace,
                     )
                     // Offline machines come last: they are a fact about the environment, not work
                     // to triage, and each one carries its own retry instead of a fleet-wide row.
@@ -529,6 +555,8 @@ private fun LazyListScope.hostQueueBlocks(
     // room to show it.
     emitAgents: Boolean = true,
     emitPanes: Boolean = true,
+    collapsedWorkspaces: Map<String, Boolean> = emptyMap(),
+    onToggleWorkspace: ((String) -> Unit)? = null,
 ) {
     val agentsByHost = agentGroup.groupBy { it.hostId }
     val panesByHost = panes.groupBy { it.first.host.id }
@@ -554,13 +582,14 @@ private fun LazyListScope.hostQueueBlocks(
         // On a wide screen the split columns each emit part of the tree, and there the old keep-
         // agent-panes-out rule still applies: the agent column would otherwise repeat every agent
         // pane as a shell row, and the pane column would repeat it as a second row of its own.
-        val showWholeTree = emitAgents && emitPanes
         val agentPanes = hostAgents.map { it.paneId }.toSet()
         val shownPanes = if (!emitPanes) {
             emptyList()
         } else {
+            // Agents live in their own section now, so their panes are not repeated in the shell
+            // tree; every pane still has exactly one row on the page.
             panesByHost[runtime.host.id].orEmpty()
-                .filterNot { !showWholeTree && it.second.id in agentPanes }
+                .filterNot { it.second.id in agentPanes }
         }
         if (shownAgents.isEmpty() && shownPanes.isEmpty()) return@forEach
         if (!first) {
@@ -576,14 +605,48 @@ private fun LazyListScope.hostQueueBlocks(
         // twice more for two tabs of shells — and the reader had no way to tell which of the three
         // headings they were under. A pane is a pane whether or not an agent is drawing in it, so
         // it gets one row in one place, and the row says which of the two it is.
-        machineTreeItems(
-            runtime = runtime,
-            agents = shownAgents,
-            panes = shownPanes.map { it.second },
-            now = now,
-            onOpenAgent = onOpenAgent,
-            onOpenPane = onOpenPane,
-        )
+        if (emitAgents && shownAgents.isNotEmpty()) {
+            item(key = "host-agents-head:" + runtime.host.id) {
+                TreeHeading(
+                    pluralStringResource(R.plurals.inbox_group_agents, shownAgents.size, shownAgents.size),
+                    NeoGlyph.Agent,
+                    top = DsSpace.s,
+                )
+            }
+            item(key = "host-agents:" + runtime.host.id) {
+                NeoCard(modifier = Modifier.fillMaxWidth(), depth = DsElev.soft) {
+                    Column(Modifier.fillMaxWidth()) {
+                        shownAgents.forEachIndexed { index, agent ->
+                            AgentRow(agent, now, runtime, hostScoped = true) {
+                                onOpenAgent(agent)
+                            }
+                            if (index != shownAgents.lastIndex) NeoDivider(inset = DsSpace.l)
+                        }
+                    }
+                }
+            }
+        }
+        if (emitPanes && shownPanes.isNotEmpty()) {
+            if (emitAgents) {
+                item(key = "host-panes-head:" + runtime.host.id) {
+                    TreeHeading(
+                        pluralStringResource(R.plurals.inbox_group_panes, shownPanes.size, shownPanes.size),
+                        NeoGlyph.Workspace,
+                        top = DsSpace.m,
+                    )
+                }
+            }
+            machineTreeItems(
+                runtime = runtime,
+                agents = emptyList(),
+                panes = shownPanes.map { it.second },
+                now = now,
+                onOpenAgent = onOpenAgent,
+                onOpenPane = onOpenPane,
+                collapsedWorkspaces = collapsedWorkspaces,
+                onToggleWorkspace = onToggleWorkspace,
+            )
+        }
     }
 }
 
@@ -601,6 +664,8 @@ private fun LazyListScope.machineTreeItems(
     now: State<Long>,
     onOpenAgent: (Agent) -> Unit,
     onOpenPane: ((String, String) -> Unit)?,
+    collapsedWorkspaces: Map<String, Boolean> = emptyMap(),
+    onToggleWorkspace: ((String) -> Unit)? = null,
 ) {
     val agentByPane = agents.associateBy { it.paneId }
     val byWorkspace = panes.groupBy { it.workspaceId }
@@ -611,15 +676,20 @@ private fun LazyListScope.machineTreeItems(
     // structure page already prints (`W1`), so the two pages name the same workspace the same way.
     byWorkspace.forEach { (workspaceId, workspacePanes) ->
         val workspace = runtime.structure.workspaces.firstOrNull { it.id == workspaceId }
+        val wsKey = runtime.host.id + ":" + workspaceId
+        val collapsed = collapsedWorkspaces[wsKey] == true
         if (workspace != null) {
-            item(key = "ws:" + runtime.host.id + ":" + workspaceId) {
+            item(key = "ws:" + wsKey) {
                 TreeHeading(
                     stringResource(R.string.inbox_workspace_heading, workspace.number, workspace.label),
                     NeoGlyph.Workspace,
                     top = DsSpace.m,
+                    collapsed = collapsed,
+                    onClick = onToggleWorkspace?.let { toggle -> { toggle(wsKey) } },
                 )
             }
         }
+        if (collapsed) return@forEach
         val byTab = workspacePanes.groupBy { it.tabId }
         byTab.forEach { (tabId, group) ->
             val tab = runtime.structure.tabs.firstOrNull { it.id == tabId }
@@ -773,14 +843,31 @@ private fun TreeHeading(
     glyph: NeoGlyph,
     depth: Int = 0,
     top: Dp = DsSpace.s,
+    collapsed: Boolean? = null,
+    onClick: (() -> Unit)? = null,
 ) {
     val colors = ds()
     Row(
         Modifier
             .fillMaxWidth()
+            .then(
+                if (onClick != null) {
+                    Modifier.heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick)
+                } else {
+                    Modifier
+                },
+            )
             .padding(start = DsSpace.s + (DsSpace.s * depth), top = top, bottom = DsSpace.xxs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (collapsed != null) {
+            NeoIcon(
+                if (collapsed) NeoGlyph.ChevronRight else NeoGlyph.ChevronDown,
+                modifier = Modifier.size(14.dp),
+                tint = colors.textFaint,
+            )
+            Spacer(Modifier.width(DsSpace.xxs))
+        }
         NeoIcon(glyph, modifier = Modifier.size(14.dp), tint = colors.textFaint)
         Spacer(Modifier.width(DsSpace.xs))
         Text(
@@ -1025,7 +1112,7 @@ private fun PanesEmptyCard(query: String, onRefresh: () -> Unit) {
 }
 
 @Composable
-private fun BrandMark(mark: Dp = 38.dp) {
+internal fun BrandMark(mark: Dp = 38.dp) {
     val colors = ds()
     Canvas(
         Modifier
@@ -1160,6 +1247,7 @@ private fun PaneRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clickable(role = Role.Button, onClick = onClick)
             .semantics(mergeDescendants = true) { stateDescription = statusLabel }
             .padding(horizontal = DsSpace.l, vertical = spacing().row),
@@ -1248,6 +1336,7 @@ private fun AgentRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clickable(role = Role.Button, onClick = onClick)
             .semantics(mergeDescendants = true) { stateDescription = statusDescription }
             // One 8dp step for compact rows; 8+2 was an off-scale in-between.
