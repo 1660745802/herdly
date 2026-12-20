@@ -610,7 +610,7 @@ internal fun gridRowFromVt(line: VtLine): GridRow {
     var col = 0
     val runs = ArrayList<GridRun>(line.runs.size)
     for (run in line.runs) {
-        val cells = run.text.codePoints().toArray().sumOf { TerminalGrid.cellWidth(it) }
+        val cells = run.text.codePoints().toArray().sumOf { dev.herdwatch.term.VtScreen.charWidth(it) }
         if (cells > 0 && run.text.isNotEmpty()) {
             runs += GridRun(
                 col = col,

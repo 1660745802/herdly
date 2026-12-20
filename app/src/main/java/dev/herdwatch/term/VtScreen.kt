@@ -154,7 +154,8 @@ class VtScreen(
             if (at >= 0) {
                 cursorLogical = li
                 val rowOffset = line.rowCellOffsets[at]
-                cursorCellOffset = rowOffset + cursorCol
+                // A deferred wrap means the cursor logically sits after the last cell of the row.
+                cursorCellOffset = rowOffset + cursorCol + if (wrapPending) 1 else 0
                 break
             }
         }
@@ -221,7 +222,17 @@ class VtScreen(
         }
 
         // Keep the cursor visible when possible, and otherwise keep the newest rows.
-        val gridStart = (cursorAbsoluteRow - (newHeight - 1))
+        // Rows below the cursor that still hold content (a TUI footer) must not be cut off the
+        // bottom, so the window is anchored on the last non-blank row as well.
+        var lastContentRow = cursorAbsoluteRow
+        for (r in rewrapped.indices.reversed()) {
+            if (r <= lastContentRow) break
+            if (rewrapped[r].cells.any { !it.cont && !isPadding(it) }) {
+                lastContentRow = r
+                break
+            }
+        }
+        val gridStart = (lastContentRow - (newHeight - 1))
             .coerceAtLeast(0)
             .coerceAtMost((rewrapped.size - newHeight).coerceAtLeast(0))
         val prefix = if (gridStart > 0) rewrapped.subList(0, gridStart) else emptyList()
@@ -1446,7 +1457,7 @@ class VtScreen(
         val inverse: Boolean,
     )
 
-    private companion object {
+    companion object {
         const val DEFAULT_COLOR = -1
         const val TRUE_COLOR_FLAG = 0x1000000
         const val SPACE = 0x20

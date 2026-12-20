@@ -37,6 +37,8 @@ class PaneHistoryCache(
     private val lock = Any()
     private val fileLock = Any()
     private val ioMutex = Mutex()
+    /** Keys with a queued write; the job reads the latest entry, so one queued write is enough. */
+    private val queued = HashSet<String>()
     private val entries = object : LinkedHashMap<String, Entry>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry>?): Boolean =
             size > maxEntries
@@ -58,6 +60,16 @@ class PaneHistoryCache(
         return synchronized(lock) { entries.getOrPut(key) { loaded } }
     }
 
+    /**
+     * Reads the stored copy without consulting or filling memory. [load] answers from memory first,
+     * so once a fresh tail has been put the older lines on disk would never be seen by a caller that
+     * wants to merge them in.
+     */
+    fun loadFromDisk(key: String): Entry? {
+        val file = fileFor(key) ?: return null
+        return synchronized(fileLock) { runCatching { readFile(file) }.getOrNull() }
+    }
+
     fun put(key: String, entry: Entry) {
         val capped = cap(entry)
         synchronized(lock) {
@@ -69,7 +81,7 @@ class PaneHistoryCache(
             synchronized(fileLock) {
                 // Re-check under the file lock: a remove/clear that happened after this job was
                 // queued must win rather than having the job resurrect the deleted entry.
-                val latest = synchronized(lock) { entries[key] } ?: return@synchronized
+                val latest = synchronized(lock) { queued.remove(key); entries[key] } ?: return@synchronized
                 runCatching {
                     file.parentFile?.mkdirs()
                     val tmp = File(file.parentFile, "${file.name}.${System.nanoTime()}.tmp")
@@ -87,6 +99,7 @@ class PaneHistoryCache(
         }
         val s = scope
         if (s != null) {
+            if (!synchronized(lock) { queued.add(key) }) return
             s.launch(Dispatchers.IO) { ioMutex.withLock { job() } }
         } else if (dir != null) {
             job()

@@ -658,4 +658,22 @@ class VtScreenTest {
         vt.resize(2, 3)
         assertEquals(listOf("ab", "中", "cd"), vt.renderedRows())
     }
+
+    @Test
+    fun `resize keeps content below the cursor when rows shrink`() {
+        val vt = screen(cols = 10, rows = 6)
+        vt.feedText("top\u001b[6;1Hfooter\u001b[1;1H")
+        vt.resize(10, 3)
+        assertTrue(vt.renderedRows().contains("footer"))
+    }
+
+    @Test
+    fun `resize with a deferred wrap keeps the cursor after the text`() {
+        val vt = screen(cols = 5, rows = 3)
+        vt.feedText("abcde")
+        vt.resize(10, 3)
+        val snapshot = vt.snapshot()
+        assertEquals(0, snapshot.cursorRow)
+        assertEquals(5, snapshot.cursorCol)
+    }
 }
