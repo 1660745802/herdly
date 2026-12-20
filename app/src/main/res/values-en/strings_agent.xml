@@ -89,6 +89,7 @@
     <string name="agent_back_to_bottom">Back to bottom</string>
     <string name="agent_input_placeholder">Type a command, Enter to run</string>
     <string name="agent_run">Run</string>
+    <string name="agent_reply_placeholder">Reply to this agent…</string>
     <string name="agent_pane_placeholder">Type here…</string>
     <string name="agent_pane_send">Send</string>
     <string name="agent_menu_start_agent">Start an agent here</string>

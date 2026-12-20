@@ -23,6 +23,7 @@
 
     <string name="newtask_name_label">Agent name</string>
     <string name="newtask_duplicate_name">This host already has an agent or pane with that name, pick another</string>
+    <string name="newtask_name_required">Give this agent a name</string>
     <string name="newtask_name_hint">Use a name that is unique on this host</string>
     <string name="newtask_resume_label">Resume last session</string>
     <string name="newtask_resume_on_hint">Uses the resume args below; the agent looks up its history</string>

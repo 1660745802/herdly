@@ -9,10 +9,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -110,6 +119,64 @@ fun AddHostSheet(
     val expandedLabel = stringResource(R.string.addhost_expanded)
     val collapsedLabel = stringResource(R.string.addhost_collapsed)
     val colors = ds()
+    val scrollState = rememberScrollState()
+    // Root-relative Y of each field, and of the scrolling column, in px. Plain holders, not state:
+    // these are read once when a validation error needs scrolling into view, and tracking them
+    // through snapshot state would recompose the whole form on every scroll frame.
+    var columnRootY by remember { mutableStateOf(0f) }
+    val fieldRootY = remember { HashMap<HostField, Float>() }
+    fun markField(field: HostField, coords: LayoutCoordinates) {
+        fieldRootY[field] = coords.positionInRoot().y
+    }
+    // A collapsed advanced section's fields are gone from the tree; drop their old positions so
+    // the scroll pass waits for the reopened section to lay out instead of using a stale Y.
+    LaunchedEffect(advanced) {
+        if (!advanced) fieldRootY.keys.removeAll(advancedFields)
+    }
+    // Save lives at the bottom of a scrollable sheet, so an error on a field near the top was
+    // rendered off-screen: tapping Save looked like nothing happened. A validation failure now
+    // scrolls its field into view. The advanced section may only just have been opened, so wait
+    // (bounded) for its field to be laid out and report a position before scrolling.
+    var scrollTarget by remember { mutableStateOf<HostField?>(null) }
+    LaunchedEffect(scrollTarget, advanced) {
+        val target = scrollTarget ?: return@LaunchedEffect
+        var frames = 0
+        while ((target !in fieldRootY || columnRootY == 0f) && frames < 4) {
+            withFrameNanos { }
+            frames++
+        }
+        fieldRootY[target]?.let { fieldY ->
+            val y = fieldY - columnRootY + scrollState.value
+            scrollState.animateScrollTo((y - 16f).roundToInt().coerceAtLeast(0))
+        }
+        scrollTarget = null
+    }
+    val submit: () -> Unit = submit@{
+        if (adding) return@submit
+        val error = validateHost(host, user, secret, authType, port, herdrCommand, fallbackHost, fallbackPort)
+        validation = error
+        if (error == null) {
+            onSave(
+                initial?.id,
+                label.trim(),
+                host.trim(),
+                port,
+                user.trim(),
+                authType,
+                secret,
+                if (authType == AuthType.KEY) passphrase else "",
+                session.trim(),
+                herdrCommand.trim(),
+                fallbackHost.trim(),
+                fallbackPort,
+            )
+        } else {
+            // The offending field may live in the collapsed section; open it so the error is
+            // actually on screen, and scroll to it either way.
+            if (error.first in advancedFields) advanced = true
+            scrollTarget = error.first
+        }
+    }
 
     // NeoSheet 用 ds().base 作底（与页面同一块底盘），而不是 Material 的 colorScheme.background。
     NeoSheet(
@@ -118,7 +185,8 @@ fun AddHostSheet(
         Column(
             Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .onGloballyPositioned { columnRootY = it.positionInRoot().y }
+                .verticalScroll(scrollState)
                 .imePadding()
                 .padding(start = 20.dp, end = 20.dp, bottom = 28.dp),
         ) {
@@ -151,7 +219,13 @@ fun AddHostSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                Modifier.onGloballyPositioned {
+                    markField(HostField.HOST, it)
+                    markField(HostField.PORT, it)
+                },
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 NeoField(
                     value = host,
                     onValueChange = {
@@ -188,7 +262,7 @@ fun AddHostSheet(
                 label = stringResource(R.string.addhost_user),
                 hint = stringResource(R.string.addhost_user_placeholder),
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().onGloballyPositioned { markField(HostField.USER, it) },
             )
             FieldError(validation, HostField.USER)
             Spacer(Modifier.height(14.dp))
@@ -221,6 +295,7 @@ fun AddHostSheet(
                         if (validation?.first == HostField.SECRET) validation = null
                     },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submit() }),
                     label = stringResource(R.string.addhost_password),
                     singleLine = true,
                     visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
@@ -233,13 +308,16 @@ fun AddHostSheet(
                             ),
                         )
                     },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().onGloballyPositioned { markField(HostField.SECRET, it) },
                 )
                 FieldError(validation, HostField.SECRET)
             } else {
                 // NeoField 没有 maxLines：私钥需要 minLines=3 / maxLines=6 的内部滚动，
                 // 所以这里在调用点组合 NeoWell + 去边框的 OutlinedTextField（颜色/字体/圆角仍走 ds()）。
-                Column(verticalArrangement = Arrangement.spacedBy(DsSpace.s)) {
+                Column(
+                    Modifier.onGloballyPositioned { markField(HostField.SECRET, it) },
+                    verticalArrangement = Arrangement.spacedBy(DsSpace.s),
+                ) {
                     Text(
                         stringResource(R.string.addhost_key_full),
                         style = DsTypography.caption,
@@ -281,6 +359,7 @@ fun AddHostSheet(
                     value = passphrase,
                     onValueChange = { passphrase = it },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submit() }),
                     label = stringResource(R.string.addhost_passphrase_optional),
                     singleLine = true,
                     visualTransformation = if (passphraseVisible) VisualTransformation.None else PasswordVisualTransformation(),
@@ -305,7 +384,13 @@ fun AddHostSheet(
                 modifier = Modifier.semantics { stateDescription = if (advanced) expandedLabel else collapsedLabel },
             )
             if (advanced) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    Modifier.onGloballyPositioned {
+                        markField(HostField.FALLBACK_PORT, it)
+                        markField(HostField.FALLBACK_SAME, it)
+                    },
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     NeoField(
                         value = fallbackHost,
                         onValueChange = {
@@ -356,9 +441,10 @@ fun AddHostSheet(
                         if (validation?.first == HostField.HERDR_COMMAND) validation = null
                     },
                     keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submit() }),
                     label = stringResource(R.string.addhost_herdr_command),
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().onGloballyPositioned { markField(HostField.HERDR_COMMAND, it) },
                 )
                 // NeoField 没有 supportingText：说明文字紧贴字段下方，样式与字段标签同一 token。
                 Spacer(Modifier.height(DsSpace.xs))
@@ -383,16 +469,7 @@ fun AddHostSheet(
                         SaveHostButton(
                             adding = adding,
                             modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                validation = validateHost(host, user, secret, authType, port, herdrCommand, fallbackHost, fallbackPort)
-                                if (validation == null) {
-                                    onSave(initial?.id, label.trim(), host.trim(), port, user.trim(), authType, secret, if (authType == AuthType.KEY) passphrase else "", session.trim(), herdrCommand.trim(), fallbackHost.trim(), fallbackPort)
-                                } else if (validation?.first?.let { it in advancedFields } == true) {
-                                    // The offending field lives in the collapsed section; open it
-                                    // so the error is actually on screen.
-                                    advanced = true
-                                }
-                            },
+                            onClick = submit,
                         )
                     }
                 } else {
@@ -407,14 +484,7 @@ fun AddHostSheet(
                         SaveHostButton(
                             adding = adding,
                             modifier = Modifier.widthIn(min = 112.dp),
-                            onClick = {
-                                validation = validateHost(host, user, secret, authType, port, herdrCommand, fallbackHost, fallbackPort)
-                                if (validation == null) {
-                                    onSave(initial?.id, label.trim(), host.trim(), port, user.trim(), authType, secret, if (authType == AuthType.KEY) passphrase else "", session.trim(), herdrCommand.trim(), fallbackHost.trim(), fallbackPort)
-                                } else if (validation?.first?.let { it in advancedFields } == true) {
-                                    advanced = true
-                                }
-                            },
+                            onClick = submit,
                         )
                     }
                 }
@@ -459,7 +529,14 @@ private val advancedFields = setOf(HostField.HERDR_COMMAND, HostField.FALLBACK_P
 private fun FieldError(validation: Pair<HostField, String>?, vararg fields: HostField) {
     if (validation != null && validation.first in fields) {
         Spacer(Modifier.height(DsSpace.xs))
-        Text(validation.second, style = DsTypography.caption, color = ds().danger)
+        Text(
+            validation.second,
+            style = DsTypography.caption,
+            color = ds().danger,
+            // A validation message appears only after Save is tapped; reading it aloud is how a
+            // screen-reader user learns the tap did something and what to fix.
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        )
     }
 }
 

@@ -82,6 +82,17 @@ class HerdrClient internal constructor(
     @Volatile
     private var lastSeenType: String? = null
 
+    /**
+     * The session a handshake is currently building, if any.
+     *
+     * Cancelling a read must abort *that* handshake and nothing else: calling `close()` here used
+     * to mark the whole client closed and disconnect the shared session, so every superseded read
+     * (a poll replacing the previous one, a page leave) cost a full SSH re-handshake and the host
+     * saw a new connection every few seconds.
+     */
+    @Volatile
+    private var pendingHandshake: Session? = null
+
     /** `host:port` the live session is on; updated on every successful connect. */
     @Volatile
     override var activeAddress: String? = null
@@ -93,8 +104,7 @@ class HerdrClient internal constructor(
 
     override val isConnected: Boolean get() = !closed && session?.isConnected == true
 
-    override suspend fun connect() = mutex.withLock {
-        blockingIo {
+    override suspend fun connect() = mutex.withLock {        blockingIo {
             check(!closed) { Str.get(R.string.ssh_client_closed) }
             if (session?.isConnected == true) return@blockingIo
             val pinned = config.fingerprint?.takeIf { it.isNotBlank() }
@@ -160,9 +170,11 @@ class HerdrClient internal constructor(
                     check(!closed) { Str.get(R.string.ssh_client_closed) }
                     session = s
                 }
+                pendingHandshake = s
                 try {
                     s.connect(HANDSHAKE_TIMEOUT_MS)
                 } catch (e: Exception) {
+                    pendingHandshake = null
                     s.disconnect()
                     // A mismatch is reported only when the host-key callback actually observed a
                     // different key. Auth, DNS, timeout and transport errors retain their type.
@@ -191,6 +203,7 @@ class HerdrClient internal constructor(
                 }
                 fingerprint = actual
                 activeAddress = endpoint.toString()
+                pendingHandshake = null
                 return@blockingIo
             }
             // Unreachable: the loop either returned on success or rethrew on the last address.
@@ -373,10 +386,10 @@ class HerdrClient internal constructor(
         request("agent.prompt", params)
     }
 
-    private suspend fun request(method: String, params: JsonObject = JsonObject(emptyMap())): JsonObject =
+    private suspend fun request(method: String, params: JsonObject = JsonObject(emptyMap())): JsonObject {
         // Take the queueing slot before the deadline starts: waiting behind another request is
         // not remote latency and must never be reported as a timeout against the host.
-        mutex.withLock {
+        return mutex.withLock {
             val attempt = InFlightRequest()
             try {
                 withTimeout(requestTimeoutMillis) {
@@ -389,6 +402,7 @@ class HerdrClient internal constructor(
                 throw HerdrRequestTimeoutException()
             }
         }
+    }
 
     /**
      * One bridge round trip on its own exec channel. The channel — never the session — is what
@@ -457,8 +471,7 @@ class HerdrClient internal constructor(
      * Output is capped: a session log can be hundreds of megabytes, and a page that asks for "the
      * last screenful" must not pull the whole file through a phone's radio to show it.
      */
-    override suspend fun execCaptured(command: String, maxBytes: Int, capTail: Boolean): String {
-        val attempt = InFlightRequest()
+    override suspend fun execCaptured(command: String, maxBytes: Int, capTail: Boolean): String {        val attempt = InFlightRequest()
         return requestIo(attempt) {
             val s = session?.takeIf { !closed && it.isConnected }
                 ?: throw IllegalStateException(Str.get(R.string.ssh_not_connected, config.label))
@@ -479,15 +492,45 @@ class HerdrClient internal constructor(
                 channel.setErrStream(ByteArrayOutputStream())
                 channel.setInputStream(null)
                 channel.connect(12_000)
-                val out = ByteArrayOutputStream()
-                channel.inputStream.use { input ->
-                    val buffer = ByteArray(16 * 1024)
-                    while (out.size() < maxBytes) {
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        out.write(buffer, 0, read)
+                // A read is a conversation, not a socket: if the host stops answering mid-command the
+                // blocking `read` below never returns, the caller's loading flag never drops, and the
+                // page silently freezes with a stale timestamp. A watchdog disconnects the channel so
+                // the read fails with an error the reader can retry, instead of a page that stopped
+                // moving and never says why.
+                val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
+                val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+                val watchdog = Thread {
+                    try {
+                        Thread.sleep(EXEC_READ_TIMEOUT_MS)
+                    } catch (_: InterruptedException) {
+                        return@Thread
+                    }
+                    if (!finished.get() && timedOut.compareAndSet(false, true)) {
+                        runCatching { channel.disconnect() }
                     }
                 }
+                watchdog.isDaemon = true
+                watchdog.start()
+                val out = ByteArrayOutputStream()
+                try {
+                    channel.inputStream.use { input ->
+                        val buffer = ByteArray(16 * 1024)
+                        while (out.size() < maxBytes) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            out.write(buffer, 0, read)
+                        }
+                    }
+                } catch (e: java.io.IOException) {
+                    if (timedOut.get()) throw java.io.IOException(Str.get(R.string.repo_request_timeout), e)
+                    throw e
+                } finally {
+                    finished.set(true)
+                    watchdog.interrupt()
+                }
+                // A disconnect can also read as a clean end of stream. A timeout is never a clean
+                // end: reporting the partial output as "the conversation" would be a silent lie.
+                if (timedOut.get()) throw java.io.IOException(Str.get(R.string.repo_request_timeout))
                 out.toByteArray().toString(Charsets.UTF_8)
             } finally {
                 attempt.detach(channel)
@@ -535,13 +578,23 @@ class HerdrClient internal constructor(
             if (channel === value) channel = null
         }
 
-        /** Marks this request dead and aborts only its channel. */
+        /**
+         * Marks this request dead and aborts only its channel.
+         *
+         * The disconnect runs on its own thread: JSch's `disconnect()` writes to the socket, and a
+         * host that has stopped reading leaves that write blocked. Calling it inline froze the
+         * cancellation handler, so the request never reached its own timeout, the client mutex was
+         * never released and every later read on that host waited forever — the page simply stopped
+         * moving with no error to explain it.
+         */
         fun abandon() {
             val live = synchronized(gate) {
                 abandoned = true
                 channel.also { channel = null }
             }
-            runCatching { live?.disconnect() }
+            if (live != null) {
+                Thread { runCatching { live.disconnect() } }.apply { isDaemon = true }.start()
+            }
         }
     }
 
@@ -561,12 +614,14 @@ class HerdrClient internal constructor(
             closed = true
             session.also { session = null }
         }
-        runCatching { old?.disconnect() }
+        // Same reason as InFlightRequest.abandon: a host that stopped reading would block this write
+        // forever, and `close()` is called from cancellation handlers that must return.
+        if (old != null) Thread { runCatching { old.disconnect() } }.apply { isDaemon = true }.start()
     }
 
     /** Cancel an in-flight handshake by disconnecting its session. No retry is performed. */
     private suspend fun <T> blockingIo(block: () -> T): T = suspendCancellableCoroutine { continuation ->
-        continuation.invokeOnCancellation { close() }
+        continuation.invokeOnCancellation { abortHandshake() }
         Dispatchers.IO.dispatch(EmptyCoroutineContext) {
             if (continuation.isActive) {
                 try { continuation.resume(block()) }
@@ -574,6 +629,12 @@ class HerdrClient internal constructor(
                 finally { if (!continuation.isActive && closed) runCatching { session?.disconnect() } }
             }
         }
+    }
+
+    /** Aborts only a handshake in flight; never touches a session that is already working. */
+    private fun abortHandshake() {
+        val pending = pendingHandshake.also { pendingHandshake = null } ?: return
+        Thread { runCatching { pending.disconnect() } }.apply { isDaemon = true }.start()
     }
 
     private fun fingerprintOf(s: Session): String {
@@ -594,6 +655,15 @@ class HerdrClient internal constructor(
 
     companion object {
         private const val TIMEOUT_MS = 15_000
+
+        /**
+         * How long one captured command may go silent before it is treated as dead.
+         *
+         * This is only used for reading files — a session log, not the herdr bridge, which streams
+         * and has its own liveness. Twenty seconds is far above a 256 KB tail over a phone's radio
+         * and far below "the page is frozen and nobody knows".
+         */
+        private const val EXEC_READ_TIMEOUT_MS = 20_000L
 
         /**
          * Per-address TCP connect plus SSH handshake budget.

@@ -108,7 +108,8 @@
     <string name="structure_target_detail">目标：%1$s / %2$s / %3$s / %4$s (%5$s)\n目录：%6$s</string>
     <string name="structure_not_provided">未提供</string>
     <!-- %1$s：建议的可用名称 -->
-    <string name="structure_duplicate_name">此主机上已有同名 agent，可用 %1$s</string>
+    <string name="structure_duplicate_name">此主机上已有同名 agent 或分屏，可用 %1$s</string>
+    <string name="structure_name_required">请给这个 agent 起个名字</string>
     <string name="structure_unique_name_hint">使用主机内唯一的 agent 名称</string>
     <string name="structure_name_label">名字（Herdr 里的唯一名）</string>
     <string name="structure_resume_label">接着上次会话</string>

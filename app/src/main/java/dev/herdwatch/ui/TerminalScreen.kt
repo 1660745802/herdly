@@ -2,6 +2,7 @@ package dev.herdwatch.ui
 
 import dev.herdwatch.domain.GridSelection
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -231,6 +232,12 @@ fun TerminalScreen(
         }
     }
     val activeLine = if (matches.isEmpty()) -1 else matches[matchAt.coerceIn(0, matches.lastIndex)]
+    // Back closes the find bar before it leaves the page: the bar is a transient tool over the
+    // buffer, and leaving the terminal because a search was open threw away the reader's context.
+    BackHandler(enabled = findOpen) {
+        findOpen = false
+        query = ""
+    }
     // One funnel for every key source: the on-screen bar, the system keyboard and hardware keys.
     // Ctrl+C has to mean the same thing whichever of them produced the "c".
     // A BEL is the program asking for attention. A phone cannot beep politely, so it ticks —
@@ -564,6 +571,9 @@ private fun TerminalBar(
     // the header icon must not kill a running build, so it routes through a confirmation; when
     // already disconnected it reconnects immediately.
     var confirmReconnect by remember { mutableStateOf(false) }
+    // Same rule as ending a session from the machine list: a live shell holds work on the far
+    // side, so one tap in a menu must not drop it without asking. A dead session ends directly.
+    var confirmClose by remember { mutableStateOf(false) }
     val fontSizeLabel = stringResource(R.string.terminal_font_size, state.fontSize.roundToInt())
     Row(
         Modifier.fillMaxWidth()
@@ -720,7 +730,7 @@ private fun TerminalBar(
                 // deliberate item — otherwise the only way to free a phone's slot is to kill the app.
                 NeoMenuItem(
                     label = stringResource(R.string.terminal_close_session),
-                    onClick = { menu = false; onClose() },
+                    onClick = { menu = false; if (state.connected) confirmClose = true else onClose() },
                     danger = true,
                 )
             }
@@ -781,6 +791,20 @@ private fun TerminalBar(
             subtitle = stringResource(R.string.terminal_reconnect_confirm_body),
             confirmLabel = stringResource(R.string.terminal_reconnect_short),
             onConfirm = { confirmReconnect = false; onReconnect() },
+            dismissLabel = stringResource(R.string.common_cancel),
+            destructive = true,
+        )
+    }
+    if (confirmClose) {
+        NeoDialog(
+            onDismissRequest = { confirmClose = false },
+            title = stringResource(
+                R.string.hosts_end_title,
+                state.hostLabel.ifBlank { state.target },
+            ),
+            subtitle = stringResource(R.string.hosts_end_body),
+            confirmLabel = stringResource(R.string.terminal_close_session),
+            onConfirm = { confirmClose = false; onClose() },
             dismissLabel = stringResource(R.string.common_cancel),
             destructive = true,
         )

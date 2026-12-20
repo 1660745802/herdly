@@ -84,7 +84,10 @@ class TranscriptSourceTest {
         assertTrue(command, command.contains("@@HERDWATCH"))
         assertTrue(command, command.contains("wc -c"))
         assertTrue(command, command.contains("mode=delta"))
-        assertTrue(command, command.contains("start=\$((afterBytes + 1))"))
+        // The cursor is spliced as a literal: `$((afterBytes + 1))` would read an unset shell
+        // variable (0) and make every delta read start at byte 1.
+        assertTrue(command, command.contains("start=1235\n"))
+        assertFalse(command, command.contains("afterBytes"))
         assertTrue(command, command.contains("tail -c +\"\$start\""))
         assertTrue(command, command.contains("head -c \$((s - start + 1))"))
         assertTrue(command, command.contains("'/home/u/.claude/projects/-work-sample_project/session-0001.jsonl'"))

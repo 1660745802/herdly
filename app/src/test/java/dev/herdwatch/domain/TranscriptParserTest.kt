@@ -27,6 +27,18 @@ class TranscriptParserTest {
     }
 
     @Test
+    fun `the slash-command preamble is not shown as something the person said`() {
+        // Claude Code writes a caveat-only row before every slash command. It is a note to the
+        // model; as a turn it read as a user bubble full of markup.
+        val log = buildString {
+            appendLine("""{"type":"user","timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","content":"<local-command-caveat>note to the model</local-command-caveat>"}}""")
+            appendLine("""{"type":"user","timestamp":"2026-01-01T00:00:01Z","message":{"role":"user","content":"<command-name>/model</command-name>\n<command-message>model</command-message>"}}""")
+        }
+        val turns = TranscriptParser.parse(log, "claude").turns
+        assertEquals(listOf("/model"), turns.map { it.text })
+    }
+
+    @Test
     fun `a tool call is summarised on one line with the tool it named`() {
         val tool = TranscriptParser.parse(slice, "pi").turns.first { it.kind == Turn.Kind.TOOL }
         assertEquals("ReportReader", tool.tool)
@@ -161,6 +173,5 @@ class TranscriptParserTest {
         val before = TranscriptParser.parse(lines.dropLast(2).joinToString("\n"), "pi").turns
         val after = TranscriptParser.parse(lines.joinToString("\n"), "pi").turns
         assertTrue("a longer log must not read as fewer turns", after.size >= before.size)
-        assertEquals(lines.size - 2, lines.dropLast(2).size)
     }
 }

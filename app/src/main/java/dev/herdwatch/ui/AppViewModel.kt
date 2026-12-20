@@ -566,6 +566,16 @@ class AppViewModel(
     private var pendingPaneViewport: Pair<Int, Int>? = null
     private var historyAutoRetries = 0
     private var transcriptJob: Job? = null
+    /**
+     * Which read owns `transcriptLoading`.
+     *
+     * The flag is what the follow tick checks before asking for the log again, so a read that ends
+     * without lowering it freezes the conversation for good: no new turns, no spinner, no error.
+     * A cancelled read (leaving the page, freezing the view, a newer read) used to leave it up. The
+     * counter lets a finished job lower the flag only while it is still the current read — a newer
+     * read has already raised it, and an older one must not put it down under it.
+     */
+    private var transcriptGeneration = 0
     private var pageGeneration = 0L
     private var readGeneration = 0L
     private val operations = OperationState()
@@ -1356,7 +1366,7 @@ class AppViewModel(
             // to the same agent must not merge into a later visit that happens to share the key.
             val openPage = ticket()
             if (openPage != null) viewModelScope.launch {
-                val loaded = withContext(Dispatchers.IO) { paneHistoryCache.load(agent.key) } ?: return@launch
+                val loaded = withContext(Dispatchers.IO) { paneHistoryCache.loadFromDisk(agent.key) } ?: return@launch
                 val page = ticket() ?: return@launch
                 if (page != openPage || page.agentKey != agent.key) return@launch
                 updateDetail(page) { cur ->
@@ -1498,8 +1508,7 @@ class AppViewModel(
      * conversation readable while the terminal is being read costs one more exec on the same
      * connection; a tick that finds it unreadable is skipped entirely.
      */
-    fun refreshPaneQuietly() {
-        val detail = _ui.value.detail
+    fun refreshPaneQuietly() {        val detail = _ui.value.detail
         val agent = detail.agent ?: return
         val streamLive = paneStream.value?.state?.value?.let { it.streaming && it.error == null } == true &&
             _paneTerminal.value?.error == null
@@ -1634,6 +1643,8 @@ class AppViewModel(
         val incremental = !force && previous != null && previous.failure == null &&
             previous.filePath.isNotBlank() && previous.fileBytes > 0
         updateDetail(page) { it.copy(transcriptLoading = true) }
+        transcriptGeneration++
+        val generation = transcriptGeneration
         val read = transcriptJob
         read?.cancel()
         // A coroutine whose parent was cancelled must not go on to publish: `cancel()` asks a
@@ -1641,6 +1652,7 @@ class AppViewModel(
         // the body ever observing the cancellation, and the update that followed then ran against a
         // page the reader had left. `isActive` is the question that answer actually needs.
         val job = viewModelScope.launch {
+          try {
             val result = try {
                 Result.success(
                     repository.readTranscript(
@@ -1670,12 +1682,15 @@ class AppViewModel(
                 val merged = when {
                     read == null || keepPrior -> prior
                     read.delta && prior != null && prior.filePath == read.filePath ->
-                        if (read.turns.isEmpty()) {
+                        // Append only a read that moved the cursor forward. A delta whose cursor
+                        // did not advance (a log that was rewritten, a capped line) is not new
+                        // output; appending it repeats turns already on screen forever.
+                        if (read.turns.isEmpty() || read.fileBytes <= prior.fileBytes) {
                             prior.copy(
                                 source = read.source,
                                 failure = null,
                                 filePath = read.filePath,
-                                fileBytes = read.fileBytes,
+                                fileBytes = maxOf(prior.fileBytes, read.fileBytes),
                             )
                         } else {
                             prior.copy(
@@ -1702,6 +1717,20 @@ class AppViewModel(
                     transcriptReadAt = if (result.isSuccess) System.currentTimeMillis() else it.transcriptReadAt,
                 )
             }
+            // A request for older history that had to wait for this read: serve it now.
+            if (transcriptMoreWanted) {
+                transcriptMoreWanted = false
+                if (result.isSuccess) viewModelScope.launch { loadMoreChat() }
+            }
+          } finally {
+            // Cancelled, timed out, or abandoned: this read is over, and the flag it raised must
+            // come down with it unless a newer read now owns the flag.
+            withContext(kotlinx.coroutines.NonCancellable) {
+                if (transcriptGeneration == generation && matches(page)) {
+                    updateDetail(page) { it.copy(transcriptLoading = false) }
+                }
+            }
+          }
         }
         transcriptJob = job
     }
@@ -1714,12 +1743,23 @@ class AppViewModel(
      * re-anchors on the item it was showing. A reading that came back whole means the reader has
      * reached the agent's first turn, and the page stops asking.
      */
+    /** A request for older history that arrived while a read was already running. */
+    private var transcriptMoreWanted = false
+
     fun loadMoreChat() {
         val detail = _ui.value.detail
-        if (detail.transcriptLoading || detail.transcriptEnded) return
+        if (detail.transcriptEnded) return
+        // The follow tick reads the log every second or so, so "at the top" usually arrives while
+        // one of those reads is in flight. Dropping the request there made scrolling up do nothing
+        // at all: the top is re-entered, but the list never moved, so nothing asked again.
+        if (detail.transcriptLoading) {
+            transcriptMoreWanted = true
+            return
+        }
         if (detail.transcript == null) return loadTranscript()
         val next = (detail.transcriptBytes * 2).coerceAtMost(MAX_TRANSCRIPT_BYTES)
         if (next == detail.transcriptBytes) return
+        transcriptMoreWanted = false
         updateDetail(ticket() ?: return) { it.copy(transcriptBytes = next) }
         loadTranscript(force = true)
     }

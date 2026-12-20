@@ -94,6 +94,7 @@
     <string name="agent_run">执行</string>
     <!-- Terminal layout on an agent pane: the text goes into the agent's own input box, so it is
          not a shell command and not a prompt either. -->
+    <string name="agent_reply_placeholder">回复这个 agent…</string>
     <string name="agent_pane_placeholder">在终端里输入…</string>
     <string name="agent_pane_send">发送</string>
     <string name="agent_menu_start_agent">在此分屏启动 agent</string>

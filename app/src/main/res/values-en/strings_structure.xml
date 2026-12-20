@@ -105,7 +105,8 @@
     <string name="structure_target_detail">Target: %1$s / %2$s / %3$s / %4$s (%5$s)\nDirectory: %6$s</string>
     <string name="structure_not_provided">not provided</string>
     <!-- %1$s: suggested free name -->
-    <string name="structure_duplicate_name">An agent with this name already exists on this host; try %1$s</string>
+    <string name="structure_duplicate_name">An agent or pane with this name already exists on this host; try %1$s</string>
+    <string name="structure_name_required">Give this agent a name</string>
     <string name="structure_unique_name_hint">Use a name that is unique on this host</string>
     <string name="structure_name_label">Name (unique in Herdr)</string>
     <string name="structure_resume_label">Resume last session</string>

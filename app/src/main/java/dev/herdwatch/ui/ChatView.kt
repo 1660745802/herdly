@@ -3,6 +3,15 @@ package dev.herdwatch.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,6 +33,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,6 +49,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
@@ -65,7 +76,9 @@ import dev.herdwatch.ui.design.DsColors
 import dev.herdwatch.ui.design.DsMono
 import dev.herdwatch.ui.design.DsRadius
 import dev.herdwatch.ui.design.DsSpace
+import dev.herdwatch.ui.design.DsTypography
 import dev.herdwatch.ui.design.LocalDs
+import kotlinx.coroutines.launch
 import dev.herdwatch.ui.design.NeoButton
 import dev.herdwatch.ui.design.NeoButtonTone
 import dev.herdwatch.ui.design.NeoEmptyState
@@ -140,27 +153,85 @@ internal fun ChatView(
     // the item heights do not, so `animateScrollToItem(last)` had nothing to measure against and
     // the list stayed at index 0.
     var settled by remember(transcript?.source) { mutableStateOf(false) }
+    // Whether the reader is riding the bottom of the conversation. It is updated only when a scroll
+    // settles, not by comparing "is the footer on screen" on every append: the appended turn pushed
+    // the footer out of view before the follow effect ran, so the list concluded the reader had
+    // scrolled away and stopped following for good.
+    var following by remember(transcript?.source) { mutableStateOf(true) }
+    // New turns arrived while the reader was further up: the chip says what the tap will show.
+    var unseen by remember(transcript?.source) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     val bottomIndex = visible.size
     LaunchedEffect(visible.size, state.layoutInfo.totalItemsCount) {
         if (!settled && state.layoutInfo.totalItemsCount > 0) {
             // The source-log footer is the last list item (index visible.size), not the last turn.
             // Landing on visible.lastIndex left the footer below the fold, so the conversation
             // opened a line short of the bottom on every entry.
-            state.scrollToItem(state.layoutInfo.totalItemsCount - 1)
+            // Land on the footer, and give the list a few frames to measure: on the first
+            // frame after a reading lands the items may not exist yet, and a single
+            // scrollToItem against an unmeasured list leaves it at the top. `settled` arms the
+            // "reader reached the top" request, so it must not be armed while the list is still
+            // being placed — that is what made opening a page ask for older history by itself.
+            repeat(4) { withFrameNanos { } }
+            landAtEnd(state, animate = false)
             settled = true
         }
     }
+    LaunchedEffect(state, settled) {
+        if (!settled) return@LaunchedEffect
+        var initial = true
+        snapshotFlow { state.isScrollInProgress }.collect { scrolling ->
+            // The first emission is the value at collection time, before the opening jump has been
+            // measured; it says nothing about where the reader is.
+            if (initial) {
+                initial = false
+                return@collect
+            }
+            if (!scrolling) {
+                val atEnd = !state.canScrollForward
+                following = atEnd
+                if (atEnd) unseen = false
+            }
+        }
+    }
+    var lastCount by remember(transcript?.source) { mutableIntStateOf(0) }
+    var lastNewest by remember(transcript?.source) { mutableStateOf<Turn?>(null) }
     // A live agent keeps appending. Follow only when the reader is already at the end: pulling a
     // reader back to the bottom while they are reading an earlier turn is the reason chat views get
-    // closed.
-    LaunchedEffect(visible.size) {
-        if (!settled) return@LaunchedEffect
-        val last = bottomIndex
-        val atEnd = state.layoutInfo.visibleItemsInfo.lastOrNull()?.index?.let {
-            it >= last
-        } ?: true
-        if (atEnd && visible.isNotEmpty()) {
-            state.animateScrollToItem((state.layoutInfo.totalItemsCount - 1).coerceAtLeast(last))
+    // closed. Loading older history or re-reading a wider window rebuilds the turns but ends with
+    // the same last turn, so that is not mistaken for new output. Keyed on the count alone: a reply
+    // growing in place must not restart and cancel the follow animation.
+    LaunchedEffect(turns.size) {
+        val newest = turns.lastOrNull()
+        val previous = lastNewest
+        val appended = previous != null && turns.size > lastCount && newest != null && newest != previous
+        lastCount = turns.size
+        lastNewest = newest
+        if (!settled || !appended) return@LaunchedEffect
+        // A list under the reader's finger is not following, whatever it was doing a moment ago:
+        // yanking it to the bottom mid-drag is the behaviour this chip exists to avoid.
+        if (!following || state.isScrollInProgress) {
+            unseen = true
+            return@LaunchedEffect
+        }
+        // Wait for the appended rows to be measured so the footer exists before scrolling to it.
+        var frames = 0
+        while (state.layoutInfo.totalItemsCount <= bottomIndex && frames < 8) {
+            withFrameNanos { }
+            frames++
+        }
+        landAtEnd(state, animate = true)
+    }
+    val jumpToBottom: () -> Unit = {
+        scope.launch {
+            following = true
+            unseen = false
+            var frames = 0
+            while (state.layoutInfo.totalItemsCount <= bottomIndex && frames < 8) {
+                withFrameNanos { }
+                frames++
+            }
+            landAtEnd(state, animate = true)
         }
     }
     // Reaching the top is the request for what is above it. `onLoadOlder` is guarded by the view
@@ -168,8 +239,11 @@ internal fun ChatView(
     LaunchedEffect(state, visible.size) {
         snapshotFlow {
             val info = state.layoutInfo
-            info.visibleItemsInfo.firstOrNull()?.index == 0 && info.visibleItemsInfo.isNotEmpty()
-        }.collect { atTop -> if (atTop && settled) onLoadOlder() }
+            val v = info.visibleItemsInfo
+            v.firstOrNull()?.index == 0 && v.isNotEmpty()
+        }.collect { atTop ->
+            if (atTop && settled) onLoadOlder()
+        }
     }
 
     Box(modifier.fillMaxSize()) {
@@ -177,7 +251,8 @@ internal fun ChatView(
             modifier = Modifier.fillMaxSize(),
             state = state,
             contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                start = DsSpace.l, end = DsSpace.l, top = DsSpace.m, bottom = DsSpace.xxl,
+                // Clear of the timestamp chip that floats at the end of the list.
+                start = DsSpace.l, end = DsSpace.l, top = DsSpace.m, bottom = DsSpace.xxl + 32.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(DsSpace.l),
         ) {
@@ -240,6 +315,82 @@ internal fun ChatView(
                     color = colors.textFaint,
                 )
             }
+        }
+
+        // Reading an earlier turn while the agent keeps writing: the terminal has always offered a
+        // way back down (and said when there was something new below); the chat view left the
+        // reader to scroll by hand and had no sign that anything had arrived.
+        // Bottom-start: the reading clock pill owns the bottom-end corner and the two collided on
+        // narrow screens when the chip carried "有新内容".
+        ChatBackToBottomChip(
+            visible = settled && (!following || unseen),
+            unseen = unseen,
+            onClick = jumpToBottom,
+            modifier = Modifier.align(Alignment.BottomStart).padding(start = DsSpace.l, bottom = DsSpace.s),
+        )
+    }
+}
+
+/**
+ * Lands the list on its footer.
+ *
+ * `scrollToItem(last)` is not the same thing: it aligns the item's top with the viewport's top,
+ * so the end of the list can stop several rows short and the reader is marked "following" while
+ * looking at the middle of the page. `scrollBy` is clamped to the content bounds, which is exactly
+ * "as far down as this list goes", whatever its length.
+ */
+private suspend fun landAtEnd(state: LazyListState, animate: Boolean) {
+    if (animate) {
+        val last = state.layoutInfo.totalItemsCount - 1
+        if (last >= 0) state.animateScrollToItem(last)
+    }
+    // The exact end, whatever the list's length: `scrollBy` is clamped to the content bounds.
+    state.scroll { scrollBy(1_000_000f) }
+}
+
+/** The chat-surface counterpart of the terminal's back-to-bottom chip. */
+@Composable
+private fun ChatBackToBottomChip(
+    visible: Boolean,
+    unseen: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalDs.current
+    AnimatedVisibility(
+        visible = visible,
+        modifier = modifier,
+        enter = fadeIn(),
+        exit = fadeOut(),
+    ) {
+        Row(
+            Modifier
+                .shadow(4.dp, RoundedCornerShape(DsRadius.pill))
+                .clip(RoundedCornerShape(DsRadius.pill))
+                .background(colors.baseRaised)
+                .border(1.dp, colors.rim.copy(alpha = 0.55f), RoundedCornerShape(DsRadius.pill))
+                .clickable(role = Role.Button, onClick = onClick)
+                .defaultMinSize(minHeight = 36.dp)
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(DsSpace.xs),
+        ) {
+            NeoIcon(
+                glyph = NeoGlyph.ArrowDownToLine,
+                modifier = Modifier.size(14.dp),
+                tint = colors.accent,
+                contentDescription = null,
+            )
+            Text(
+                text = if (unseen) {
+                    stringResource(R.string.agent_back_to_bottom_new)
+                } else {
+                    stringResource(R.string.agent_back_to_bottom)
+                },
+                style = DsTypography.caption,
+                color = colors.text,
+                maxLines = 1,
+            )
         }
     }
 }

@@ -483,9 +483,7 @@ class HerdRepository internal constructor(
                 }
                 Lease(hostId, generation, versions[hostId].orZero(), clients.getValue(hostId))
             }
-            try {
-                val result = block(lease.client)
-                // An accepted mutation keeps its result; its caller must not retry it.
+            try {                val result = block(lease.client)                // An accepted mutation keeps its result; its caller must not retry it.
                 if (!acceptedMutation) synchronized(gate) { check(current(lease)) { Str.get(R.string.repo_connection_stale) } }
                 result
             }

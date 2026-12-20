@@ -81,7 +81,10 @@ object TranscriptSource {
         }
         val deltaCheck = if (afterPath.isNotBlank() && afterBytes > 0) {
             "if [ \"${d}f\" = ${shellQuote(afterPath)} ] && [ \"${d}s\" -ge $afterBytes ]; then\n" +
-                "  mode=delta\n  start=${d}((afterBytes + 1))\n" +
+                // The offset is spliced in as a number: `$((afterBytes + 1))` reads a shell
+                // variable the script never sets, so it expanded to `start=1` and every poll
+                // re-read the head of the log instead of the bytes appended since the cursor.
+                "  mode=delta\n  start=${afterBytes + 1}\n" +
                 "elif [ \"${d}s\" -gt $maxBytes ]; then\n  start=${d}((s - $maxBytes + 1))\nfi"
         } else {
             "if [ \"${d}s\" -gt $maxBytes ]; then\n  start=${d}((s - $maxBytes + 1))\nfi"

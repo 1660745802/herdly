@@ -28,13 +28,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.contentDescription
@@ -1168,7 +1171,10 @@ fun StartAgentSheet(
         }
     }
     fun resumeArgsFor(target: String) = AgentSpec.of(target, specs)?.resumeArgs() ?: emptyList()
-    val usedNames = currentAgents.orEmpty().filter { it.hostId == host.host.id }.map { it.name }.toSet()
+    // Same uniqueness rule as NewTaskSheet: agent names and pane titles share one namespace on a
+    // host, so a name that matches an existing pane title is refused there too.
+    val usedNames = currentAgents.orEmpty().filter { it.hostId == host.host.id }.map { it.name }.toSet() +
+        host.structure.panes.map { it.title }
     // Same suggestion rule as NewTaskSheet: a second "claude" starts as claude-2, never as a
     // greyed-out dead end the user has to rename by hand.
     // Seeded from the host's real history, not from the initial kind: a machine that already runs
@@ -1202,6 +1208,23 @@ fun StartAgentSheet(
         kind = next
         name = suggestedAgentName(next, usedNames)
         if (resume) argsText = resumeArgsFor(next).joinToString("\n")
+    }
+    val canStart = (createsTarget || selectedPane != null) && name.isNotBlank() && !duplicateName
+    // IME Done and the primary button go through one guarded start.
+    val start: () -> Unit = start@{
+        if (name.isBlank() || duplicateName) return@start
+        val args = if (resume) argsText.lines().filter { it.isNotBlank() } else emptyList()
+        if (createsTarget) {
+            // No pane to hand over: the start builds its own tab, so there is nothing to look up
+            // and nothing to answer here. Returning early unless a pane was found (the old body)
+            // made the enabled button do nothing at all.
+            onStart("", kind, name.trim(), args)
+            return@start
+        }
+        val pane = host.structure.panes
+            .firstOrNull { it.id == paneId && it.isAvailableShell(host, currentAgents) }
+            ?: return@start
+        onStart(pane.id, kind, name.trim(), args)
     }
 
     NeoSheet(onDismissRequest = onDismiss) {
@@ -1295,15 +1318,23 @@ fun StartAgentSheet(
                 onValueChange = { name = it },
                 label = stringResource(R.string.structure_name_label),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { start() }),
                 modifier = Modifier.fillMaxWidth(),
             )
-            // NeoField 没有 isError 态：校验文案放在字段下方，错误时用 danger 色。
+            // NeoField 没有 isError 态：校验文案放在字段下方，错误时用 danger 色并播报。
             Text(
-                if (duplicateName) stringResource(R.string.structure_duplicate_name, suggestedAgentName(name.trim(), usedNames))
-                else stringResource(R.string.structure_unique_name_hint),
+                when {
+                    duplicateName -> stringResource(R.string.structure_duplicate_name, suggestedAgentName(name.trim(), usedNames))
+                    name.isBlank() -> stringResource(R.string.structure_name_required)
+                    else -> stringResource(R.string.structure_unique_name_hint)
+                },
                 style = DsTypography.caption,
                 color = if (invalidName) colors.danger else colors.textFaint,
-                modifier = Modifier.padding(top = DsSpace.xs),
+                modifier = Modifier
+                    .padding(top = DsSpace.xs)
+                    .then(
+                        if (invalidName) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier,
+                    ),
             )
             Spacer(Modifier.height(DsSpace.s))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1336,26 +1367,12 @@ fun StartAgentSheet(
             Spacer(Modifier.height(DsSpace.l))
             NeoButton(
                 label = stringResource(R.string.structure_start_named, name.ifBlank { kind }),
-                onClick = {
-                    if (name.isBlank() || duplicateName) return@NeoButton
-                    val args = if (resume) argsText.lines().filter { it.isNotBlank() } else emptyList()
-                    if (createsTarget) {
-                        // No pane to hand over: the start builds its own tab, so there is nothing to
-                        // look up and nothing to answer here. Returning early unless a pane was
-                        // found (the old body) made the enabled button do nothing at all.
-                        onStart("", kind, name.trim(), args)
-                        return@NeoButton
-                    }
-                    val pane = host.structure.panes
-                        .firstOrNull { it.id == paneId && it.isAvailableShell(host, currentAgents) }
-                        ?: return@NeoButton
-                    onStart(pane.id, kind, name.trim(), args)
-                },
+                onClick = start,
                 tone = NeoButtonTone.Primary,
                 // When this start creates its own tab, there is no pane to have picked: the tab
                 // is the target, and requiring one left the primary action disabled with no
                 // explanation — the sheet looked broken at exactly the moment it was meant to help.
-                enabled = (createsTarget || selectedPane != null) && name.isNotBlank() && !duplicateName,
+                enabled = canStart,
                 modifier = Modifier.fillMaxWidth(),
             )
         }

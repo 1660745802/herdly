@@ -3,6 +3,7 @@ package dev.herdwatch.ui
 import android.content.Context
 import android.widget.Toast
 import android.view.accessibility.AccessibilityManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -38,6 +39,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isShiftPressed
@@ -47,6 +50,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
@@ -373,6 +377,7 @@ fun AgentScreen(
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     val context = LocalContext.current
     val accessibility = remember(context) { context.getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager }
     var userPaused by rememberSaveable(agent.key) { mutableStateOf(initialPosition.paused) }
@@ -384,6 +389,18 @@ fun AgentScreen(
     }
     // Visible lines of the composer: the key bar yields height to a tall draft, never the reverse.
     var composerLines by remember { mutableIntStateOf(1) }
+    // A command picked from the sheet is meant to be finished, not sent as-is: put the cursor in
+    // the composer so the keyboard comes up with the draft already there.
+    val composerFocus = remember(agent.key) { FocusRequester() }
+    var focusComposerTick by remember(agent.key) { mutableIntStateOf(0) }
+    LaunchedEffect(focusComposerTick, view) {
+        if (focusComposerTick > 0 && view == AgentReading.CHAT) {
+            focusComposerTick = 0
+            // Let the composer attach (it only exists in the chat reading) before asking for focus.
+            repeat(2) { withFrameNanos { } }
+            runCatching { composerFocus.requestFocus() }
+        }
+    }
     // The invisible IME endpoint for a controlled pane. Held so a tap on the grid can focus it and
     // raise the keyboard, exactly as the SSH page does with its own bridge.
     var paneInputView by remember(agent.key) { mutableStateOf<TerminalInputView?>(null) }
@@ -514,6 +531,8 @@ fun AgentScreen(
         }
     }
     val findLine = if (findMatches.isEmpty()) -1 else findMatches[findAt.coerceIn(0, findMatches.lastIndex)]
+    // Back closes the find bar before it leaves the page, the same rule as the terminal page.
+    BackHandler(enabled = findOpen) { findOpen = false }
     // Follow is a row position, not a scroll intent: "at the bottom" means the last rows are on
     // screen, which stays true across a resize, the IME, or a snapshot that shrank. The grid reports
     // its own ceiling because only it knows the measured row height.
@@ -647,8 +666,7 @@ fun AgentScreen(
                 },
             )
             // Always poll the host screen: the page no longer paints the live VT snapshot, so a
-            // "healthy" stream must not suppress the authoritative pane.read updates.
-            if (!currentSending && !currentLoading && !currentPaused) latestRefresh()
+            // "healthy" stream must not suppress the authoritative pane.read updates.            if (!currentSending && !currentLoading && !currentPaused) latestRefresh()
         }
     }
 
@@ -1031,7 +1049,10 @@ fun AgentScreen(
         if (view == AgentReading.CHAT) {
             ChatView(
                 transcript = detail.transcript,
-                loading = detail.transcriptLoading,
+                // Only a reading that has never landed shows as "reading": the live poll turns the
+                // flag on for a moment every few seconds, and a spinner that flashes in and out
+                // beside the timestamp reads as a broken page rather than as a refresh.
+                loading = detail.transcriptLoading && detail.transcriptReadAt == 0L,
                 showThinking = showThinking,
                 // The reading's own time, from the detail state: it is stamped when the read lands,
                 // not when the page recomposes, so the pill does not tick without a new read.
@@ -1369,7 +1390,13 @@ fun AgentScreen(
                     // reader could type but not see what they typed. Collapsed, the card keeps the
                     // question and a way back to the options.
                     collapsed = typing,
-                    onExpand = { optionsOpen = true },
+                    // The collapsed card is the keyboard-up form; expanding means giving the
+                    // keyboard back so the full question and every option fit again. Opening the
+                    // screen-menu sheet here was the wrong door entirely.
+                    onExpand = {
+                        focusManager.clearFocus()
+                        keyboard?.hide()
+                    },
                     enabled = detail.canChoose,
                     blockedReason = detail.error ?: detail.operationNotice ?: when {
                         detail.truncated -> stringResource(R.string.agent_blocked_truncated)
@@ -1516,12 +1543,13 @@ fun AgentScreen(
                 detail.canVerifyOperation -> R.string.agent_send_blocked_verify
                 else -> R.string.agent_send_blocked_busy
             }
-            if (view == AgentReading.CHAT) Column(Modifier.fillMaxWidth()) {
             // Answering a queue used to mean back -> scroll -> hunt -> open, once per agent. The
             // page already knows who else is waiting; offer that one and nothing when nobody is.
             // The chip may only point at a page this screen is allowed to open. It used to be
             // drawn straight from the queue, so a page opened while its own read was still in
-            // flight could carry the previous agent's suggestion.
+            // flight could carry the previous agent's suggestion. It sits above both readings:
+            // someone still watching the terminal of a finished agent is exactly the person who
+            // wants the next waiting one.
             detail.nextAttention
                 ?.takeIf { detail.hostConnected && !detail.loading }
                 ?.let { next ->
@@ -1532,6 +1560,7 @@ fun AgentScreen(
                         modifier = Modifier.padding(start = DsSpace.m, bottom = DsSpace.xs),
                     )
                 }
+            if (view == AgentReading.CHAT) Column(Modifier.fillMaxWidth()) {
             if (sendHint != null) {
                 Text(
                     stringResource(sendHint),
@@ -1574,6 +1603,7 @@ fun AgentScreen(
                         ),
                         modifier = Modifier
                             .weight(1f)
+                            .focusRequester(composerFocus)
                             .heightIn(min = 48.dp)
                             .padding(vertical = DsSpace.m)
                             .semantics { contentDescription = replyDescription }
@@ -1605,7 +1635,9 @@ fun AgentScreen(
                                         // A shell pane takes a command; an agent pane takes text
                                         // for whatever prompt box its TUI is drawing.
                                         paneOnly -> R.string.agent_input_placeholder
-                                        else -> R.string.agent_pane_placeholder
+                                        // Chat reading: the text is a reply the agent reads, not
+                                        // characters typed into a pane.
+                                        else -> R.string.agent_reply_placeholder
                                     },
                                 ),
                                 style = DsTypography.body,
@@ -1706,6 +1738,7 @@ fun AgentScreen(
                 // The command lands in the chat composer; from the terminal reading, switch there
                 // so the reader can see and edit it instead of filling an invisible draft.
                 if (view == AgentReading.TERMINAL) onSelectReading(AgentReading.CHAT)
+                focusComposerTick++
             },
             onDismiss = { commandsOpen = false },
         )
@@ -1723,19 +1756,27 @@ fun AgentScreen(
     }
     if (renaming) {
         var value by remember(agent.key) { mutableStateOf(agent.name) }
+        val canRename = value.isNotBlank() && value.trim() != agent.name
+        val commitRename: () -> Unit = commit@{
+            if (!canRename) return@commit
+            onRename(value.trim())
+            renaming = false
+        }
         NeoDialog(
             onDismissRequest = { renaming = false },
             title = stringResource(R.string.agent_rename_title),
             confirmLabel = stringResource(R.string.common_save),
-            onConfirm = { onRename(value.trim()); renaming = false },
+            onConfirm = commitRename,
             dismissLabel = stringResource(R.string.common_cancel),
-            confirmEnabled = value.isNotBlank() && value.trim() != agent.name,
+            confirmEnabled = canRename,
         ) {
             NeoField(
                 value = value,
                 onValueChange = { value = it.take(40) },
                 label = stringResource(R.string.agent_rename_label),
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { commitRename() }),
                 modifier = Modifier.fillMaxWidth(),
             )
         }

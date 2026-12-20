@@ -23,6 +23,7 @@
 
     <string name="newtask_name_label">Agent 名称</string>
     <string name="newtask_duplicate_name">此主机上已有同名 agent 或分屏，请换一个名字</string>
+    <string name="newtask_name_required">请给这个 agent 起个名字</string>
     <string name="newtask_name_hint">使用主机内唯一的名称</string>
     <string name="newtask_resume_label">接着上次会话</string>
     <string name="newtask_resume_on_hint">使用下方续接参数；由 agent 查找历史会话</string>

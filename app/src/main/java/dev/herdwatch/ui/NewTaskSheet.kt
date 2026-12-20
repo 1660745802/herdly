@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.text.input.ImeAction
@@ -112,6 +113,14 @@ fun NewTaskSheet(
     fun applyResume(on: Boolean) {
         resume = on
         argsText = if (on) resumeArgs(kind).joinToString("\n") else ""
+    }
+    val canStart = validTarget && name.isNotBlank() && !duplicateName
+    // The keyboard's Done key and the primary button run the same guarded start, so the IME
+    // action does not submit a half-filled form or differ from what the button accepts.
+    val start: () -> Unit = start@{
+        val target = hosts.firstOrNull { it.host.id == hostId && it.conn is ConnState.Connected } ?: return@start
+        if (name.isBlank() || duplicateName || (workspaceId != null && target.structure.workspaces.none { it.id == workspaceId })) return@start
+        onStart(target.host.id, workspaceId, kind, name.trim(), if (resume) argsText.lines().filter { it.isNotBlank() } else emptyList())
     }
 
     // NeoSheet 用 ds().base 作底，和页面共用一块底盘（Material surface 不是这个颜色）。
@@ -231,13 +240,17 @@ fun NewTaskSheet(
             // NeoField 没有 isError/supportingText：支持文案放到字段下方，
             // 错误态用 danger 色 + liveRegion 播报，等价于 Material 的 error 语义。
             val nameError = duplicateName || name.isBlank()
-            val nameSupport = if (duplicateName) stringResource(R.string.newtask_duplicate_name)
-            else stringResource(R.string.newtask_name_hint)
+            val nameSupport = when {
+                duplicateName -> stringResource(R.string.newtask_duplicate_name)
+                name.isBlank() -> stringResource(R.string.newtask_name_required)
+                else -> stringResource(R.string.newtask_name_hint)
+            }
             NeoField(
                 value = name,
                 onValueChange = { name = it },
                 label = stringResource(R.string.newtask_name_label),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { start() }),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -283,13 +296,9 @@ fun NewTaskSheet(
             Spacer(Modifier.height(14.dp))
             NeoButton(
                 label = stringResource(R.string.newtask_start_action, name.trim().ifBlank { kind }),
-                onClick = {
-                    val target = hosts.firstOrNull { it.host.id == hostId && it.conn is ConnState.Connected } ?: return@NeoButton
-                    if (name.isBlank() || duplicateName || (workspaceId != null && target.structure.workspaces.none { it.id == workspaceId })) return@NeoButton
-                    onStart(target.host.id, workspaceId, kind, name.trim(), if (resume) argsText.lines().filter { it.isNotBlank() } else emptyList())
-                },
+                onClick = start,
                 tone = NeoButtonTone.Primary,
-                enabled = validTarget && name.isNotBlank() && !duplicateName,
+                enabled = canStart,
                 modifier = Modifier.fillMaxWidth(),
             )
         }

@@ -116,7 +116,14 @@ object TranscriptParser {
         val content = message["content"]
         val blocks = content as? JsonArray
         if (blocks == null) {
-            val plain = (content as? JsonPrimitive)?.contentOrNull()?.trim().orEmpty()
+            var plain = (content as? JsonPrimitive)?.contentOrNull()?.trim().orEmpty()
+            // The CLI's preamble for a slash command (`<local-command-caveat>...</local-command-caveat>`)
+            // is a note to the model, not words anyone typed: what follows it, if anything, is the
+            // message. A preamble with nothing after it produces no turn at all.
+            if (plain.startsWith("<local-command-caveat>")) {
+                plain = plain.substringAfter("</local-command-caveat>", "").trim()
+                if (plain.isEmpty()) return emptyList()
+            }
             // Command scaffolding (`<command-name>/model</command-name>`) is the CLI talking to
             // itself; it is shown as a one-line "ran /model" instead of a wall of markup.
             if (plain.isEmpty()) return emptyList()
