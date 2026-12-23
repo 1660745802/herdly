@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -29,10 +30,11 @@ FIXTURE = os.path.join(ROOT, "tools", "dev_shell_fixture.py")
 class ShellFixtureTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.ready = os.path.join(tempfile.mkdtemp(prefix="herdly_shell_"), "ready.json")
+        cls.tmpdir = tempfile.mkdtemp(prefix="herdly_shell_")
+        cls.ready = os.path.join(cls.tmpdir, "ready.json")
         cls.proc = subprocess.Popen(
             [sys.executable, FIXTURE, "--port", "0", "--ready-file", cls.ready]
-            + ["--key", os.path.join(os.path.dirname(cls.ready), "host_rsa")],
+            + ["--key", os.path.join(cls.tmpdir, "host_rsa")],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
@@ -53,6 +55,7 @@ class ShellFixtureTest(unittest.TestCase):
             cls.proc.wait(timeout=10)
         except subprocess.TimeoutExpired:  # pragma: no cover
             cls.proc.kill()
+        shutil.rmtree(cls.tmpdir, ignore_errors=True)
 
     def _shell(self):
         client = paramiko.SSHClient()
@@ -124,7 +127,10 @@ class ShellFixtureTest(unittest.TestCase):
             after = self._read(channel, b"$ ")
             self.assertIn(b"^C", after)
             channel.send("\x04")
-            self.assertTrue(channel.exit_status_ready() or channel.closed or True)
+            deadline = time.time() + 5
+            while time.time() < deadline and not (channel.exit_status_ready() or channel.closed):
+                time.sleep(0.05)
+            self.assertTrue(channel.exit_status_ready() or channel.closed)
         finally:
             channel.close()
             client.close()

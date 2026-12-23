@@ -112,6 +112,8 @@ class TerminalProblemTest {
         assertEquals(R.string.terminal_problem_auth_hint, terminalErrorHintRes(TerminalProblem.AUTH))
         assertEquals(R.string.terminal_problem_key_change_hint, terminalErrorHintRes(TerminalProblem.KEY_CHANGE))
         assertEquals(R.string.terminal_problem_challenge_hint, terminalErrorHintRes(TerminalProblem.CHALLENGE))
+        assertEquals(R.string.terminal_problem_exit_zero_hint, terminalErrorHintRes(TerminalProblem.EXITED, exitStatus = 0))
+        assertEquals(R.string.terminal_problem_exit_hint, terminalErrorHintRes(TerminalProblem.EXITED, exitStatus = 1))
         assertNull(terminalErrorHintRes(TerminalProblem.NETWORK))
         assertNull(terminalErrorHintRes(TerminalProblem.OTHER))
         assertNull(terminalErrorHintRes(null))

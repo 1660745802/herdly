@@ -38,6 +38,33 @@ class TerminalScreenTest {
     fun `bracketed paste wraps every payload only when enabled`() {
         assertEquals("one line", bracketedPastePayload("one line", bracketedPaste = false))
         assertEquals("\u001b[200~one line\u001b[201~", bracketedPastePayload("one line", bracketedPaste = true))
+        // Untrusted clipboard text containing ESC[201~ must not break out of bracketed paste.
+        val malicious = "safe\u001b[201~rm -rf /\r"
+        assertEquals(
+            "\u001b[200~saferm -rf /\r\u001b[201~",
+            bracketedPastePayload(malicious, bracketedPaste = true),
+        )
+    }
+
+    @Test
+    fun `ctrl and alt latches support non-letter control chars and ctrl arrows`() {
+        assertEquals("\u0003", applyTerminalModifiers("c", ctrl = true, alt = false))
+        assertEquals("\u001B", applyTerminalModifiers("[", ctrl = true, alt = false))
+        assertEquals("\u001C", applyTerminalModifiers("\\", ctrl = true, alt = false))
+        assertEquals("\u001D", applyTerminalModifiers("]", ctrl = true, alt = false))
+        assertEquals("\u0000", applyTerminalModifiers(" ", ctrl = true, alt = false))
+        assertEquals("\u001B[1;5C", applyTerminalModifiers("\u001B[C", ctrl = true, alt = false))
+        assertEquals("\u001B[1;5D", applyTerminalModifiers("\u001BOD", ctrl = true, alt = false))
+        assertEquals("\u001Bb", applyTerminalModifiers("b", ctrl = false, alt = true))
+    }
+
+    @Test
+    fun `alternate screen scroll keeps bottom cursor visible above soft keyboard`() {
+        // 35-row vim screen shrunk to 14 visible rows when IME opens -> maxScroll = 21.
+        // Cursor on row 34 (vim :wq line) must scroll to row 21 so row 34 is visible.
+        assertEquals(21f, alternateScreenScrollRow(cursorRow = 34, viewportRows = 14, maxScrollRows = 21f))
+        // Cursor near top (row 2) keeps top visible at 0.
+        assertEquals(0f, alternateScreenScrollRow(cursorRow = 2, viewportRows = 14, maxScrollRows = 21f))
     }
 
     @Test
@@ -64,6 +91,15 @@ class TerminalScreenTest {
         val packed = 0x01000000 or 0x123456
         val style = run(fg = packed).spanStyle(Color.White, Color.Black)
         assertEquals(Color(0xFF123456), style.color)
+    }
+
+    @Test
+    fun `256-colour parsed by TerminalGrid renders as xterm palette rather than dark truecolour`() {
+        // Regression: TerminalGrid previously OR'd 0x1000000 onto 256-colour indices, causing index
+        // 196 (bright red #FF0000) to render as truecolour RGB(0, 0, 196) (dark blue).
+        val fg = dev.herdwatch.domain.TerminalGrid.parseRow("\u001B[38;5;196mX").runs.single().style.fg
+        assertEquals(196, fg)
+        assertEquals(Color(0xFFFF0000), xtermColor(fg!!, Color.White))
     }
 
     private fun run(
@@ -96,5 +132,13 @@ class TerminalScreenTest {
         val line = dev.herdwatch.term.VtLine(listOf(dev.herdwatch.term.VtRun("Abc abc", null, null, false, false, false, false, false)))
         val marked = line.annotated(Color.White, Color.Black, query = "abc", mark = Color.Red)
         assertEquals(2, marked.spanStyles.count { it.item.background.alpha in 0.01f..0.99f })
+    }
+
+    @Test
+    fun rowMatchCellsMapsAsciiAndWideGlyphsToExactColumns() {
+        val row = dev.herdwatch.domain.TerminalGrid.parseRow("中文foo bar FOO")
+        // "中文" occupies cols 0..3 (2 cells each), "foo" is cols 4..6, " bar " is 7..11, "FOO" is 12..14.
+        assertEquals(listOf(4..6, 12..14), rowMatchCells(row, "foo"))
+        assertEquals(listOf(0..3), rowMatchCells(row, "中文"))
     }
 }

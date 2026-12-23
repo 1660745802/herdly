@@ -1,5 +1,8 @@
 package dev.herdwatch.domain
 
+import dev.herdwatch.R
+import dev.herdwatch.i18n.Str
+
 /**
  * Slash commands, per agent.
  *
@@ -113,47 +116,47 @@ internal fun discoverCommands(snapshot: String, limit: Int = 40): List<AgentComm
  * visible in the composer before anything happens.
  */
 internal fun replySnippets(): List<AgentCommand> = listOf(
-    AgentCommand("继续", "让它接着说下去"),
-    AgentCommand("y", "同意"),
-    AgentCommand("n", "拒绝"),
-    AgentCommand("1", "选第一个选项"),
-    AgentCommand("2", "选第二个选项"),
+    AgentCommand(Str.get(R.string.agent_reply_continue_text), Str.get(R.string.agent_reply_continue_purpose)),
+    AgentCommand("y", Str.get(R.string.agent_reply_yes_purpose)),
+    AgentCommand("n", Str.get(R.string.agent_reply_no_purpose)),
+    AgentCommand("1", Str.get(R.string.agent_reply_first_purpose)),
+    AgentCommand("2", Str.get(R.string.agent_reply_second_purpose)),
 )
 
 internal fun curatedCommands(cli: AgentCli): List<AgentCommand> = when (cli) {
     AgentCli.CLAUDE -> listOf(
-        AgentCommand("/help", "列出这个版本支持的命令"),
-        AgentCommand("/model", "切换模型"),
-        AgentCommand("/compact", "压缩上下文"),
-        AgentCommand("/clear", "清空当前对话"),
-        AgentCommand("/status", "查看会话状态"),
+        AgentCommand("/help", Str.get(R.string.agent_cmd_help_purpose)),
+        AgentCommand("/model", Str.get(R.string.agent_cmd_model_purpose)),
+        AgentCommand("/compact", Str.get(R.string.agent_cmd_compact_purpose)),
+        AgentCommand("/clear", Str.get(R.string.agent_cmd_clear_purpose)),
+        AgentCommand("/status", Str.get(R.string.agent_cmd_status_purpose)),
     )
 
     AgentCli.CODEX -> listOf(
-        AgentCommand("/help", "列出这个版本支持的命令"),
-        AgentCommand("/model", "切换模型"),
-        AgentCommand("/approvals", "调整审批策略"),
-        AgentCommand("/new", "开始新会话"),
+        AgentCommand("/help", Str.get(R.string.agent_cmd_help_purpose)),
+        AgentCommand("/model", Str.get(R.string.agent_cmd_model_purpose)),
+        AgentCommand("/approvals", Str.get(R.string.agent_cmd_approvals_purpose)),
+        AgentCommand("/new", Str.get(R.string.agent_cmd_new_purpose)),
     )
 
     AgentCli.PI -> listOf(
-        AgentCommand("/help", "列出这个版本支持的命令"),
-        AgentCommand("/model", "切换模型"),
-        AgentCommand("/clear", "清空当前对话"),
+        AgentCommand("/help", Str.get(R.string.agent_cmd_help_purpose)),
+        AgentCommand("/model", Str.get(R.string.agent_cmd_model_purpose)),
+        AgentCommand("/clear", Str.get(R.string.agent_cmd_clear_purpose)),
     )
 
     AgentCli.OPENCODE -> listOf(
-        AgentCommand("/help", "列出这个版本支持的命令"),
-        AgentCommand("/model", "切换模型"),
-        AgentCommand("/new", "开始新会话"),
-        AgentCommand("/undo", "撤销上一步"),
+        AgentCommand("/help", Str.get(R.string.agent_cmd_help_purpose)),
+        AgentCommand("/model", Str.get(R.string.agent_cmd_model_purpose)),
+        AgentCommand("/new", Str.get(R.string.agent_cmd_new_purpose)),
+        AgentCommand("/undo", Str.get(R.string.agent_cmd_undo_purpose)),
     )
 
     AgentCli.GEMINI -> listOf(
-        AgentCommand("/help", "列出这个版本支持的命令"),
-        AgentCommand("/model", "切换模型"),
-        AgentCommand("/clear", "清空当前对话"),
-        AgentCommand("/stats", "查看本次会话统计"),
+        AgentCommand("/help", Str.get(R.string.agent_cmd_help_purpose)),
+        AgentCommand("/model", Str.get(R.string.agent_cmd_model_purpose)),
+        AgentCommand("/clear", Str.get(R.string.agent_cmd_clear_purpose)),
+        AgentCommand("/stats", Str.get(R.string.agent_cmd_stats_purpose)),
     )
 
     // Unknown CLI: show nothing rather than somebody else's commands.

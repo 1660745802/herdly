@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="hosts_title">机器</string>
     <plurals name="hosts_subtitle_count">
         <item quantity="other">%1$d 台机器 · %2$d 台已连接</item>
@@ -8,7 +8,6 @@
         <item quantity="one">%1$d/%2$d 台在线</item>
         <item quantity="other">%1$d/%2$d 台在线</item>
     </plurals>
-    <string name="hosts_usage_security">使用与安全</string>
     <string name="hosts_empty_title">添加第一台机器</string>
     <string name="hosts_empty_body">只需要 SSH 可达。终端随时可用；连接会话只是额外能力，需要主机上能运行 herdr remote-api-bridge。</string>
     <string name="hosts_empty_action">添加机器</string>
@@ -34,7 +33,8 @@
     </plurals>
     <string name="hosts_connecting_ellipsis">连接中…</string>
     <string name="hosts_failed_reason">%1$s</string>
-    <string name="hosts_bridge_absent">SSH 可用 · 没有 Herdr 桥接</string>
+    <string name="hosts_pure_ssh_mode">纯 SSH 模式 · 可直接打开终端</string>
+    <string name="hosts_recheck_herdr">检测 Herdr</string>
     <string name="hosts_last_sync">最后成功同步：%1$s</string>
     <string name="hosts_failure_hint">检查网络与 SSH 凭据；若 SSH 正常，检查主机上的 Herdr 命令。</string>
     <string name="hosts_menu_edit">编辑连接</string>
@@ -67,7 +67,7 @@
     <string name="hosts_key_first_trust">核对无误，信任并连接</string>
     <string name="hosts_route_primary">经主地址 %1$s</string>
     <string name="hosts_route_fallback">经备用地址 %1$s</string>
-    <string name="hosts_bridge_check_hint">在主机上确认：herdr remote-api-bridge --check</string>
+    <string name="hosts_bridge_check_hint" tools:ignore="TypographyDashes">在主机上确认：herdr remote-api-bridge --check</string>
     <string name="hosts_tmux_hint">想让它活过系统回收后台：在主机上开 tmux，把 agent 跑在里面；重连后 tmux attach 就能接回原来的屏幕。</string>
     <string name="hosts_end_title">结束 %1$s 的会话？</string>
     <string name="hosts_end_body">这会断开 SSH，终端里正在运行的前台程序会随之结束。</string>

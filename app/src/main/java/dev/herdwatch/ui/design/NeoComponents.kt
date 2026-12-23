@@ -45,16 +45,22 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.PopupProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -284,7 +290,7 @@ fun NeoSegmented(
 ) {
     val colors = ds()
     if (options.isEmpty()) return
-    var trackWidth by remember { mutableStateOf(0) }
+    var trackWidth by remember { mutableIntStateOf(0) }
     // GraphicsLayer translates in pixels, layout sizes in dp: keep both, never mix the units.
     val density = LocalDensity.current
     val segmentPx = trackWidth.toFloat() / options.size
@@ -582,6 +588,8 @@ fun NeoKey(
     wide: Boolean = false,
     stretch: Boolean = false,
     active: Boolean = false,
+    enabled: Boolean = true,
+    repeatable: Boolean = false,
     /**
      * Draw for a dark panel instead of the page surface.
      *
@@ -596,8 +604,20 @@ fun NeoKey(
     val haptics = LocalHapticFeedback.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val latestPress by rememberUpdatedState(onPress)
+    val latestEnabled by rememberUpdatedState(enabled)
+    LaunchedEffect(pressed, repeatable, enabled) {
+        if (!pressed || !repeatable || !enabled) return@LaunchedEffect
+        delay(360L)
+        var repeats = 0
+        while (latestEnabled && repeats++ < 40) {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            latestPress()
+            delay(65L)
+        }
+    }
     val sink by animateFloatAsState(
-        targetValue = if (pressed || active) 1f else 0f,
+        targetValue = if ((pressed && enabled) || active) 1f else 0f,
         animationSpec = tween(motionMillis(DsMotion.press)),
         label = "keySink",
     )
@@ -624,21 +644,27 @@ fun NeoKey(
                 },
             )
             .clip(RoundedCornerShape(DsRadius.key))
-            .clickable(interactionSource = interaction, indication = null, role = Role.Button) {
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+            ) {
                 // Same tick as the SSH key bar: one key shape, one feel, on both pages.
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onPress()
             },
         contentAlignment = Alignment.Center,
     ) {
+        val baseInk = when {
+            active -> term.accent
+            dark -> term.text
+            else -> colors.text
+        }
         Text(
             label,
             style = DsTypography.monoStrong.copy(fontSize = DsTypography.micro.fontSize),
-            color = when {
-                active -> term.accent
-                dark -> term.text
-                else -> colors.text
-            },
+            color = if (enabled) baseInk else baseInk.copy(alpha = 0.38f),
             maxLines = 1,
         )
     }
@@ -1141,6 +1167,7 @@ fun NeoSheet(
     onDismissRequest: () -> Unit,
     modifier: Modifier = Modifier,
     skipPartiallyExpanded: Boolean = true,
+    secure: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = ds()
@@ -1148,6 +1175,9 @@ fun NeoSheet(
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = sheetState,
+        properties = ModalBottomSheetProperties(
+            securePolicy = if (secure) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit,
+        ),
         containerColor = colors.base,
         contentColor = colors.text,
         scrimColor = Color.Black.copy(alpha = 0.32f),

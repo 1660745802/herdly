@@ -1,6 +1,7 @@
 package dev.herdwatch.data
 
 import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -159,5 +160,44 @@ class UpdateCheckerTest {
         val result = checker.check()
         assertTrue(result is UpdateChecker.Result.Failed)
         assertEquals("rate limited", (result as UpdateChecker.Result.Failed).reason)
+    }
+
+    @Test(expected = CancellationException::class)
+    fun `cancellation propagates out of update check`() = runBlocking {
+        val checker = UpdateChecker(
+            currentVersion = "0.2.6",
+            fetch = { throw CancellationException("cancelled") },
+            fetchTag = { error("must not fall back on cancellation") },
+            apkExists = { false },
+        )
+        checker.check()
+        Unit
+    }
+
+    @Test
+    fun `trusted update url allows github https download hosts`() {
+        requireTrustedUpdateUrl("https://github.com/1660745802/herdly/releases/download/v0.3.3/Herdly-0.3.3.apk")
+        requireTrustedUpdateUrl("https://objects.githubusercontent.com/github-production-release-asset/123")
+        requireTrustedUpdateUrl("https://release-assets.githubusercontent.com/github-production-release-asset/123")
+    }
+
+    @Test
+    fun `trusted update url rejects http and off-origin hosts`() {
+        val bad = listOf(
+            "http://github.com/1660745802/herdly/releases/download/v0.3.3/Herdly-0.3.3.apk",
+            "https://evil.example.com/Herdly-0.3.3.apk",
+            "https://github.com.evil.example/Herdly-0.3.3.apk",
+            "file:///tmp/Herdly.apk",
+            "not a url",
+        )
+        for (url in bad) {
+            var threw = false
+            try {
+                requireTrustedUpdateUrl(url)
+            } catch (_: IOException) {
+                threw = true
+            }
+            assertTrue("expected rejection for $url", threw)
+        }
     }
 }

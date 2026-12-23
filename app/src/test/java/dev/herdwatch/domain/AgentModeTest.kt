@@ -2,6 +2,7 @@ package dev.herdwatch.domain
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -58,5 +59,13 @@ class AgentModeTest {
         assertNull(detectAgentMode(emptyList()))
         assertNull(detectAgentMode(listOf("", "   ", "\t")))
         assertNull(detectAgentMode(listOf("demo@fixture:~$ ls")))
+    }
+
+    @Test
+    fun `truecolour ansi escapes on the mode line do not hide bypass permissions`() {
+        // Real Claude Code footers carry 24-bit SGR escapes that push raw string length past 80.
+        val styled = "\u001B[38;2;255;107;107m\u001B[1m⏵⏵ \u001B[38;2;255;139;134mbypass permissions on\u001B[0m \u001B[38;2;154;163;178m(shift+tab to cycle)\u001B[0m"
+        assertTrue(styled.length > 80)
+        assertEquals(AgentMode.BYPASS, detectAgentMode(listOf(styled)))
     }
 }

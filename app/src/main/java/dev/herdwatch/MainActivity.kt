@@ -20,6 +20,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import dev.herdwatch.data.LanguageMode
@@ -105,9 +106,13 @@ class MainActivity : ComponentActivity() {
             // in place (see configChanges), so Compose needs an explicit signal to re-read every
             // stringResource. Keying the whole tree on it is cheaper and calmer than a recreate.
             var localeRevision by remember { mutableIntStateOf(0) }
+            var appliedLanguage by remember { mutableStateOf(preferences.language) }
             LaunchedEffect(preferences.language) {
                 applyLanguage(preferences.language)
-                localeRevision++
+                if (preferences.language != appliedLanguage) {
+                    appliedLanguage = preferences.language
+                    localeRevision++
+                }
             }
             val systemDark = isSystemInDarkTheme()
             val dark = when (preferences.theme) {

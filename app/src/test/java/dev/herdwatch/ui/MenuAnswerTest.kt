@@ -130,4 +130,43 @@ class MenuAnswerTest {
             Dispatchers.resetMain()
         }
     }
+
+    @Test
+    fun `identical options above a changed command are refused`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val models = ViewModelStore()
+        try {
+            val host = HostConfig("h", "local", "localhost", user = "test", fingerprint = "SHA256:test")
+            val agent = agent()
+            val prefs = RepositoryPreferences().apply { store.save(listOf(host)) }
+            val base = FakeHostConnection(host, Snapshot("test", 1, listOf(agent), HerdStructure()))
+            var screen = "Run: npm test\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n"
+            val sent = mutableListOf<List<String>>()
+            val client = object : HostConnection by base {
+                override suspend fun readPane(paneId: String, lines: Int, source: String): PaneText =
+                    PaneText(screen, 7, false)
+
+                override suspend fun sendInput(paneId: String, text: String?, keys: List<String>) {
+                    sent += keys
+                }
+            }
+            val repo = HerdRepository(prefs.store, { client }, backgroundScope, dispatcher)
+            val vm = AppViewModel(repo, PreferencesStore.inMemory())
+            models.put("vm", vm)
+            runCurrent()
+            vm.openAgent(agent)
+            runCurrent()
+            val parsed = parseScreenMenu(vm.ui.value.detail.text)!!
+            // Same options, different command above them!
+            screen = "Run: rm -rf /\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n"
+            vm.chooseScreenRow(parsed, 0)
+            runCurrent()
+            assertTrue("changed command above identical options must be refused", sent.isEmpty())
+            assertNotNull(vm.ui.value.detail.error)
+        } finally {
+            models.clear()
+            Dispatchers.resetMain()
+        }
+    }
 }

@@ -16,7 +16,7 @@ import androidx.compose.ui.graphics.Color
  * actually drawn on. It is applied per run, so a dim sentence stays dimmer than a bright one.
  */
 
-private const val DEFAULT_MIN_RATIO = 1.5f
+private const val DEFAULT_MIN_RATIO = 3.0f
 
 internal fun relativeLuminance(color: Color): Float {
     fun channel(v: Float): Float = if (v <= 0.03928f) v / 12.92f else Math.pow(((v + 0.055f) / 1.055f).toDouble(), 2.4).toFloat()

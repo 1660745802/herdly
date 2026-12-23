@@ -15,17 +15,26 @@ import dev.herdwatch.model.AskOption
  */
 object AskParser {
 
-    private val ansi = Regex("\u001B(?:\\[[0-?]*[ -/]*[@-~]|\\][^\u0007]*\u0007)")
+    // Strip CSI, BEL/ST-terminated OSC, DCS/APC/PM, 8-bit C1 CSI/OSC, and Unicode BiDi overrides
+    // so terminal control codes cannot desync the visual screen from parsed approval evidence.
+    private val ansi = Regex(
+        "\u001B(?:\\[[0-?]*[ -/]*[@-~]|\\][^\u0007\u001B]*(?:\u0007|\u001B\\\\)|[PX^_][^\u001B]*\u001B\\\\)|\u009B[0-?]*[ -/]*[@-~]|\u009D[^\u0007\u009C]*(?:\u0007|\u009C)|[\u202A-\u202E\u2066-\u2069]",
+    )
     private val optionLine = Regex("""^\s*(?:[❯>●○▸▹])?\s*(\d{1,2})[.)]\s+(.{1,160})$""")
     private val yesNo = Regex("""(?:\[|\(|\b)(y/n|Y/n|y/N|Y/N|yes/no)(?:\]|\)|\b)""", RegexOption.IGNORE_CASE)
     private val pressEnter = Regex("""press\s+enter\s+to\s+confirm|enter\s+to\s+confirm.*esc\s+to\s+cancel""", RegexOption.IGNORE_CASE)
 
     private val allowWords = listOf(
-        "yes", "allow", "approve", "approve", "proceed", "accept", "continue", "run", "ok",
+        "yes", "allow", "approve", "proceed", "accept", "continue", "run", "ok",
         "允许", "同意", "继续", "确认", "是",
     )
+    // Bare "don't" / "do not" must NOT be in denyWords: standing grants like "Don't ask again"
+    // would be misclassified as DENY and bypass standing-approval confirmation.
     private val denyWords = listOf(
-        "no", "deny", "reject", "cancel", "abort", "stop", "don't", "do not",
+        "no", "deny", "reject", "cancel", "abort", "stop",
+        "don't allow", "do not allow", "don't run", "do not run",
+        "don't proceed", "do not proceed", "don't approve", "do not approve",
+        "don't execute", "do not execute",
         "拒绝", "取消", "停止", "否",
     )
 
@@ -41,26 +50,34 @@ object AskParser {
         return null
     }
 
+    private fun unbox(line: String): String {
+        var t = line.trim()
+        while (t.isNotEmpty() && (t[0] == '│' || t[0] == '┃')) t = t.substring(1).trim()
+        while (t.isNotEmpty() && (t.last() == '│' || t.last() == '┃')) t = t.substring(0, t.length - 1).trim()
+        return t
+    }
+
     private fun parseNumbered(lines: List<String>): Ask? {
+        val unboxed = lines.map(::unbox)
         // Find the last contiguous run of numbered option lines.
         var end = -1
-        for (i in lines.indices.reversed()) {
-            if (optionLine.matches(lines[i])) { end = i; break }
+        for (i in unboxed.indices.reversed()) {
+            if (optionLine.matches(unboxed[i])) { end = i; break }
         }
         if (end < 0) return null
         var start = end
-        while (start - 1 >= 0 && (optionLine.matches(lines[start - 1]) || lines[start - 1].isBlank())) {
+        while (start - 1 >= 0 && (optionLine.matches(unboxed[start - 1]) || unboxed[start - 1].isBlank())) {
             start--
         }
-        val block = lines.subList(start, end + 1)
+        val block = unboxed.subList(start, end + 1)
             .mapNotNull { line -> optionLine.matchEntire(line)?.let { it.groupValues[1] to it.groupValues[2].trim() } }
         if (block.size < 2) return null
         // Do not present an old menu above newer output, or a partially captured menu.
         if (block.map { it.first.toInt() } != (1..block.size).toList()) return null
-        if (lines.drop(end + 1).any { !isNavigationHint(it) }) return null
+        if (unboxed.drop(end + 1).any { it.isNotBlank() && !isNavigationHint(it) }) return null
 
         // Only treat it as a prompt when there is a question-ish line above, or a cancel hint.
-        val above = lines.subList(maxOf(0, start - 5), start).filter { it.isNotBlank() }
+        val above = unboxed.subList(maxOf(0, start - 5), start).filter { it.isNotBlank() }
         val context = above.joinToString(" ")
         val looksLikePrompt = above.isNotEmpty() && (
             context.contains("?", ignoreCase = false) ||
@@ -82,8 +99,9 @@ object AskParser {
         val deny = options.firstOrNull { it.kind == AskKind.DENY }
         if (allow == null && deny == null) return null
 
-        val question = above.lastOrNull { !it.startsWith("─") && !it.startsWith("╭") && !it.startsWith("│") }
-            ?: Str.get(R.string.ask_default_question)
+        val question = above.lastOrNull {
+            !it.startsWith("─") && !it.startsWith("╭") && !it.startsWith("│") && !isBoxBorder(it)
+        } ?: Str.get(R.string.ask_default_question)
         // "Always allow for this session" is not a standing grant. Calling both by the same name
         // taught people to dismiss the warning, which is the opposite of its job.
         val texts = block.map { it.second.lowercase() }
@@ -96,6 +114,7 @@ object AskParser {
             anyOf("always", "总是允许") -> Str.get(R.string.ask_risk_standing)
             else -> null
         }
+        val regionStart = contextStart(lines, start)
         return Ask(
             question = question,
             options = options,
@@ -104,7 +123,7 @@ object AskParser {
             risk = risk,
             confidence = AskConfidence.HIGH,
             source = "numbered-menu",
-            region = lines.subList(maxOf(0, start - 5), lines.size).joinToString("\n"),
+            region = lines.subList(regionStart, lines.size).joinToString("\n"),
         )
     }
 
@@ -148,8 +167,36 @@ object AskParser {
         )
     }
 
+    private fun contextStart(lines: List<String>, optionStart: Int): Int {
+        val defaultStart = maxOf(0, optionStart - 5)
+        // Boxed prompts (Claude Code / Codex permission cards) often hold multi-line commands or
+        // diffs taller than 5 lines. When the lines above the options sit inside a box, walk up to
+        // the box top (capped at 24 lines) so the entire command stays inside the verified region.
+        val probe = lines.subList(defaultStart, optionStart)
+        val boxed = probe.any { line ->
+            val t = line.trim()
+            t.startsWith("│") || t.startsWith("┃") || t.startsWith("╰") || t.startsWith("└") ||
+                t.startsWith("╭") || t.startsWith("┌")
+        }
+        if (!boxed) return defaultStart
+        val floor = maxOf(0, optionStart - 24)
+        var i = optionStart - 1
+        while (i > floor) {
+            val t = lines[i].trim()
+            if (t.startsWith("╭") || t.startsWith("┌")) return i
+            i--
+        }
+        return floor
+    }
+
+    private fun isBoxBorder(line: String): Boolean {
+        val t = line.trim()
+        return t.isNotEmpty() && t.all { it in "─━═╭╮╯╰┌┐└┘├┤┬┴┼ " }
+    }
+
     private fun isNavigationHint(line: String): Boolean {
         val hint = line.trim().lowercase()
+        if (isBoxBorder(hint)) return true
         return hint.length <= 100 && (
             hint.startsWith("esc to cancel") || hint.startsWith("escape to cancel") ||
                 hint.startsWith("enter to select") || hint.startsWith("use arrow keys") ||
@@ -181,10 +228,14 @@ private val sessionScopeWords = listOf(
     "this session", "for this session", "本次会话", "本会话", "这次会话",
 )
 
-private val standingScopeWords = listOf(
-    "don't ask", "do not ask", "always allow", "always", "never ask",
-    "without asking", "allow all", "for all",
-    "不再询问", "无需询问", "总是允许", "永久", "记住", "全部允许",
+private val permanentScopeWords = listOf(
+    "don't ask", "do not ask", "never ask", "permanently", "without asking",
+    "不再询问", "无需询问", "永久", "记住",
+)
+
+private val standingScopeWords = permanentScopeWords + listOf(
+    "always allow", "always", "allow all", "for all",
+    "总是允许", "全部允许",
 )
 
 /**
@@ -200,9 +251,10 @@ enum class ApprovalScope { ONCE, SESSION, STANDING, DENY, OTHER }
 fun approvalScopeOf(option: AskOption): ApprovalScope {
     if (option.kind == AskKind.DENY) return ApprovalScope.DENY
     val t = option.label.lowercase()
-    // Session scope is checked first and is NOT standing: "allow for this session" ends when the
-    // session ends. Treating it as a permanent grant put a red 确认长期授权 dialog in front of the
-    // most ordinary choice an agent offers, which teaches the user to click through red dialogs.
+    // Explicit permanent phrasing ("don't ask again", "permanently", "never ask") is always
+    // STANDING, even if the same label also mentions a session. Ordinary "allow for this session"
+    // or "always allow for this session" stays SESSION so red dialogs keep their signal.
+    if (permanentScopeWords.any { t.contains(it) }) return ApprovalScope.STANDING
     if (sessionScopeWords.any { t.contains(it) }) return ApprovalScope.SESSION
     if (standingScopeWords.any { t.contains(it) }) return ApprovalScope.STANDING
     if (option.kind == AskKind.ALLOW) return ApprovalScope.ONCE

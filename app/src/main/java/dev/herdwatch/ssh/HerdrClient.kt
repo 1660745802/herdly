@@ -34,7 +34,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
-import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicLong
 import dev.herdwatch.R
@@ -79,9 +78,6 @@ class HerdrClient internal constructor(
     override var fingerprint: String? = null
         private set
 
-    @Volatile
-    private var lastSeenType: String? = null
-
     /**
      * The session a handshake is currently building, if any.
      *
@@ -104,21 +100,21 @@ class HerdrClient internal constructor(
 
     override val isConnected: Boolean get() = !closed && session?.isConnected == true
 
-    override suspend fun connect() = mutex.withLock {        blockingIo {
+    override suspend fun connect() = mutex.withLock {
+        blockingIo {
             check(!closed) { Str.get(R.string.ssh_client_closed) }
             if (session?.isConnected == true) return@blockingIo
             val pinned = config.fingerprint?.takeIf { it.isNotBlank() }
-            // Strict checking always runs inside the handshake. With no pin the repository still
-            // rejects the key after recording it, so the bridge connection asks for confirmation
-            // exactly like the interactive shell does — credentials never leave before that.
-            lastSeenFingerprint = null
-            lastSeenType = null
+            // Keep per-attempt observed host key local so a cancelled handshake still unwinding on
+            // IO can never overwrite the fingerprint state of a newer attempt.
+            var attemptFingerprint: String? = null
+            var attemptKeyType: String? = null
             val jsch = JSch()
             jsch.hostKeyRepository = object : HostKeyRepository {
                 override fun check(host: String, key: ByteArray): Int {
-                    val observed = fingerprintOf(key)
-                    lastSeenFingerprint = observed
-                    lastSeenType = keyAlgorithm(key)
+                    val observed = sshKeyFingerprint(key)
+                    attemptFingerprint = observed
+                    attemptKeyType = keyAlgorithm(key)
                     return if (pinned != null && observed == pinned) {
                         HostKeyRepository.OK
                     } else {
@@ -135,13 +131,14 @@ class HerdrClient internal constructor(
             when (config.authType) {
                 AuthType.PASSWORD -> Unit
                 AuthType.KEY -> {
+                    val keyBytes = config.secret.replace("\r\n", "\n").toByteArray()
                     val pass = config.passphrase.takeIf { it.isNotBlank() }?.toByteArray()
-                    jsch.addIdentity(
-                        "herdwatch-key",
-                        config.secret.replace("\r\n", "\n").toByteArray(),
-                        null,
-                        pass,
-                    )
+                    try {
+                        jsch.addIdentity("herdwatch-key", keyBytes, null, pass)
+                    } finally {
+                        keyBytes.fill(0)
+                        pass?.fill(0)
+                    }
                 }
             }
             // One host, up to two addresses. The fallback is for the same machine reached
@@ -150,19 +147,20 @@ class HerdrClient internal constructor(
             var lastFailure: Exception? = null
             for ((index, endpoint) in config.endpoints.withIndex()) {
                 val moreAddresses = index < config.endpoints.lastIndex
-                lastSeenFingerprint = null
-                lastSeenType = null
+                attemptFingerprint = null
+                attemptKeyType = null
                 val s = jsch.getSession(config.user, endpoint.host, endpoint.port)
                 // These are session settings, not JSch process-global settings. Multiple hosts may
                 // have different authentication policies and connect concurrently.
                 s.setConfig("PreferredAuthentications", if (config.authType == AuthType.PASSWORD) "password,keyboard-interactive" else "publickey")
                 s.serverAliveInterval = 30_000
                 s.serverAliveCountMax = 3
-                s.setConfig("StrictHostKeyChecking", "yes")
-                // Same preference as the interactive shell: without it JSch picks an ECDSA key while
-                // OpenSSH shows the admin an Ed25519 one, so the two fingerprints never match.
-                s.setConfig("server_host_key", HOST_KEY_ALGORITHMS)
-                if (config.authType == AuthType.PASSWORD) s.setPassword(config.secret)
+                applyStrongSshAlgorithms(s)
+                if (config.authType == AuthType.PASSWORD) {
+                    s.setConfig("MaxAuthTries", "1")
+                    s.setPassword(config.secret)
+                    s.userInfo = passwordUserInfo(config.secret)
+                }
                 s.timeout = TIMEOUT_MS
                 // Publish the connecting session too, so backgrounding/cancellation can abort
                 // a handshake instead of waiting for the socket timeout.
@@ -174,16 +172,16 @@ class HerdrClient internal constructor(
                 try {
                     s.connect(HANDSHAKE_TIMEOUT_MS)
                 } catch (e: Exception) {
-                    pendingHandshake = null
-                    s.disconnect()
+                    if (pendingHandshake === s) pendingHandshake = null
+                    runCatching { s.disconnect() }
                     // A mismatch is reported only when the host-key callback actually observed a
                     // different key. Auth, DNS, timeout and transport errors retain their type.
-                    val observed = lastSeenFingerprint
+                    val observed = attemptFingerprint
                     if (pinned != null && observed != null && observed != pinned) {
                         throw HostKeyMismatchException(pinned, observed)
                     }
                     if (pinned == null && observed != null) {
-                        throw UnknownHostKeyException(observed, lastSeenType)
+                        throw UnknownHostKeyException(observed, attemptKeyType)
                     }
                     // Reaching this point means the address did not answer at all. Another
                     // address may still work; an authentication failure cannot be fixed this way
@@ -193,17 +191,17 @@ class HerdrClient internal constructor(
                     throw e
                 }
                 if (closed) {
-                    s.disconnect()
+                    runCatching { s.disconnect() }
                     throw IllegalStateException(Str.get(R.string.ssh_client_closed))
                 }
                 val actual = fingerprintOf(s)
                 if (pinned != null && pinned != actual) {
-                    s.disconnect()
+                    runCatching { s.disconnect() }
                     throw HostKeyMismatchException(pinned, actual)
                 }
                 fingerprint = actual
                 activeAddress = endpoint.toString()
-                pendingHandshake = null
+                if (pendingHandshake === s) pendingHandshake = null
                 return@blockingIo
             }
             // Unreachable: the loop either returned on success or rethrew on the last address.
@@ -427,7 +425,7 @@ class HerdrClient internal constructor(
         }
         try {
             channel.setCommand(bridgeCommand())
-            val stderr = ByteArrayOutputStream()
+            val stderr = CappedErrorSink()
             channel.setErrStream(stderr)
             // Feed stdin before connect: with no input stream JSch sends EOF
             // immediately, which makes the bridge exit before it sees our request.
@@ -436,7 +434,7 @@ class HerdrClient internal constructor(
             val reader = channel.inputStream.bufferedReader(Charsets.UTF_8)
             var attempts = 0
             while (attempts++ < 20) {
-                val line = reader.readLine() ?: break
+                val line = readBoundedLine(reader, MAX_RPC_LINE_CHARS) ?: break
                 if (!line.trimStart().startsWith("{")) continue
                 val obj = runCatching { Json.parseToJsonElement(line).jsonObject }.getOrNull() ?: continue
                 if (obj["id"]?.jsonPrimitive?.content != id) continue
@@ -447,7 +445,7 @@ class HerdrClient internal constructor(
                 Str.get(
                     R.string.ssh_bridge_no_reply,
                     config.label,
-                    stderr.toString("UTF-8").trim().take(300),
+                    stderr.text().take(300),
                 ),
             )
         } catch (failure: Throwable) {
@@ -471,7 +469,8 @@ class HerdrClient internal constructor(
      * Output is capped: a session log can be hundreds of megabytes, and a page that asks for "the
      * last screenful" must not pull the whole file through a phone's radio to show it.
      */
-    override suspend fun execCaptured(command: String, maxBytes: Int, capTail: Boolean): String {        val attempt = InFlightRequest()
+    override suspend fun execCaptured(command: String, maxBytes: Int, capTail: Boolean): String {
+        val attempt = InFlightRequest()
         return requestIo(attempt) {
             val s = session?.takeIf { !closed && it.isConnected }
                 ?: throw IllegalStateException(Str.get(R.string.ssh_not_connected, config.label))
@@ -489,7 +488,7 @@ class HerdrClient internal constructor(
                     if (capTail) "bash -lc ${shellQuote("tail -c $maxBytes -- " + shellQuote(command))}"
                     else "bash -lc ${shellQuote(command)}",
                 )
-                channel.setErrStream(ByteArrayOutputStream())
+                channel.setErrStream(CappedErrorSink(limit = 0))
                 channel.setInputStream(null)
                 channel.connect(12_000)
                 // A read is a conversation, not a socket: if the host stops answering mid-command the
@@ -499,18 +498,11 @@ class HerdrClient internal constructor(
                 // moving and never says why.
                 val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
                 val finished = java.util.concurrent.atomic.AtomicBoolean(false)
-                val watchdog = Thread {
-                    try {
-                        Thread.sleep(EXEC_READ_TIMEOUT_MS)
-                    } catch (_: InterruptedException) {
-                        return@Thread
-                    }
+                val watchdog = SshCloser.scheduleWatchdog(EXEC_READ_TIMEOUT_MS) {
                     if (!finished.get() && timedOut.compareAndSet(false, true)) {
-                        runCatching { channel.disconnect() }
+                        SshCloser.closeAsync { channel.disconnect() }
                     }
                 }
-                watchdog.isDaemon = true
-                watchdog.start()
                 val out = ByteArrayOutputStream()
                 try {
                     channel.inputStream.use { input ->
@@ -526,7 +518,7 @@ class HerdrClient internal constructor(
                     throw e
                 } finally {
                     finished.set(true)
-                    watchdog.interrupt()
+                    watchdog.cancel(false)
                 }
                 // A disconnect can also read as a clean end of stream. A timeout is never a clean
                 // end: reporting the partial output as "the conversation" would be a silent lie.
@@ -593,7 +585,7 @@ class HerdrClient internal constructor(
                 channel.also { channel = null }
             }
             if (live != null) {
-                Thread { runCatching { live.disconnect() } }.apply { isDaemon = true }.start()
+                SshCloser.closeAsync { live.disconnect() }
             }
         }
     }
@@ -616,7 +608,7 @@ class HerdrClient internal constructor(
         }
         // Same reason as InFlightRequest.abandon: a host that stopped reading would block this write
         // forever, and `close()` is called from cancellation handlers that must return.
-        if (old != null) Thread { runCatching { old.disconnect() } }.apply { isDaemon = true }.start()
+        if (old != null) SshCloser.closeAsync { old.disconnect() }
     }
 
     /** Cancel an in-flight handshake by disconnecting its session. No retry is performed. */
@@ -634,24 +626,15 @@ class HerdrClient internal constructor(
     /** Aborts only a handshake in flight; never touches a session that is already working. */
     private fun abortHandshake() {
         val pending = pendingHandshake.also { pendingHandshake = null } ?: return
-        Thread { runCatching { pending.disconnect() } }.apply { isDaemon = true }.start()
+        SshCloser.closeAsync { pending.disconnect() }
     }
 
     private fun fingerprintOf(s: Session): String {
         val encoded = s.hostKey?.key ?: error(Str.get(R.string.ssh_no_host_key))
-        return fingerprintOf(Base64.getDecoder().decode(encoded))
-    }
-
-    private fun fingerprintOf(key: ByteArray): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(key)
-        val b64 = Base64.getEncoder().withoutPadding().encodeToString(digest)
-        return "SHA256:$b64"
+        return sshKeyFingerprint(Base64.getDecoder().decode(encoded))
     }
 
     private fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
-
-    @Volatile
-    private var lastSeenFingerprint: String? = null
 
     companion object {
         private const val TIMEOUT_MS = 15_000
@@ -664,6 +647,8 @@ class HerdrClient internal constructor(
          * and far below "the page is frozen and nobody knows".
          */
         private const val EXEC_READ_TIMEOUT_MS = 20_000L
+        /** Upper bound on one JSON-RPC response line so a broken/malicious peer cannot OOM the app. */
+        private const val MAX_RPC_LINE_CHARS = 16 * 1024 * 1024
 
         /**
          * Per-address TCP connect plus SSH handshake budget.

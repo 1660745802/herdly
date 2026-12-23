@@ -110,6 +110,12 @@ object TerminalGrid {
 
         while (index < line.length) {
             val ch = line[index]
+            if (ch == '\u001B' && index + 1 < line.length && line[index + 1] == ']') {
+                // Skip OSC sequences (e.g. OSC 8 hyperlinks, window titles) cleanly.
+                val end = oscEnd(line, index)
+                index = if (end < 0) line.length else end
+                continue
+            }
             if (ch == '\u001B' && index + 1 < line.length && line[index + 1] == '[') {
                 val end = sgrEnd(line, index)
                 if (end < 0) {
@@ -205,11 +211,23 @@ object TerminalGrid {
 
     private val VERTICAL_GLYPHS: Set<Char> = setOf('│', '┃', '║', '|', '╎', '┆', '┇')
 
+    /** Returns index immediately after an OSC terminator (BEL or ST `ESC \`), or -1 if unterminated. */
+    private fun oscEnd(s: String, start: Int): Int {
+        var i = start + 2
+        while (i < s.length) {
+            val c = s[i]
+            if (c == '\u0007') return i + 1
+            if (c == '\u001B' && i + 1 < s.length && s[i + 1] == '\\') return i + 2
+            i++
+        }
+        return -1
+    }
+
     private fun sgrEnd(s: String, start: Int): Int {
         var i = start + 2
         while (i < s.length) {
             val c = s[i]
-            if (c in '@'..'~') return if (c == 'm') i else i
+            if (c in '@'..'~') return i
             i++
         }
         return -1
@@ -229,11 +247,17 @@ object TerminalGrid {
         var current = style
         var i = 0
         while (i < parts.size) {
+            val raw = parts[i]
+            if (':' in raw) {
+                current = applyColonSgr(current, raw)
+                i++
+                continue
+            }
             // A component that is not a number is skipped, index and all. `continue` inside this
             // `when` subject used to return to the loop head without advancing `i`, which spun
             // forever on the first malformed sequence a program emitted; the increment is hoisted
             // out of the subject so no branch can forget it.
-            val code = parts[i].toIntOrNull()
+            val code = raw.toIntOrNull()
             if (code == null) {
                 i++
                 continue
@@ -269,13 +293,45 @@ object TerminalGrid {
         return current
     }
 
+    /** Parses colon-delimited SGR subparameters (`4:3`, `4:0`, `38:5:n`, `38:2::r:g:b`, `48:...`). */
+    private fun applyColonSgr(style: CellStyle, token: String): CellStyle {
+        val subs = token.split(':')
+        val code = subs.firstOrNull()?.toIntOrNull() ?: return style
+        return when (code) {
+            4 -> {
+                val variant = subs.getOrNull(1)?.toIntOrNull() ?: 0
+                style.copy(underline = variant > 0)
+            }
+            38, 48 -> {
+                val mode = subs.getOrNull(1)?.toIntOrNull() ?: return style
+                val colour = when (mode) {
+                    5 -> subs.getOrNull(2)?.toIntOrNull()?.let { it and 0xFF }
+                    2 -> {
+                        val off = if (subs.size >= 6) 3 else 2
+                        val r = subs.getOrNull(off)?.toIntOrNull()
+                        val g = subs.getOrNull(off + 1)?.toIntOrNull()
+                        val b = subs.getOrNull(off + 2)?.toIntOrNull()
+                        if (r != null && g != null && b != null) {
+                            0x1000000 or (r.coerceIn(0, 255) shl 16) or
+                                (g.coerceIn(0, 255) shl 8) or b.coerceIn(0, 255)
+                        } else null
+                    }
+                    else -> null
+                } ?: return style
+                if (code == 38) style.copy(fg = colour) else style.copy(bg = colour)
+            }
+            else -> style
+        }
+    }
+
     /** Reads `38;5;n` / `38;2;r;g;b`, returning the next part index to read. */
     private fun extendedColour(parts: List<String>, at: Int): Pair<Int, Int?> {
         val mode = parts.getOrNull(at + 1)?.toIntOrNull() ?: return at + 1 to null
         return when (mode) {
             5 -> {
                 val n = parts.getOrNull(at + 2)?.toIntOrNull() ?: return at + 1 to null
-                (at + 3) to (0x1000000 or (n and 0xFF))
+                // 256-colour palette index lives in 0..255; only 24-bit truecolour sets 0x1000000.
+                (at + 3) to (n and 0xFF)
             }
             2 -> {
                 val r = parts.getOrNull(at + 2)?.toIntOrNull() ?: return at + 1 to null
@@ -288,42 +344,8 @@ object TerminalGrid {
         }
     }
 
-    /**
-     * Cell width of one code point, mirroring the live renderer's heuristic.
-     *
-     * Kept identical to `terminalCellWidth` in TerminalDump so a row measured here and a row
-     * measured there cannot disagree about how wide the grid is.
-     */
-    fun cellWidth(cp: Int): Int {
-        if (cp <= 0 || cp < 0x20 || cp in 0x7F..0x9F) return 0
-        if (cp in 0x200B..0x200F || cp == 0x2060 || cp == 0xFEFF) return 0
-        if (cp in 0xFE00..0xFE0F || cp in 0x1F3FB..0x1F3FF) return 0
-        when (Character.getType(cp)) {
-            Character.NON_SPACING_MARK.toInt(),
-            Character.ENCLOSING_MARK.toInt(),
-            Character.COMBINING_SPACING_MARK.toInt(),
-            -> return 0
-        }
-        return when (cp) {
-            in 0x1100..0x115F -> 2
-            in 0x2E80..0x303E -> 2
-            in 0x3041..0x33FF -> 2
-            in 0x3400..0x4DBF -> 2
-            in 0x4E00..0x9FFF -> 2
-            in 0xA000..0xA4CF -> 2
-            in 0xA960..0xA97F -> 2
-            in 0xAC00..0xD7A3 -> 2
-            in 0xF900..0xFAFF -> 2
-            in 0xFE10..0xFE19 -> 2
-            in 0xFE30..0xFE6F -> 2
-            in 0xFF00..0xFF60 -> 2
-            in 0xFFE0..0xFFE6 -> 2
-            in 0x2600..0x27BF -> 2
-            in 0x1F300..0x1FAFF -> 2
-            in 0x20000..0x3FFFD -> 2
-            else -> 1
-        }
-    }
+    /** Single source of truth for terminal cell width, shared with [dev.herdwatch.term.VtScreen]. */
+    fun cellWidth(cp: Int): Int = dev.herdwatch.term.VtScreen.charWidth(cp)
 /**
  * Re-lays prose rows to a width, leaving figures alone.
  *

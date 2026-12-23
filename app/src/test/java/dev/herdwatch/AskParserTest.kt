@@ -145,4 +145,42 @@ class AskParserTest {
         assertEquals(ApprovalScope.STANDING, approvalScopeOf(option("是，以后不再询问", AskKind.ALLOW)))
         assertEquals(ApprovalScope.SESSION, approvalScopeOf(option("是，本次会话内允许", AskKind.ALLOW)))
     }
+
+    @Test
+    fun `bare dont ask again option is standing grant, never misclassified as deny`() {
+        val screen = """
+            Do you want to proceed?
+            1. Allow once
+            2. Don't ask again for this command
+            3. Deny
+        """.trimIndent()
+        val ask = AskParser.parse(screen)!!
+        val second = ask.options[1]
+        assertTrue("Don't ask again must not be DENY", second.kind != AskKind.DENY)
+        assertEquals(ApprovalScope.STANDING, approvalScopeOf(second))
+        assertTrue(requiresStandingConfirmation(second))
+        // Explicit permanent wording overrides session wording.
+        val hybrid = AskOption("Permanently allow for this session and all future", listOf("2"), AskKind.ALLOW)
+        assertEquals(ApprovalScope.STANDING, approvalScopeOf(hybrid))
+    }
+
+    @Test
+    fun `boxed multiline command taller than five lines stays inside verified region`() {
+        val box = """
+            ╭──────────────────────────────────────────────╮
+            │ Bash command                                 │
+            │   rm -rf /tmp/old-build                      │
+            │   echo line 2                                │
+            │   echo line 3                                │
+            │   echo line 4                                │
+            │   echo line 5                                │
+            │   echo line 6                                │
+            │ Do you want to proceed?                      │
+            │ 1. Yes                                       │
+            │ 2. No                                        │
+            ╰──────────────────────────────────────────────╯
+        """.trimIndent()
+        val ask = AskParser.parse(box)!!
+        assertTrue("top command line must stay inside Ask.region", ask.region.contains("rm -rf /tmp/old-build"))
+    }
 }

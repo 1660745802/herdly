@@ -6,9 +6,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import dev.herdwatch.model.AgentStatus
@@ -76,8 +83,21 @@ val LocalMotion = staticCompositionLocalOf { MotionTokens() }
 val LocalReducedMotion = staticCompositionLocalOf { false }
 
 @Composable
-private fun rememberReducedMotion(): Boolean = remember {
-    runCatching { !ValueAnimator.areAnimatorsEnabled() }.getOrDefault(false)
+private fun rememberReducedMotion(): Boolean {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var reduced by remember {
+        mutableStateOf(runCatching { !ValueAnimator.areAnimatorsEnabled() }.getOrDefault(false))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                reduced = runCatching { !ValueAnimator.areAnimatorsEnabled() }.getOrDefault(false)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    return reduced
 }
 
 val LocalTerminalTokens = staticCompositionLocalOf {
@@ -104,13 +124,13 @@ val LocalGlassTokens = staticCompositionLocalOf {
     )
 }
 
-/** Status colours of the light chassis. */
+/** Status colours of the light chassis (all >= 5.5:1 WCAG AA contrast on base & raised surfaces). */
 val LightStatusPalette = StatusPalette(
-    waiting = Color(0xFFC2410C),
-    working = Color(0xFFA16207),
+    waiting = Color(0xFFA83608),
+    working = Color(0xFF7C4B03),
     review = Color(0xFF1F6650),
-    idle = Color(0xFF626773),
-    unknown = Color(0xFF626773),
+    idle = Color(0xFF545965),
+    unknown = Color(0xFF545965),
     waitingWash = Color(0xFFFBEFE7),
     danger = Color(0xFFA9322F),
 )
@@ -298,9 +318,8 @@ fun connStatusColor(state: ConnState): Color {
     return when (state) {
         is ConnState.Connected -> d.ok
         ConnState.Connecting -> d.warn
-        // A missing bridge leaves the SSH terminal usable, so it is a warning about one feature,
-        // not a broken machine.
-        is ConnState.Failed -> if (state.kind == dev.herdwatch.model.FailureKind.BRIDGE) d.warn else d.danger
+        // A missing bridge degrades calmly to pure SSH mode rather than an error state.
+        is ConnState.Failed -> if (state.kind == dev.herdwatch.model.FailureKind.BRIDGE) d.accent else d.danger
         ConnState.Idle -> d.textFaint
     }
 }

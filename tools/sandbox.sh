@@ -21,7 +21,13 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # adb comes from PATH; set ADB= to point at another one.
 ADB="${ADB:-adb}"
-PY="${PYTHON:-python}"
+if [ -n "${PYTHON:-}" ]; then
+    PY="$PYTHON"
+elif [ -x "$ROOT/.venv/bin/python" ]; then
+    PY="$ROOT/.venv/bin/python"
+else
+    PY="python3"
+fi
 OUT="${OUT:-${TMPDIR:-/tmp}/herdly-sandbox}"
 PKG_PROD="dev.herdwatch"
 PKG_TEST="dev.herdwatch.uxtest"
@@ -88,7 +94,7 @@ cmd_down() {
         kill "$(cat "$PIDFILE")" 2>/dev/null || true
         rm -f "$PIDFILE"
     fi
-    "$ADB" reverse --remove-all >/dev/null 2>&1 || true
+    "$ADB" reverse --remove "tcp:$PORT" >/dev/null 2>&1 || true
     echo "== done (the real app was never started by this script)"
 }
 

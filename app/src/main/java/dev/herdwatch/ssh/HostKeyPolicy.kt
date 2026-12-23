@@ -1,5 +1,14 @@
 package dev.herdwatch.ssh
 
+import com.jcraft.jsch.Session
+import java.security.MessageDigest
+import java.util.Base64
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
 /**
  * Host-key algorithm preference shared by the bridge client and the interactive shell.
  *
@@ -14,6 +23,59 @@ package dev.herdwatch.ssh
 internal const val HOST_KEY_ALGORITHMS: String =
     "ssh-ed25519,rsa-sha2-512,rsa-sha2-256," +
         "ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521"
+
+/** Prefer AEAD ciphers (GCM / ChaCha20) over CTR, keeping CTR for legacy OpenSSH/Paramiko servers. */
+internal const val SSH_CIPHERS: String =
+    "aes256-gcm@openssh.com,aes128-gcm@openssh.com,chacha20-poly1305@openssh.com," +
+        "aes256-ctr,aes128-ctr"
+
+/** Prefer SHA-2 EtM MACs; exclude SHA-1 `hmac-sha1*` algorithms. */
+internal const val SSH_MACS: String =
+    "hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com," +
+        "hmac-sha2-512,hmac-sha2-256"
+
+/** Applies unified strong host-key, cipher, MAC and pubkey preferences to a JSch session. */
+internal fun applyStrongSshAlgorithms(session: Session) {
+    session.setConfig("StrictHostKeyChecking", "yes")
+    session.setConfig("server_host_key", HOST_KEY_ALGORITHMS)
+    session.setConfig("PubkeyAcceptedAlgorithms", HOST_KEY_ALGORITHMS)
+    session.setConfig("cipher.s2c", SSH_CIPHERS)
+    session.setConfig("cipher.c2s", SSH_CIPHERS)
+    session.setConfig("mac.s2c", SSH_MACS)
+    session.setConfig("mac.c2s", SSH_MACS)
+}
+
+/** Single SHA-256 fingerprint implementation matching `ssh-keygen -lf`, shared by all SSH clients. */
+internal fun sshKeyFingerprint(key: ByteArray): String =
+    "SHA256:" + Base64.getEncoder().withoutPadding()
+        .encodeToString(MessageDigest.getInstance("SHA-256").digest(key))
+
+/**
+ * Bounded background pools for non-blocking SSH teardown and exec watchdogs.
+ *
+ * JSch `disconnect()` writes to the socket and can block indefinitely if the peer stopped reading.
+ * Running teardowns on a small daemon pool prevents main-thread ANRs and unbounded raw-thread
+ * creation on flaky mobile links.
+ */
+internal object SshCloser {
+    private val closeCount = AtomicInteger(0)
+    private val closePool = Executors.newFixedThreadPool(
+        4,
+        ThreadFactory { task ->
+            Thread(task, "herdly-ssh-close-${closeCount.incrementAndGet()}").apply { isDaemon = true }
+        },
+    )
+    private val watchdogPool = Executors.newSingleThreadScheduledExecutor { task ->
+        Thread(task, "herdly-ssh-watchdog").apply { isDaemon = true }
+    }
+
+    fun closeAsync(action: () -> Unit) {
+        closePool.execute { runCatching(action) }
+    }
+
+    fun scheduleWatchdog(delayMillis: Long, action: () -> Unit): ScheduledFuture<*> =
+        watchdogPool.schedule({ runCatching(action) }, delayMillis, TimeUnit.MILLISECONDS)
+}
 
 /**
  * True when the attempt never got an answer from the address: refused, unreachable, timed out or

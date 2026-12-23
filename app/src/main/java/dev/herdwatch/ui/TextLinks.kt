@@ -47,10 +47,17 @@ private fun trimUnbalancedClosers(url: String): String {
 }
 
 /**
- * Opens a detected link in whatever the phone uses for browsing. A link that cannot be opened must
- * not take the page down with it, so the launch failure is swallowed.
+ * Opens a detected http(s) link in whatever the phone uses for browsing. Restricts to web schemes
+ * and [android.content.Intent.CATEGORY_BROWSABLE] so arbitrary intent URIs from remote terminal
+ * output can never invoke internal or privileged Android components.
  */
 internal fun openLink(context: android.content.Context, url: String) {
-    val view = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
+    val uri = runCatching { android.net.Uri.parse(url) }.getOrNull() ?: return
+    val scheme = uri.scheme?.lowercase()
+    if (scheme != "http" && scheme != "https") return
+    val view = android.content.Intent(android.content.Intent.ACTION_VIEW, uri).apply {
+        addCategory(android.content.Intent.CATEGORY_BROWSABLE)
+        if (context !is android.app.Activity) addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
     runCatching { context.startActivity(view) }
 }

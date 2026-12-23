@@ -238,7 +238,7 @@ internal class TerminalInputView(context: Context) : View(context) {
                 if (rest.isNotEmpty()) {
                     val payload = terminalInputPayload(rest)
                     val wrap = bracketedPaste() && (rest.contains('\n') || rest.contains('\r'))
-                    emit(if (wrap) "\u001b[200~$payload\u001b[201~" else payload)
+                    emit(bracketedPastePayload(payload, wrap))
                     markCommitted(rest)
                 }
                 return true
@@ -252,7 +252,7 @@ internal class TerminalInputView(context: Context) : View(context) {
             // Multi-line paste goes out wrapped in ESC[200~ .. ESC[201~ when the remote asked
             // for it (DECSET 2004), exactly like our own paste menu item.
             val wrap = bracketedPaste() && (value.contains('\n') || value.contains('\r'))
-            emit(if (wrap) "\u001b[200~$payload\u001b[201~" else payload)
+            emit(bracketedPastePayload(payload, wrap))
             markCommitted(value)
             return true
         }
@@ -282,29 +282,16 @@ internal class TerminalInputView(context: Context) : View(context) {
             //     engine settles), erase the removed tail with DEL and send the new tail. Treating a
             //     rewrite as "wait for the commit" silently dropped those characters, which is how
             //     `herdr --version` reached the shell as `herd -verson`.
-            if (value.isEmpty()) {
-                streamedComposition = ""
-            } else if (value.all { it.code < 0x80 }) {
-                val previous = streamedComposition
-                var common = 0
-                val limit = minOf(previous.length, value.length)
-                while (common < limit && previous[common] == value[common]) common += 1
-                val removed = previous.length - common
-                if (removed > 0) {
-                    emit("".repeat(removed))
-                    markDeleted(removed)
-                }
-                val added = value.substring(common)
-                if (added.isNotEmpty()) {
-                    emit(added)
-                    markCommitted(added)
-                }
-                streamedComposition = value
-            } else {
-                // Non-ASCII composition is the IME choosing a character, not spelling one out:
-                // nothing goes out until it commits the whole word.
-                streamedComposition = ""
+            val delta = streamedCompositionDelta(streamedComposition, value)
+            if (delta.eraseCount > 0) {
+                emit("\u007f".repeat(delta.eraseCount))
+                markDeleted(delta.eraseCount)
             }
+            if (delta.append.isNotEmpty()) {
+                emit(delta.append)
+                markCommitted(delta.append)
+            }
+            streamedComposition = delta.nextStreamed
             return true
         }
 
@@ -354,17 +341,7 @@ internal class TerminalInputView(context: Context) : View(context) {
             // the cursor (getTextAfterCursor reports nothing), so units the IME claims beyond it
             // cannot be verified and must not be replayed blindly per UTF-16 unit — that is what
             // split surrogate pairs into half-character deletes.
-            val delAfter = afterUnits
-                ?.let { units ->
-                    val known = line.utf16ToCodePoints(line.length, units, forward = true)
-                    // Anything the IME counts beyond our shadow cannot be inspected. Assume one
-                    // unit per character there: dropping the request entirely made forward delete
-                    // silently do nothing on keyboards that use it, and replaying it per unit is
-                    // what split emoji into half-character deletes.
-                    val unseen = (units - line.length).coerceAtLeast(0)
-                    known + unseen
-                }
-                ?: afterPoints
+            val delAfter = afterUnits?.let { forwardDeleteCodePoints(afterShadow = "", units = it) } ?: afterPoints
             if (delBefore > 0) emit("\u007f".repeat(delBefore))
             if (delAfter > 0) emit("\u001b[3~".repeat(delAfter))
             // (0, 0) is defined as deleting nothing. Keyboards may issue it while synchronizing, and
@@ -544,6 +521,53 @@ internal fun terminalKeySequence(event: KeyEvent, applicationCursorKeys: Boolean
     }
     val text = String(Character.toChars(unicode))
     return if (event.isAltPressed) "\u001b$text" else text
+}
+
+/**
+ * Computes what PTY bytes to emit when an IME updates its composing text.
+ *
+ * Pure ASCII compositions are streamed live so typing shell commands on a Chinese IME feels
+ * immediate. When the composition clears or turns non-ASCII (e.g. pinyin `"ni"` -> `"你"`), any
+ * previously streamed ASCII bytes are erased with DEL so they are never left behind before the
+ * eventual CJK commit.
+ */
+internal data class StreamedCompositionDelta(
+    val eraseCount: Int,
+    val append: String,
+    val nextStreamed: String,
+)
+
+internal fun streamedCompositionDelta(previous: String, next: String): StreamedCompositionDelta {
+    if (next.isEmpty() || !next.all { it.code < 0x80 }) {
+        return StreamedCompositionDelta(
+            eraseCount = previous.length,
+            append = "",
+            nextStreamed = "",
+        )
+    }
+    var common = 0
+    val limit = minOf(previous.length, next.length)
+    while (common < limit && previous[common] == next[common]) common += 1
+    return StreamedCompositionDelta(
+        eraseCount = previous.length - common,
+        append = next.substring(common),
+        nextStreamed = next,
+    )
+}
+
+/**
+ * Code points to forward-delete from [units] UTF-16 units after the cursor.
+ *
+ * Known characters in [afterShadow] are counted as code points (so a surrogate pair is 1 delete);
+ * any remaining units beyond [afterShadow] fall back to 1 delete per unit. Critically, this never
+ * subtracts the length of text *before* the cursor.
+ */
+internal fun forwardDeleteCodePoints(afterShadow: CharSequence, units: Int): Int {
+    if (units <= 0) return 0
+    val knownUnits = minOf(units, afterShadow.length)
+    val knownPoints = afterShadow.utf16ToCodePoints(at = 0, units = knownUnits, forward = true)
+    val unseen = (units - knownUnits).coerceAtLeast(0)
+    return knownPoints + unseen
 }
 
 /** Android IMEs insert LF for their return key; a PTY Enter is carriage return. */

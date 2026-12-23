@@ -75,6 +75,9 @@
     <!-- Agent detail: approval options and standing approval -->
     <string name="agent_choose_action">Choose an action</string>
     <string name="agent_approval_review_hint">The question, options and context are re-checked before sending.</string>
+    <string name="agent_approval_show_raw">Show source</string>
+    <string name="agent_approval_hide_raw">Hide source</string>
+    <string name="agent_approval_check_terminal">Check in Terminal</string>
     <string name="agent_standing_title">Confirm standing approval</string>
     <string name="agent_standing_body">%1$s\n\nThis choice may stop future requests of the same kind from asking. Check the scope of the approval.</string>
     <string name="agent_standing_confirm">Confirm standing approval</string>
@@ -90,13 +93,11 @@
     <string name="agent_input_placeholder">Type a command, Enter to run</string>
     <string name="agent_run">Run</string>
     <string name="agent_reply_placeholder">Reply to this agent…</string>
-    <string name="agent_pane_placeholder">Type here…</string>
     <string name="agent_pane_send">Send</string>
     <string name="agent_menu_start_agent">Start an agent here</string>
     
     <string name="agent_history_more">Load older content</string>
     <string name="agent_history_retry">Could not load more — tap to retry</string>
-    <string name="agent_history_end">This pane keeps only its recent screen content; older lines have scrolled out of its buffer</string>
     <string name="agent_history_earliest">You are at the earliest content</string>
     <string name="agent_history_unsupported">This host does not support reading earlier scrollback</string>
     <string name="agent_commands">Commands</string>
@@ -106,6 +107,21 @@
     <string name="agent_commands_common">Usually available</string>
     <string name="agent_commands_none">This agent shows no command list, and there is no fallback that would be honest here. Typing it yourself is safer.</string>
     <string name="agent_commands_footer">The agent interprets these; Herdly only types them for you.</string>
+    <string name="agent_reply_continue_text">Continue</string>
+    <string name="agent_reply_continue_purpose">Ask it to keep going</string>
+    <string name="agent_reply_yes_purpose">Approve</string>
+    <string name="agent_reply_no_purpose">Deny</string>
+    <string name="agent_reply_first_purpose">Choose the first option</string>
+    <string name="agent_reply_second_purpose">Choose the second option</string>
+    <string name="agent_cmd_help_purpose">List commands supported by this version</string>
+    <string name="agent_cmd_model_purpose">Switch model</string>
+    <string name="agent_cmd_compact_purpose">Compact conversation context</string>
+    <string name="agent_cmd_clear_purpose">Clear the current conversation</string>
+    <string name="agent_cmd_status_purpose">Show session status</string>
+    <string name="agent_cmd_approvals_purpose">Adjust approval policy</string>
+    <string name="agent_cmd_new_purpose">Start a new session</string>
+    <string name="agent_cmd_undo_purpose">Undo the last step</string>
+    <string name="agent_cmd_stats_purpose">Show session statistics</string>
     <string name="agent_scope_once">Once</string>
     <string name="agent_scope_session">This session</string>
     <string name="agent_scope_standing">Standing</string>
@@ -133,8 +149,17 @@
     <string name="agent_menu_section_screen">Screen</string>
     <string name="agent_menu_section_agent">Agent</string>
     <string name="agent_commands_type_it">Type it in the composer</string>
-    <string name="agent_chat_source_log">%1$d messages · session log</string>
-    <string name="agent_chat_source_file">%1$d messages · %2$s</string>
+    <plurals name="agent_chat_source_log">
+        <item quantity="one">%1$d message · session log</item>
+        <item quantity="other">%1$d messages · session log</item>
+    </plurals>
+    <plurals name="agent_chat_source_file">
+        <item quantity="one">%1$d message · %2$s</item>
+        <item quantity="other">%1$d messages · %2$s</item>
+    </plurals>
+    <string name="agent_chat_loading_older">Loading earlier messages…</string>
+    <string name="agent_chat_history_ended">Beginning of this conversation</string>
+    <string name="agent_chat_thinking_label">Thinking</string>
     <string name="agent_chat_loading">Reading…</string>
     <string name="agent_chat_reading_title">Reading the conversation</string>
     <string name="agent_chat_no_session_yet">No session yet</string>

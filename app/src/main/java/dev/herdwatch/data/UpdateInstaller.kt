@@ -80,38 +80,27 @@ class AndroidUpdateInstaller(private val context: Context) : UpdateInstaller {
     override suspend fun download(url: String, version: String, onProgress: (Int) -> Unit): File =
         withContext(Dispatchers.IO) {
             val directory = File(context.cacheDir, "update").apply { mkdirs() }
-            // Only our own leftovers. A blanket delete would take out the file a concurrent attempt
-            // is still writing, and the loser would then read a truncated APK.
-            val target = File(directory, "herdly-$version.apk")
+            val safeVersion = version.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "latest" }
+            val target = File(directory, "herdly-$safeVersion.apk")
             target.delete()
-            val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                instanceFollowRedirects = true
-                requestMethod = "GET"
-                setRequestProperty("Accept", "application/octet-stream")
-                setRequestProperty("User-Agent", "Herdly")
-            }
+            val connection = openTrustedDownload(url)
             try {
                 val code = connection.responseCode
-                if (code !in 200..299) throw IOException("http $code")
+                if (code !in 200..299) throw IOException(context.getString(R.string.update_err_http, code))
                 val total = connection.contentLengthLong
-                if (total > MAX_APK_BYTES) throw IOException("download too large")
+                if (total > MAX_APK_BYTES) throw IOException(context.getString(R.string.update_err_too_large))
                 var written = 0L
                 var lastPercent = -1
-                // A read timeout bounds one read, not the transfer: a peer that sends a byte every
-                // few seconds keeps the socket alive forever. The wall clock is the only thing that
-                // bounds "how long will the user watch a progress bar".
                 val deadline = System.currentTimeMillis() + TOTAL_TIMEOUT_MS
                 connection.inputStream.use { input ->
                     target.outputStream().use { output ->
                         val buffer = ByteArray(32 * 1024)
                         while (true) {
-                            if (System.currentTimeMillis() > deadline) throw IOException("download timed out")
+                            if (System.currentTimeMillis() > deadline) throw IOException(context.getString(R.string.update_err_timeout))
                             val read = input.read(buffer)
                             if (read < 0) break
                             written += read
-                            if (written > MAX_APK_BYTES) throw IOException("download too large")
+                            if (written > MAX_APK_BYTES) throw IOException(context.getString(R.string.update_err_too_large))
                             output.write(buffer, 0, read)
                             if (total > 0) {
                                 val percent = ((written * 100) / total).toInt().coerceIn(0, 100)
@@ -123,19 +112,46 @@ class AndroidUpdateInstaller(private val context: Context) : UpdateInstaller {
                         }
                     }
                 }
-                // A short body is a failed transfer whenever we know the length — including the
-                // chunked case, where `contentLengthLong` is -1 and a truncated stream would
-                // otherwise pass as complete.
-                if (total >= 0 && written != total) throw IOException("short read")
+                if (total >= 0 && written != total) throw IOException(context.getString(R.string.update_err_short_read))
+                // Verify inside the try block so a tampered or corrupted APK is deleted immediately.
+                verify(target)
+                // Prune older downloaded APKs once the new one has passed signature verification.
+                directory.listFiles { f -> f.isFile && f.name.endsWith(".apk") && f.name != target.name }
+                    ?.forEach { it.delete() }
             } catch (t: Throwable) {
                 target.delete()
                 throw t
             } finally {
                 connection.disconnect()
             }
-            verify(target)
             target
         }
+
+    /** Follows up to 5 HTTPS redirects while pinning every hop to GitHub's official download hosts. */
+    private fun openTrustedDownload(initialUrl: String): HttpURLConnection {
+        var current = initialUrl
+        repeat(MAX_REDIRECTS + 1) {
+            requireTrustedUpdateUrl(current)
+            val conn = (URL(current).openConnection() as HttpURLConnection).apply {
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                instanceFollowRedirects = false
+                requestMethod = "GET"
+                setRequestProperty("Accept", "application/octet-stream")
+                setRequestProperty("User-Agent", "Herdly")
+            }
+            val code = conn.responseCode
+            if (code in 301..303 || code == 307 || code == 308) {
+                val location = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (location.isNullOrBlank()) throw IOException(context.getString(R.string.update_err_http, code))
+                current = URL(URL(current), location).toString()
+            } else {
+                return conn
+            }
+        }
+        throw IOException(context.getString(R.string.update_err_too_many_redirects))
+    }
 
     override fun install(file: File) {
         verify(file)
@@ -233,9 +249,29 @@ class AndroidUpdateInstaller(private val context: Context) : UpdateInstaller {
     private companion object {
         const val CONNECT_TIMEOUT_MS = 20_000
         const val READ_TIMEOUT_MS = 30_000
+        const val MAX_REDIRECTS = 5
         /** Whole-transfer ceiling: a slow-drip peer cannot keep the progress bar alive forever. */
         const val TOTAL_TIMEOUT_MS = 10 * 60 * 1000L
         const val MAX_APK_BYTES = 200L * 1024 * 1024
         const val APK_MIME = "application/vnd.android.package-archive"
+    }
+}
+
+private val TRUSTED_UPDATE_HOSTS = setOf(
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+)
+
+/** Rejects non-HTTPS or off-origin URLs before opening a network connection for self-updates. */
+internal fun requireTrustedUpdateUrl(url: String) {
+    val parsed = try {
+        URL(url)
+    } catch (e: Exception) {
+        throw IOException("untrusted update url", e)
+    }
+    val host = parsed.host.lowercase()
+    if (!parsed.protocol.equals("https", ignoreCase = true) || host !in TRUSTED_UPDATE_HOSTS) {
+        throw IOException("untrusted update host: $host")
     }
 }

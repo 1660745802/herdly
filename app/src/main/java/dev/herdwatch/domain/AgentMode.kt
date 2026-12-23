@@ -35,14 +35,23 @@ private const val MODE_LINE_MAX = 80
  */
 private val MODE_MARKERS = listOf("⏵", "⏸", "▶", "⏯", "(shift+tab")
 
+private val ANSI_ESCAPE = Regex(
+    "\u001B(?:\\[[0-?]*[ -/]*[@-~]|\\][^\u0007\u001B]*(?:\u0007|\u001B\\\\))|\u009B[0-?]*[ -/]*[@-~]",
+)
+
 /**
  * The mode visible at the bottom of [lines], or null when the screen does not say.
  *
  * Each phrase requires its trailing `on`: `plan mode` appears in ordinary prose, while
- * `plan mode on` is the state line.
+ * `plan mode on` is the state line. ANSI colour codes are stripped first so truecolour footers
+ * never trip [MODE_LINE_MAX] or split a phrase.
  */
 internal fun detectAgentMode(lines: List<String>): AgentMode? {
-    val tail = lines.asReversed().asSequence().filter { it.isNotBlank() }.take(TAIL_LINES)
+    val tail = lines.asReversed()
+        .asSequence()
+        .map { it.replace(ANSI_ESCAPE, "").trim() }
+        .filter { it.isNotEmpty() }
+        .take(TAIL_LINES)
     for (line in tail) {
         if (line.length > MODE_LINE_MAX) continue
         val text = line.lowercase()

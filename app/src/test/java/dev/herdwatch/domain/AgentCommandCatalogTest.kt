@@ -1,10 +1,17 @@
 package dev.herdwatch.domain
 
+import dev.herdwatch.i18n.TestStrings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 
 class AgentCommandCatalogTest {
+
+    @Before
+    fun installStrings() {
+        TestStrings.install()
+    }
 
     @Test
     fun detectionStringsMapToTheRightCli() {

@@ -87,43 +87,8 @@ internal fun terminalCells(text: String): Int {
 
 private const val TAB_STOP = 8
 
-/**
- * Cell width of one code point. Mirrors the live renderer's heuristic in
- * `dev.herdwatch.term.VtScreen.charWidth` (private there); keep the two in sync, except that
- * the dump additionally sizes BMP dingbats as wide because the monospace font paints them at
- * double advance. A tab is 0 here as a lone code point; [terminalCells] expands it to the next
- * tab stop because the expansion depends on the column, not the glyph.
- */
-internal fun terminalCellWidth(cp: Int): Int {
-    if (cp == 0 || cp < 0x20 || cp in 0x7F..0x9F) return 0
-    if (cp in 0x200B..0x200F || cp == 0x2060 || cp == 0xFEFF) return 0
-    if (cp in 0xFE00..0xFE0F || cp in 0x1F3FB..0x1F3FF) return 0
-    when (Character.getType(cp)) {
-        Character.NON_SPACING_MARK.toInt(),
-        Character.ENCLOSING_MARK.toInt(),
-        Character.COMBINING_SPACING_MARK.toInt(),
-        -> return 0
-    }
-    return when (cp) {
-        in 0x1100..0x115F -> 2
-        in 0x2E80..0x303E -> 2
-        in 0x3041..0x33FF -> 2
-        in 0x3400..0x4DBF -> 2
-        in 0x4E00..0x9FFF -> 2
-        in 0xA000..0xA4CF -> 2
-        in 0xA960..0xA97F -> 2
-        in 0xAC00..0xD7A3 -> 2
-        in 0xF900..0xFAFF -> 2
-        in 0xFE10..0xFE19 -> 2
-        in 0xFE30..0xFE6F -> 2
-        in 0xFF00..0xFF60 -> 2
-        in 0xFFE0..0xFFE6 -> 2
-        in 0x2600..0x27BF -> 2         // BMP dingbats the mono font paints double-width
-        in 0x1F300..0x1FAFF -> 2
-        in 0x20000..0x3FFFD -> 2
-        else -> 1
-    }
-}
+/** Single source of truth for terminal cell width, shared with [dev.herdwatch.term.VtScreen]. */
+internal fun terminalCellWidth(cp: Int): Int = dev.herdwatch.term.VtScreen.charWidth(cp)
 
 /**
  * Stable identities for a window of terminal lines.

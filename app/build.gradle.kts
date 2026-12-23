@@ -15,8 +15,8 @@ android {
         applicationId = "dev.herdwatch"
         minSdk = 26
         targetSdk = 35
-        versionCode = 16
-        versionName = "0.3.3"
+        versionCode = 17
+        versionName = "0.4.0"
     }
 
     // Local release signing. keystore.properties is never committed.
@@ -43,7 +43,12 @@ android {
             matchingFallbacks += listOf("debug")
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             signingConfig = signingConfigs.findByName("release")
         }
     }

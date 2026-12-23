@@ -31,18 +31,28 @@ class HerdwatchApp : Application() {
      */
     private val terminalScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    /** Local copy of agent/terminal history shared by all pages and sessions. */
+    /** Local copy of agent/terminal history shared by all pages and sessions, encrypted at rest. */
     internal val paneHistoryCache: PaneHistoryCache by lazy {
-        PaneHistoryCache(dir = File(filesDir, "pane-history"), scope = terminalScope)
+        // Purge any legacy plaintext history left in filesDir by older versions.
+        val legacyDir = File(filesDir, "pane-history")
+        if (legacyDir.exists()) {
+            terminalScope.launch(Dispatchers.IO) { runCatching { legacyDir.deleteRecursively() } }
+        }
+        PaneHistoryCache(
+            dir = File(cacheDir, "pane-history"),
+            scope = terminalScope,
+            encrypt = dev.herdwatch.data.SecretBox::encrypt,
+            decrypt = dev.herdwatch.data.SecretBox::decrypt,
+        )
     }
 
     val terminalSessions: TerminalSessions by lazy {
         TerminalSessions(
             scope = terminalScope,
             onFingerprintTrusted = { hostId, fingerprint ->
-                // Trusting a key writes a pin to disk; it must not run on the caller's thread.
-                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { runCatching { repository.updateFingerprint(hostId, fingerprint) } }
-                Unit
+                // TerminalController invokes this on Dispatchers.IO and relies on failures
+                // propagating so it never reconnects without a durable pin.
+                repository.updateFingerprint(hostId, fingerprint)
             },
             applicationContext = this,
             historyCache = paneHistoryCache,

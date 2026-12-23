@@ -33,6 +33,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
@@ -106,6 +107,8 @@ class HerdRepository internal constructor(
     private val versions = HashMap<String, Long>()
     private val mismatches = HashMap<String, HostKeyMismatchException>()
     private val unknownKeys = HashMap<String, PendingHostKey>()
+    /** Hosts where SSH succeeded but `herdr` bridge was absent; skipped by automatic bridge polling. */
+    private val pureSshHosts = HashSet<String>()
     private val marks = HashMap<String, Seen>()
     private var refreshingGeneration: Long? = null
     private val networkSlots = Semaphore(4)
@@ -212,6 +215,7 @@ class HerdRepository internal constructor(
             store.save(updated)
             synchronized(gate) {
                 storedHosts = updated
+                pureSshHosts.remove(config.id)
                 val old = invalidate(config.id)
                 _state.update { s -> s.copy(
                     hosts = s.hosts.map { if (it.host.id == config.id) HostRuntime(config) else it },
@@ -239,14 +243,17 @@ class HerdRepository internal constructor(
     }
 
     suspend fun removeHost(hostId: String) = withContext(dispatcher) {
-        synchronized(configGate) {
+        val close = synchronized(configGate) {
             val updated = synchronized(gate) { storedHosts.filterNot { it.id == hostId } }
             store.save(updated, removedHostIds = setOf(hostId))
             synchronized(savedCache) { savedCache.remove(hostId) }
-            val close = synchronized(gate) {
+            synchronized(gate) {
                 storedHosts = updated
+                pureSshHosts.remove(hostId)
                 val old = invalidate(hostId)
                 marks.keys.removeAll { it.startsWith("$hostId:") }
+                hostLocks.remove(hostId)
+                versions.remove(hostId)
                 _state.update { s -> s.copy(
                     hosts = s.hosts.filterNot { it.host.id == hostId },
                     agents = s.agents.filterNot { it.hostId == hostId },
@@ -254,8 +261,8 @@ class HerdRepository internal constructor(
                 ) }
                 old
             }
-            close?.close()
         }
+        close?.close()
     }
 
     suspend fun connectAll() {
@@ -283,7 +290,9 @@ class HerdRepository internal constructor(
             return
         }
         try {
-            val ids = synchronized(gate) { storedHosts.map { it.id } }
+            val ids = synchronized(gate) {
+                storedHosts.map { it.id }.filterNot { silent && it in pureSshHosts }
+            }
             // The deadline belongs *inside* the permit, not around the whole batch. Around it, a host
             // queued behind four busy slots was cancelled by the batch timer instead of by its own
             // connect timeout, so the fifth host onwards never got a fair turn: with more than four
@@ -323,7 +332,10 @@ class HerdRepository internal constructor(
     }
 
     suspend fun connectHost(hostId: String, silent: Boolean = false) = withContext(dispatcher) {
-        val lock = synchronized(gate) { hostLocks.getOrPut(hostId) { Mutex() } }
+        val lock = synchronized(gate) {
+            if (!silent) pureSshHosts.remove(hostId)
+            hostLocks.getOrPut(hostId) { Mutex() }
+        }
         val (epoch, version) = synchronized(gate) { generation to versions[hostId].orZero() }
         // A timeout here is local to this attempt, including the per-host lock wait.
         val finished = withTimeoutOrNull(connectTimeoutMillis) {
@@ -412,7 +424,8 @@ class HerdRepository internal constructor(
                 // The CLIs this host can run are asked for once per successful poll, so the
                 // start-agent sheets list what the machine actually has. Best effort and bounded
                 // on its own: an older bridge or a slow answer never fails a good snapshot.
-                withTimeoutOrNull(INTEGRATIONS_TIMEOUT_MILLIS) { learnIntegrations(lease) }
+                val lock = synchronized(gate) { hostLocks.getOrPut(hostId) { Mutex() } }
+                withTimeoutOrNull(INTEGRATIONS_TIMEOUT_MILLIS) { lock.withLock { learnIntegrations(lease) } }
             }
         }
     }
@@ -421,14 +434,24 @@ class HerdRepository internal constructor(
         val close = synchronized(gate) {
             if (!current(lease)) return
             clients.remove(lease.hostId)
+            val kind = error?.let(::failureKindOf)
+            if (kind == FailureKind.BRIDGE) {
+                pureSshHosts.add(lease.hostId)
+            } else if (error != null) {
+                pureSshHosts.remove(lease.hostId)
+            }
             if (error is HostKeyMismatchException) mismatches[lease.hostId] = error
             if (error is UnknownHostKeyException) {
                 unknownKeys[lease.hostId] = PendingHostKey(error.fingerprint, error.keyType)
             }
+            val observedFingerprint = lease.client.fingerprint
+            val observedAddress = lease.client.activeAddress
             _state.update { s -> s.copy(hosts = s.hosts.map {
                 if (it.host.id != lease.hostId) return@map it
                 it.copy(
-                    conn = error?.let { e -> ConnState.Failed(humanize(e), e.message, failureKindOf(e)) } ?: ConnState.Idle,
+                    conn = error?.let { e -> ConnState.Failed(humanize(e), e.message, kind ?: FailureKind.OTHER) } ?: ConnState.Idle,
+                    fingerprint = observedFingerprint ?: it.fingerprint,
+                    activeAddress = observedAddress ?: it.activeAddress,
                     keyMismatch = (error as? HostKeyMismatchException)?.let { e -> KeyMismatch(e.expected, e.actual) },
                     pendingKey = unknownKeys[lease.hostId],
                 )
@@ -679,7 +702,13 @@ class HerdRepository internal constructor(
             } else emptyList()
             ScrollbackRead(older, reachedTop)
         } finally {
-            if (moved) runCatching { host.scrollPane(agent.paneId, original) }
+            if (moved) {
+                withContext(NonCancellable) {
+                    withTimeoutOrNull(3_000L) {
+                        runCatching { host.scrollPane(agent.paneId, original) }
+                    }
+                }
+            }
         }
     }
 
@@ -719,7 +748,7 @@ class HerdRepository internal constructor(
             return if (ref == null) {
                 Transcript(emptyList(), "", failure = Transcript.NO_SESSION)
             } else {
-                Transcript(emptyList(), ref.value, failure = "还不认识 ${ref.agent} 的会话日志格式")
+                Transcript(emptyList(), ref.value, failure = Str.get(R.string.repo_transcript_unknown_format, ref.agent))
             }
         }
         return try {
@@ -734,7 +763,7 @@ class HerdRepository internal constructor(
                         Transcript(
                             emptyList(),
                             source,
-                            failure = "这台机器上没有这个会话的日志：会话 ${ref?.value ?: agentKind.orEmpty()} 还没写过任何对话。",
+                            failure = Str.get(R.string.repo_transcript_no_log, ref?.value ?: agentKind.orEmpty()),
                         )
                     } else {
                         // A host without the header protocol (or a test fake) printed raw log text.
@@ -745,7 +774,7 @@ class HerdRepository internal constructor(
         } catch (c: kotlinx.coroutines.CancellationException) {
             throw c
         } catch (t: Exception) {
-            Transcript(emptyList(), source, failure = "读取会话日志失败：${dev.herdwatch.data.humanize(t)}")
+            Transcript(emptyList(), source, failure = Str.get(R.string.repo_transcript_read_failed, dev.herdwatch.data.humanize(t)))
         }
     }
 
@@ -877,7 +906,7 @@ class HerdRepository internal constructor(
      * failed write never leaves the app trusting an unpinned host it silently forgot about.
      */
     suspend fun resetFingerprints() = withContext(dispatcher) {
-        synchronized(configGate) {
+        val closes = synchronized(configGate) {
             val pinned = synchronized(gate) { storedHosts.filter { !it.fingerprint.isNullOrBlank() } }
             if (pinned.isEmpty()) return@withContext
             val ids = pinned.map { it.id }.toSet()
@@ -885,7 +914,7 @@ class HerdRepository internal constructor(
                 storedHosts.map { if (it.id in ids) it.copy(fingerprint = null) else it }
             }
             store.save(updated)
-            val closes = synchronized(gate) {
+            synchronized(gate) {
                 storedHosts = updated
                 _state.update { s -> s.copy(hosts = s.hosts.map { runtime ->
                     if (runtime.host.id in ids) {
@@ -894,8 +923,8 @@ class HerdRepository internal constructor(
                 }) }
                 ids.mapNotNull { invalidate(it) }
             }
-            closes.forEach { it.close() }
         }
+        closes.forEach { it.close() }
     }
 
     /**
@@ -926,6 +955,7 @@ class HerdRepository internal constructor(
     // Called only under gate; returns a stable copy for optional cache persistence.
     private fun applySnapshot(lease: Lease, snapshot: Snapshot, fingerprint: String): List<Agent> {
         val hostId = lease.hostId
+        pureSshHosts.remove(hostId)
         unknownKeys.remove(hostId)
         mismatches.remove(hostId)
         val now = System.currentTimeMillis()

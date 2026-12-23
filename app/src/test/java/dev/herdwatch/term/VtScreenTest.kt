@@ -676,4 +676,79 @@ class VtScreenTest {
         assertEquals(0, snapshot.cursorRow)
         assertEquals(5, snapshot.cursorCol)
     }
+
+    @Test
+    fun `colon-separated sgr handles truecolour and underline subparams without resetting`() {
+        val vt = screen(cols = 20, rows = 3)
+        vt.feedText("\u001b[1;38:2::255:128:64;4:3mA\u001b[4:0mB")
+        val runs = vt.snapshot().lines[0].runs
+        assertEquals("A", runs[0].text)
+        assertTrue(runs[0].bold)
+        assertTrue(runs[0].underline)
+        assertEquals(VtScreen.TRUE_COLOR_FLAG or (255 shl 16) or (128 shl 8) or 64, runs[0].fg)
+        // `4:0m` turns underline off while keeping bold and foreground color intact.
+        assertEquals("B", runs[1].text)
+        assertTrue(runs[1].bold)
+        assertFalse(runs[1].underline)
+        assertEquals(runs[0].fg, runs[1].fg)
+    }
+
+    @Test
+    fun `private csi prefix like modifyOtherKeys does not corrupt sgr`() {
+        val vt = screen(cols = 10, rows = 2)
+        vt.feedText("\u001b[31m\u001b[>4;2mX")
+        val run = vt.snapshot().lines[0].runs.first()
+        assertEquals("X", run.text.trim())
+        assertEquals(1, run.fg)
+        assertFalse(run.underline)
+        assertFalse(run.dim)
+    }
+
+    @Test
+    fun `osc 2 preserves supplementary emoji characters in window title`() {
+        val vt = screen(cols = 20, rows = 2)
+        vt.feedText("\u001b]2;🚀 build\u0007")
+        assertEquals("🚀 build", vt.snapshot().title)
+    }
+
+    @Test
+    fun `combining marks per cell are capped`() {
+        val vt = screen(cols = 10, rows = 2)
+        vt.feedText("a" + "\u0301".repeat(64))
+        val text = vt.snapshot().visible(0)
+        assertEquals(1 + VtScreen.MAX_COMBINING, text.codePointCount(0, text.length))
+    }
+
+    @Test
+    fun `insert and delete chars clean split wide characters`() {
+        val vt = screen(cols = 6, rows = 2)
+        vt.feedText("中文字") // cols 0-1, 2-3, 4-5
+        vt.feedText("\u001b[1;2H\u001b[1@") // insert 1 char on continuation half of '中'
+        val afterInsert = vt.snapshot().visible(0)
+        assertFalse("orphaned leading half must be cleared", afterInsert.contains('中'))
+        assertFalse("right-clipped wide char must be cleared", afterInsert.contains('字'))
+        assertTrue(afterInsert.contains('文'))
+
+        val vt2 = screen(cols = 6, rows = 2)
+        vt2.feedText("中文ab")
+        vt2.feedText("\u001b[1;1H\u001b[1P") // delete first half of '中'
+        assertEquals("文ab", vt2.snapshot().visible(0).trim())
+    }
+
+    @Test
+    fun `exiting alternate screen resets scroll region and origin mode`() {
+        val vt = screen(cols = 10, rows = 4)
+        vt.feedText("a\r\nb\r\nc\r\nd")
+        vt.feedText("\u001b[?1049h\u001b[2;3r\u001b[?6h")
+        vt.feedText("\u001b[?1049l\u001b[1;1H")
+        assertEquals(0, vt.snapshot().cursorRow)
+    }
+
+    @Test
+    fun `restoreScrollback bumps snapshot revision`() {
+        val vt = screen(cols = 10, rows = 2, scrollback = 10)
+        val before = vt.snapshot().revision
+        vt.restoreScrollback(listOf("saved line"))
+        assertTrue(vt.snapshot().revision > before)
+    }
 }

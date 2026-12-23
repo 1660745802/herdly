@@ -140,8 +140,10 @@ class TerminalController(
             for (request in writes) {
                 if (request.generation != generation || session !== request.session || !_state.value.connected) continue
                 runCatching { request.session.write(request.text, request.newline) }
-                    .onFailure {
-                        if (request.generation == generation && session === request.session) fail(it)
+                    .onFailure { err ->
+                        scope.launch {
+                            if (request.generation == generation && session === request.session) fail(err)
+                        }
                     }
             }
         }
@@ -149,12 +151,15 @@ class TerminalController(
 
     @Volatile
     private var dirty = false
+    private val dirtySignal = Channel<Unit>(Channel.CONFLATED)
+
+    private fun markDirty() {
+        dirty = true
+        dirtySignal.trySend(Unit)
+    }
 
     private var retryJob: Job? = null
 
-    // Written from Main (manual reconnect, network callback) and from the IO write consumer's
-    // failure path; a stale read would restart the backoff from 1s.
-    @Volatile
     private var retryAttempt = 0
     private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
     private var networkManager: android.net.ConnectivityManager? = null
@@ -166,14 +171,14 @@ class TerminalController(
                 val manager = context.getSystemService(android.net.ConnectivityManager::class.java)
                 val callback = object : android.net.ConnectivityManager.NetworkCallback() {
                     override fun onAvailable(network: android.net.Network) {
-                        // The link is back. Do not wait out the rest of the backoff: the user is
-                        // looking at a dead screen and this is the cheapest possible retry.
-                        if (_state.value.retrying && !_state.value.connected) {
-                            // A timer already waiting must not also fire: two opens in a row leave
-                            // the first session orphaned.
-                            retryJob?.cancel()
-                            retryAttempt = 0
-                            scope.launch { reconnectInternal() }
+                        // Serialize onto the controller's scope so retryJob/retryAttempt never
+                        // race with open/close/fail across ConnectivityThread and Main.
+                        scope.launch {
+                            if (_state.value.retrying && !_state.value.connected) {
+                                retryJob?.cancel()
+                                retryAttempt = 0
+                                reconnectInternal()
+                            }
                         }
                     }
                 }
@@ -291,6 +296,7 @@ class TerminalController(
         runCatching { networkCallback?.let { networkManager?.unregisterNetworkCallback(it) } }
         networkCallback = null
         networkManager = null
+        dirtySignal.close()
         writes.close()
     }
 
@@ -334,7 +340,7 @@ class TerminalController(
         if (current.cols == nextCols && current.rows == nextRows) return
         _state.update { it.copy(cols = nextCols, rows = nextRows) }
         screen?.resize(nextCols, nextRows)
-        dirty = true
+        markDirty()
         val s = session
         if (s != null && current.connected) {
             // The keyboard animates over ~200ms and the grid changes size on every frame. Sending
@@ -444,19 +450,25 @@ class TerminalController(
                         s.read { bytes, length ->
                             if (gen == generation) {
                                 screen?.feed(bytes, length)
-                                dirty = true
+                                markDirty()
                             }
                         }
                         if (gen == generation) {
                             // The socket ended without an exception (the usual way a mobile link
                             // dies). Route it through the same retry policy instead of parking a
                             // dead screen with a button.
-                            fail(dev.herdwatch.ssh.ShellConnectException(Str.get(R.string.term_connection_ended)))
+                            scope.launch {
+                                if (gen == generation) {
+                                    fail(dev.herdwatch.ssh.ShellConnectException(Str.get(R.string.term_connection_ended)))
+                                }
+                            }
                         }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        if (gen == generation) fail(e)
+                        scope.launch {
+                            if (gen == generation) fail(e)
+                        }
                     }
                 }
             } catch (e: CancellationException) {
@@ -472,7 +484,11 @@ class TerminalController(
     private fun startPump(gen: Long) {
         pumpJob = scope.launch {
             while (isActive && gen == generation) {
+                val received = dirtySignal.receiveCatching()
+                if (received.isClosed || !isActive || gen != generation) break
+                // Coalesce bursts into ~30 FPS without waking the CPU at all while idle.
                 delay(FRAME_MILLIS)
+                if (gen != generation) break
                 if (dirty) {
                     dirty = false
                     val shot = screen?.snapshot() ?: continue
@@ -494,7 +510,7 @@ class TerminalController(
             val lines = entry.text.split('\n')
             if (lines.any { it.isNotBlank() }) {
                 buffer.restoreScrollback(lines)
-                dirty = true
+                markDirty()
             }
         }
         cache.peek(hostId)?.let { apply(it); return }
@@ -511,10 +527,13 @@ class TerminalController(
         val cache = historyCache ?: return
         val hostId = config?.id ?: return
         val buffer = screen ?: return
-        val lines = buffer.plainLines()
-        val text = lines.dropLastWhile { it.isBlank() }.joinToString("\n")
-        if (text.isBlank()) return
-        cache.put(hostId, PaneHistoryCache.Entry(text, historyEnded = false, historyLines = lines.size, historyFailed = false))
+        // Snapshot the scrollback off the main thread: flattening 5,000 rows allocates megabytes.
+        scope.launch(Dispatchers.IO) {
+            val lines = buffer.plainLines()
+            val text = lines.dropLastWhile { it.isBlank() }.joinToString("\n")
+            if (text.isBlank()) return@launch
+            cache.put(hostId, PaneHistoryCache.Entry(text, historyEnded = false, historyLines = lines.size, historyFailed = false))
+        }
     }
 
     private fun fail(error: Throwable) {
@@ -659,8 +678,8 @@ internal fun terminalErrorTitleRes(problem: TerminalProblem?): Int = when (probl
 }
 
 /** A one-line next step under the error text, or null when the message already says it. */
-internal fun terminalErrorHintRes(problem: TerminalProblem?): Int? = when (problem) {
-    TerminalProblem.EXITED -> R.string.terminal_problem_exit_hint
+internal fun terminalErrorHintRes(problem: TerminalProblem?, exitStatus: Int? = null): Int? = when (problem) {
+    TerminalProblem.EXITED -> if (exitStatus == 0) R.string.terminal_problem_exit_zero_hint else R.string.terminal_problem_exit_hint
     TerminalProblem.AUTH -> R.string.terminal_problem_auth_hint
     TerminalProblem.KEY_CHANGE -> R.string.terminal_problem_key_change_hint
     TerminalProblem.CHALLENGE -> R.string.terminal_problem_challenge_hint

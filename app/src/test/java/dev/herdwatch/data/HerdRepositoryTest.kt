@@ -600,6 +600,39 @@ class HerdRepositoryTest {
         assertTrue(client.closedWorkspaces.isEmpty())
     }
 
+    @Test fun `host without herdr degrades to pure ssh and skips silent bridge polling`() = runTest {
+        val prefs = preferences(host)
+        var attempts = 0
+        var bridgeInstalled = false
+        val repo = repository(prefs) { cfg ->
+            connection(cfg).apply {
+                onSnapshot = {
+                    attempts++
+                    if (!bridgeInstalled) throw HerdrRpcException(null, "herdr: command not found")
+                    snapshot(cfg, "live")
+                }
+            }
+        }
+
+        // First probe discovers SSH works but herdr is missing -> degraded pure-SSH mode.
+        repo.connectHost(host.id)
+        val degraded = repo.state.value.hosts.single()
+        assertTrue("host must degrade to pure SSH mode", degraded.isPureSsh)
+        assertEquals(1, attempts)
+
+        // Automatic silent polling must skip pure-SSH hosts instead of hammering them every 5s.
+        repo.refreshAll(silent = true)
+        assertEquals("silent polling must not re-probe degraded pure-SSH hosts", 1, attempts)
+
+        // Explicit manual re-check probes herdr again and upgrades once installed.
+        bridgeInstalled = true
+        repo.connectHost(host.id, silent = false)
+        assertEquals(2, attempts)
+        val upgraded = repo.state.value.hosts.single()
+        assertTrue(upgraded.conn is ConnState.Connected)
+        assertFalse(upgraded.isPureSsh)
+    }
+
     private fun preferences(vararg hosts: HostConfig) = RepositoryPreferences().also {
         it.store.save(hosts.toList())
     }

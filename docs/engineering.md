@@ -7,7 +7,7 @@
 | 项 | 选择 |
 | --- | --- |
 | 语言 / UI | Kotlin 2.1.0，Jetpack Compose + 自绘设计系统 `ui/design`（Material 3 只用于表单控件与系统弹层，颜色与字号由应用调色板和 `DsTypography` 派生） |
-| 构建 | AGP 8.7.3，Gradle 8.14（wrapper），JDK 17 或 21（字节码目标 17） |
+| 构建 | AGP 8.7.3，Gradle 8.14（wrapper），JDK 17 或 21（字节码目标 17）；`release` 开启 R8 混淆与资源压缩（`app/proguard-rules.pro`） |
 | SDK | compileSdk / targetSdk 35，minSdk 26 |
 | SSH | JSch 0.2.20，纯 JVM |
 | 序列化 | kotlinx.serialization JSON 1.7.3 |
@@ -46,10 +46,10 @@ AppViewModel → AskParser / ApprovalPolicy / OperationState / AgentCommandCatal
 ## 4. 生命周期与同步节奏
 
 - `ProcessLifecycleOwner` ON_START 恢复连接并回到前台节奏；ON_STOP 不关客户端，只置 `visible=false` 并放慢轮询。
-- 前台 5 秒同步，后台 20 秒（`HerdRepository.backgroundPollIntervalMillis`），回前台立即刷新一次，手动刷新始终可立即触发。
-- 有主机时 `ConnectionService`（`dataSync` 前台服务）持有进程，通知文案由纯函数 `connectionSummary(RepoState)` 生成，只在文案变化时重发；主机清空或用户退出即 `stopSelf()`。Android 14 的 `dataSync` 预算耗尽走 `onTimeout`：先离开前台再停服务，并停掉 watcher，避免留下一条没人清理的常驻通知。
+- 前台 5 秒同步，后台 20 秒（`HerdRepository.backgroundPollIntervalMillis`），回前台立即刷新一次，手动刷新始终可立即触发。确认没有 `herdr` 桥接的主机（`FailureKind.BRIDGE`）自动降级为纯 SSH 模式，跳过定时桥接轮询，仅在显式点击重检或编辑主机时重新探测。
+- 有主机或活跃终端会话时 `ConnectionService`（`connectedDevice` 前台服务）持有进程，通知文案由纯函数 `connectionSummary(RepoState, liveTerminalHostIds, seenMarks)` 生成，锁屏采用 `VISIBILITY_PRIVATE` + 脱敏公开通知，只在文案变化时重发；主机清空且无终端会话时 `stopSelf()`。
 - Android 13+ 拒绝 `POST_NOTIFICATIONS` 时服务照常运行，只是通知不可见。
-- 失败、断线、返回前台都保留最后快照并标注状态与成功同步时间；加密缓存只保存最新成功快照里真实存在的 agent。
+- 失败、断线、返回前台都保留最后快照并标注状态与成功同步时间；加密缓存只保存最新成功快照里真实存在的 agent。终端回滚历史（`PaneHistoryCache`）同样经 `SecretBox` 加密存在 `cacheDir/pane-history`（单会话上限 2MB），不落明文。
 - 详情每 3 秒尝试读屏，已有读取时不取消重发；操作记录与草稿按 agent 保存，切页不解除操作锁。草稿与操作记录按 agent 存在 ViewModel 内，支持切页 / 后台 / 旋转；进程死亡后由 `MainActivity.onSaveInstanceState` 存下页面栈编码（`pageTrail()`）与当前草稿，重建时 `restoreTrail(codes, draft)` 逐页回放。草稿必须写回操作存储（`operations.setDraft`），只塞 DetailState 会被第一次同步覆盖。
 - 阅读位置按 pane 记在内存 LRU（上限 80，按访问顺序淘汰）：滚动偏移、是否跟随底部、用户手动暂停。TalkBack 触发的自动暂停与用户暂停分开记录。冻结期间状态序号变化标为待同步，读取期间发生变化的证据保持 stale。
 - 没有 WorkManager 或 Alarm；唯一常驻是上面那个由连接数决定生死的前台服务。
@@ -78,7 +78,7 @@ BridgeCodec 映射 `blocked → WAITING`、`unknown → UNKNOWN`、`done → REV
 
 历史读取有三种结局，界面必须能区分：`truncated=false` 是主机真的没有更早的内容（顶部写「这块分屏只保留最近的屏幕内容，更早的已经滚出缓冲区」——那是分屏缓冲区的边界，不是主机丢数据）；主机返回了 `truncated=true` 就继续翻倍；超时或读失败置 `historyFailed`，顶部出现可点的「读取更早内容 / 读取失败，点一下重试」。`historyFrontier` 记住最后一次**真正拿到**的宽度：失败后重试请求的是这个宽度，而不是更大的宽度——失败后继续加宽，放大的正是刚刚超时的那次请求。`TimeoutCancellationException` 也是 `CancellationException`，`loadPane` 必须先捕获它，否则重试提示永远不会出现。
 
-两条渲染路径：整机终端走 `term/VtScreen.kt`（真 VT 解析：备用屏幕、SGR、括号粘贴、OSC 标题、BEL），分屏走 `ui/TerminalDump.kt`（按列对齐的等宽网格，默认自动换行——快照没有横向滚动，不换行等于丢掉右半边）。`ui/ContrastColor.kt` 把远端假设为浅底终端的墨色提到深底可读。审批证据、复制与核对始终用原始文本；复制整屏只做去 ANSI，不做压缩。
+两条渲染路径：整机终端走 `term/VtScreen.kt`（真 VT 解析：备用屏幕、冒号/分号 SGR、CSI 前缀/中间字节校验、括号粘贴、OSC 标题、BEL、统一 CJK/符号宽度表），分屏走 `ui/TerminalDump.kt`（共享 `VtScreen.charWidth` 与冒号 SGR、按列对齐的等宽网格，支持页内搜索高亮与按散文行折行）。`ui/ContrastColor.kt` 把远端假设为浅底终端的墨色提到深底可读。审批证据、复制与核对始终用原始文本；复制整屏只做去 ANSI，不做压缩；Android 13+ 剪贴板写入默认标记 `EXTRA_IS_SENSITIVE`。
 
 终端输入只有一条链路：`ui/TerminalInputView.kt` 是 `onCheckIsTextEditor()` 为真的自定义 View，`InputConnection` 把 IME 的 commit / deleteSurroundingText（UTF-16 与码点两种）/ 方向键译成 PTY 字节，本地只留一份诊断镜像行；会话切换与重连按 generation 丢弃迟到提交。输入类型是 `TYPE_CLASS_TEXT | MULTI_LINE | NO_SUGGESTIONS | TYPE_TEXT_VARIATION_URI`：URI 变体让 MIUI/EMUI 给出拉丁键盘而不是拼音候选，同时避开 `VISIBLE_PASSWORD` 触发的安全键盘黑屏。`⇧Tab`、`⌫`、`PgUp`、`PgDn` 绕过输入框直接发字节（`ESC[Z` / DEL / `ESC[5~` / `ESC[6~`），桥的按键词表没有这些名字。
 
@@ -110,15 +110,15 @@ AskParser 去 ANSI / 控制字符后只解析末尾的连续编号菜单、y/n�
 
 - 跟随状态（`ui/TerminalDump.kt`）：`follow` 是一个显式意图，`canScrollForward` 只在"没有我们自己的滚动在进行"时才能把它改成 false；用位置反推意图会让内容高于视口的页面一起手就"停止跟随"，停在最老一行。
 
-## 10. 验证
+## 7. 验证
 
-JVM 单元测试 486 个，覆盖 AskParser、BridgeCodec、ApprovalPolicy、ApprovalCopy、OperationState、OperationRpc、HostStore、HostEndpoint、HerdRepository、HerdrClientTransport、ConnectionSummary、KeyboardInteractive、ReadingPause、HistoryLoad、SentMessage、PageStack、PaneStreamPolicy、DesignTokens、NeoGlyph、ContrastColor、TextLinks、TerminalDump、TerminalInputView、TerminalRetryPolicy、TerminalScreen、DailyWorkflow、AgentCommandCatalog、ModelMenu、MenuAnswer、TerminalProblem、InboxPreview、StructureHelpers、VtScreen、UpdateChecker、AttentionAlerts、SeenMarks。
+JVM 单元测试 549 个，覆盖 AskParser、BridgeCodec、ApprovalPolicy、ApprovalCopy、OperationState、OperationRpc、HostStore、HostEndpoint、HerdRepository、HerdrClientTransport、ConnectionSummary、KeyboardInteractive、ReadingPause、HistoryLoad、SentMessage、PageStack、PaneStreamPolicy、PaneHistory、PaneHistoryCache、DesignTokens、NeoGlyph、ContrastColor、TextLinks、TerminalDump、TerminalGrid、TerminalInputView、TerminalRetryPolicy、TerminalScreen、DailyWorkflow、AgentCommandCatalog、AgentMode、ModelMenu、MenuAnswer、TerminalProblem、InboxPreview、StructureHelpers、TranscriptParser、VtScreen、UpdateChecker、AttentionAlerts、SeenMarks。
 
 - DailyWorkflow：队列顺序与 pane ID 搜索、收起搜索保留查询、结构返回来源页（含重复打开）、阅读位置离开后重进保留、连接挂起期间重复重连合并。
-- Repository：编辑后迟到连接、后台迟到快照、回前台立即刷新、取消清理、慢 / 故障主机隔离、主机锁等待超时、同代刷新合并、离线缓存、已接受写入后的刷新失败、首次 pin 保存失败、密钥变化与逐台信任；用虚拟时间与 `runTest` 的 `backgroundScope`。
-- 终端：VT 解析（备用屏幕、SGR、2004 括号粘贴、OSC 标题、BEL）、重连退避 ladder 与不可重试分类、输入提交的 enter 语义、链接提取（含成对括号）、分屏输入所有权与历史回溯策略。
+- Repository：编辑后迟到连接、后台迟到快照、回前台立即刷新、取消清理、慢 / 故障主机隔离、纯 SSH 降级跳过轮询与手动重检、主机锁等待超时、同代刷新合并、离线缓存、已接受写入后的刷新失败、首次 pin 保存失败、密钥变化与逐台信任；用虚拟时间与 `runTest` 的 `backgroundScope`。
+- 终端：VT 解析（备用屏幕、256 色 / 真彩 / 冒号 SGR、CSI 私有扩展防污染、2004 括号粘贴、OSC 标题与超链接、宽字符插入/删除、BEL）、重连退避 ladder 与不可重试分类、输入提交的组合串增量与 enter 语义、搜索高亮、链接提取（含成对括号）、分屏输入所有权与历史回溯策略。
 
-Python 模拟桥接测试覆盖状态转换、并发 mutation、故障原子性、方法级延迟、聚合状态发布，以及无回复 / 不执行 shell 就关闭传输，含真实 Paramiko socket-pair 传输。JVM 传输测试直接跑 JSch → 回环 Paramiko SSH，验证自身请求超时与外部取消的区别、取消关闭 socket 与新连接恢复、写入已提交但回包丢失且不自动重发、认证失败与 pin 不匹配。无 Python / Paramiko 时相关测试明确跳过，用 `HERDR_TEST_PYTHON` 指定解释器。
+Python 模拟桥接测试（43 个）覆盖状态转换、并发 mutation、故障原子性、方法级延迟、聚合状态发布，以及无回复 / 不执行 shell 就关闭传输，含真实 Paramiko socket-pair 传输。JVM 传输测试直接跑 JSch → 回环 Paramiko SSH，验证自身请求超时与外部取消的区别、取消关闭 socket 与新连接恢复、写入已提交但回包丢失且不自动重发、密码单次尝试不误触发多次重试与 pin 不匹配。解释器发现自动探测项目 `.venv/bin/python`（以及 `HERDR_TEST_PYTHON` / `PYTHON` / `python` / `python3`）；本地缺 Paramiko 时显式跳过，CI 通过 `-Dherdly.requireTransportTests=true`（`.github/workflows/ci.yml`）强制失败而非静默跳过。
 
 模拟主机只绑定 loopback，共享状态可重现命令变化、输出不变、接受后读失败、RPC 错误、延迟与多种审批表单；本地 shell 执行必须显式 opt-in，默认 canned 不执行命令。详见 [tools/README.md](../tools/README.md)。
 
@@ -132,7 +132,7 @@ Python 模拟桥接测试覆盖状态转换、并发 mutation、故障原子性�
 
 GitHub 的 REST API 对匿名调用是每小时 60 次/IP。用完之后旧版只会说「GitHub 暂时限流」，用户既装不上也看不出有没有新版。现在先走 API（带 release notes），失败就退到 `github.com/<repo>/releases/latest` 的 302：它没有配额，`Location` 里的 tag 就是版本号，安装包地址按仓库自己的命名拼出来（`Herdly-<version>.apk`），再用 HEAD 确认存在。只有两条都失败才报错。
 
-## 11. 国际化与偏好
+## 8. 国际化与偏好
 
 - 简体中文（`res/values/`）与英文（`res/values-en/`），`res/xml/locales_config.xml` 声明支持语言。Android 13+ 用 `LocaleManager` 应用级语言，切换靠 `configChanges=locale|layoutDirection` + `key(localeRevision)` 原地重组，不重建 Activity（避免黑屏闪烁）；Android 12 及以下提示跟随系统。
 - 非界面层（Repository、SSH、解析器、ViewModel）用 `dev.herdwatch.i18n.Str.get(R.string.x, args)`，provider 在 `HerdwatchApp.onCreate` 安装一次；单元测试用 `TestStrings.install()`。资源与文案规则见 [development.md](development.md)。
@@ -147,11 +147,12 @@ GitHub 的 REST API 对匿名调用是每小时 60 次/IP。用完之后旧版�
   stored payload; the repository exposes it as `RepoState.storeError` and the UI tells the reader
   that machine config cannot be read or saved, rather than appearing to work.
 - A process recreated without an Activity (service restart) starts hidden, so polling runs at the
-  background cadence until ON_START says otherwise. The pill keeps a `dataSync` foreground service
-  that stops itself when the last host disconnects; it is restarted from ON_START and host changes,
-  not from the background, because Android 14 forbids that.
+  background cadence until ON_START says otherwise. `ConnectionService` runs as a `connectedDevice`
+  foreground service (`START_NOT_STICKY`) that stops itself when the last host and terminal session
+  disconnect; it is restarted from ON_START and host/terminal changes, not from the background,
+  because Android 14 forbids that.
 
-## 对话视图：读会话日志而不是读屏幕
+## 9. 对话视图：读会话日志而不是读屏幕
 
 一块分屏有两种读法（见 `docs/product.md` §5），也就是两条互不相干的数据通路：
 

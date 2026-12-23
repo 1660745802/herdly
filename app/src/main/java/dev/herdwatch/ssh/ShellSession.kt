@@ -23,7 +23,6 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
-import java.security.MessageDigest
 import java.util.Base64
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.resume
@@ -159,8 +158,9 @@ class ShellSession(
         val ch = channel?.takeIf { it.isConnected }
             ?: throw ShellConnectException(Str.get(R.string.ssh_not_connected, config.label))
         val handle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
-            // A blocked socket read only unblocks when the channel goes away.
-            if (cause is CancellationException) runCatching { ch.disconnect() }
+            // A blocked socket read only unblocks when the channel goes away; disconnect off the
+            // cancelling thread so Main never blocks on a stalled peer.
+            if (cause is CancellationException) SshCloser.closeAsync { ch.disconnect() }
         }
         try {
             withContext(Dispatchers.IO) { pump(ch, onBytes) }
@@ -209,9 +209,11 @@ class ShellSession(
             connectingSocket = null
             currentChannel to (currentSessions to currentSocket)
         }
-        runCatching { ch?.disconnect() }
-        resources.first.forEach { candidate -> runCatching { candidate.disconnect() } }
-        runCatching { resources.second?.close() }
+        SshCloser.closeAsync {
+            runCatching { ch?.disconnect() }
+            resources.first.forEach { candidate -> runCatching { candidate.disconnect() } }
+            runCatching { resources.second?.close() }
+        }
     }
 
     // ------------------------------------------------------------------ internals
@@ -257,13 +259,14 @@ class ShellSession(
         val jsch = JSch()
         jsch.hostKeyRepository = pinningRepository(pinned)
         if (config.authType == AuthType.KEY) {
+            val keyBytes = config.secret.replace("\r\n", "\n").toByteArray()
             val passphrase = config.passphrase.takeIf { it.isNotBlank() }?.toByteArray()
-            jsch.addIdentity(
-                "herdwatch-key",
-                config.secret.replace("\r\n", "\n").toByteArray(),
-                null,
-                passphrase,
-            )
+            try {
+                jsch.addIdentity("herdwatch-key", keyBytes, null, passphrase)
+            } finally {
+                keyBytes.fill(0)
+                passphrase?.fill(0)
+            }
         }
         // One host, up to two addresses: the shell page uses the same fallback logic as the
         // bridge, so a config that works for agents also works for a raw terminal. Only an
@@ -277,16 +280,11 @@ class ShellSession(
                 "PreferredAuthentications",
                 if (config.authType == AuthType.PASSWORD) "password,keyboard-interactive" else "publickey",
             )
-            // Strict checking always runs inside the handshake. With no pin the repository rejects
-            // the key after recording its fingerprint, so credentials are never sent before
-            // confirmation.
-            candidate.setConfig("StrictHostKeyChecking", "yes")
-            // Match OpenSSH's preference so the fingerprint shown to the user is the one an
-            // administrator gets from ssh-keygen, not whichever curve JSch happens to like first.
-            candidate.setConfig("server_host_key", HOST_KEY_ALGORITHMS)
+            applyStrongSshAlgorithms(candidate)
             candidate.serverAliveInterval = 30_000
             candidate.serverAliveCountMax = 3
             if (config.authType == AuthType.PASSWORD) {
+                candidate.setConfig("MaxAuthTries", "1")
                 candidate.setPassword(config.secret)
                 candidate.userInfo = passwordUserInfo(config.secret)
             }
@@ -416,7 +414,7 @@ class ShellSession(
 
     private fun pinningRepository(pinned: String?): HostKeyRepository = object : HostKeyRepository {
         override fun check(host: String, key: ByteArray): Int {
-            val observed = fingerprintOf(key)
+            val observed = sshKeyFingerprint(key)
             lastSeenFingerprint = observed
             lastSeenType = keyAlgorithm(key)
             return if (pinned != null && observed == pinned) {
@@ -436,12 +434,7 @@ class ShellSession(
 
     private fun fingerprintOf(s: Session): String {
         val encoded = s.hostKey?.key ?: error(Str.get(R.string.ssh_no_host_key))
-        return fingerprintOf(Base64.getDecoder().decode(encoded))
-    }
-
-    private fun fingerprintOf(key: ByteArray): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(key)
-        return "SHA256:" + Base64.getEncoder().withoutPadding().encodeToString(digest)
+        return sshKeyFingerprint(Base64.getDecoder().decode(encoded))
     }
 
     /** Make a JSch failure readable, and make a timeout identifiable in the text. */
@@ -535,15 +528,19 @@ internal fun looksLikeOneTimeCode(prompt: String): Boolean {
  * JSch hands every keyboard-interactive round to a [com.jcraft.jsch.UserInfo]. Without one, a host
  * that only offers `keyboard-interactive` looks like a wrong password.
  */
-private fun passwordUserInfo(secret: String): com.jcraft.jsch.UserInfo =
+internal fun passwordUserInfo(secret: String): com.jcraft.jsch.UserInfo =
     object : com.jcraft.jsch.UserInfo, com.jcraft.jsch.UIKeyboardInteractive {
+        private var interactiveAnswered = false
+
         override fun getPassphrase(): String = secret
 
         override fun getPassword(): String = secret
 
-        override fun promptPassword(message: String?): Boolean = true
+        // The password is already supplied via Session.setPassword(); returning true here makes
+        // JSch re-submit the exact same rejected password up to MaxAuthTries (6x), risking lockouts.
+        override fun promptPassword(message: String?): Boolean = false
 
-        override fun promptPassphrase(message: String?): Boolean = true
+        override fun promptPassphrase(message: String?): Boolean = false
 
         override fun promptYesNo(message: String?): Boolean = false
 
@@ -555,7 +552,7 @@ private fun passwordUserInfo(secret: String): com.jcraft.jsch.UserInfo =
             instruction: String?,
             prompt: Array<String>,
             echo: BooleanArray,
-        ): Array<String> {
+        ): Array<String>? {
             when (val refusal = keyboardInteractiveRefusal(prompt.toList(), echo.toList())) {
                 ChallengeRefusal.ONE_TIME_CODE ->
                     throw ShellChallengeUnsupportedException(Str.get(R.string.ssh_challenge_unsupported))
@@ -563,6 +560,9 @@ private fun passwordUserInfo(secret: String): com.jcraft.jsch.UserInfo =
                     throw ShellChallengeUnsupportedException(Str.get(R.string.ssh_challenge_not_password))
                 null -> Unit
             }
+            if (prompt.isEmpty()) return emptyArray()
+            if (interactiveAnswered) return null
+            interactiveAnswered = true
             return Array(prompt.size) { secret }
         }
     }

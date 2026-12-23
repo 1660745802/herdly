@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="hosts_title">Machines</string>
     <plurals name="hosts_subtitle_count">
         <item quantity="one">%1$d machine · %2$d connected</item>
@@ -9,7 +9,6 @@
         <item quantity="one">%1$d/%2$d online</item>
         <item quantity="other">%1$d/%2$d online</item>
     </plurals>
-    <string name="hosts_usage_security">Usage and security</string>
     <string name="hosts_empty_title">Add your first machine</string>
     <string name="hosts_empty_body">All it needs is SSH. The terminal always works; live sessions are an extra that needs herdr remote-api-bridge on the host.</string>
     <string name="hosts_empty_action">Add a machine</string>
@@ -36,7 +35,8 @@
     </plurals>
     <string name="hosts_connecting_ellipsis">Connecting…</string>
     <string name="hosts_failed_reason">%1$s</string>
-    <string name="hosts_bridge_absent">SSH works — no Herdr bridge</string>
+    <string name="hosts_pure_ssh_mode">Pure SSH mode — terminal ready</string>
+    <string name="hosts_recheck_herdr">Check Herdr</string>
     <string name="hosts_last_sync">Last successful sync: %1$s</string>
     <string name="hosts_failure_hint">Check the network and SSH credentials. If SSH is fine, check the Herdr command on the host.</string>
     <string name="hosts_menu_edit">Edit connection</string>
@@ -69,7 +69,7 @@
     <string name="hosts_key_first_trust">Matches, trust and connect</string>
     <string name="hosts_route_primary">via primary %1$s</string>
     <string name="hosts_route_fallback">via fallback %1$s</string>
-    <string name="hosts_bridge_check_hint">On the host: herdr remote-api-bridge --check</string>
+    <string name="hosts_bridge_check_hint" tools:ignore="TypographyDashes">On the host: herdr remote-api-bridge --check</string>
     <string name="hosts_tmux_hint">To survive the system reclaiming this app, run the agent inside tmux on the host — after a reconnect, tmux attach brings the same screen back.</string>
     <string name="hosts_end_title">End the session on %1$s?</string>
     <string name="hosts_end_body">This closes the SSH connection and stops whatever is running in the foreground of that shell.</string>

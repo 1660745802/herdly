@@ -76,11 +76,19 @@ class VtScreen(
     private var revision = 0L
     private var dirty = false
 
+    @Synchronized
+    fun applicationCursorKeys(): Boolean = appCursorKeys
+
+    @Synchronized
+    fun bracketedPaste(): Boolean = bracketedPaste
+
     // Parser state.
     private var state = S_GROUND
     private var params = IntArray(MAX_CSI_PARAMS)
+    private var paramSub = BooleanArray(MAX_CSI_PARAMS)
     private var paramCount = 0
     private var digit = -1
+    private var pendingSub = false
     private var prefix = 0
     private var intermediate = 0
     private var csiLength = 0
@@ -422,7 +430,10 @@ class VtScreen(
                         var prevCol = col - 1
                         if (row.cells[prevCol].cont && prevCol > 0) prevCol--
                         val prev = row.cells[prevCol]
-                        prev.combining = (prev.combining ?: StringBuilder()).appendCodePoint(cp)
+                        val builder = prev.combining ?: StringBuilder(4).also { prev.combining = it }
+                        if (builder.codePointCount(0, builder.length) < MAX_COMBINING) {
+                            builder.appendCodePoint(cp)
+                        }
                     }
                     continue
                 }
@@ -440,8 +451,8 @@ class VtScreen(
             }
             scrollback.addLast(row)
         }
-        markDirty()
-        dirty = true
+        dirty = false
+        revision++
     }
 
     // ------------------------------------------------------------------ parser
@@ -570,6 +581,7 @@ class VtScreen(
         state = S_CSI
         paramCount = 0
         digit = -1
+        pendingSub = false
         prefix = 0
         intermediate = 0
         csiLength = 0
@@ -598,11 +610,12 @@ class VtScreen(
                 val d = cp - '0'.code
                 digit = if (digit < 0) d else (digit * 10 + d).coerceAtMost(65535)
             }
-            cp == ';'.code || cp == ':'.code || cp == ','.code -> pushParam()
+            cp == ';'.code || cp == ','.code -> pushParam(nextIsSub = false)
+            cp == ':'.code -> pushParam(nextIsSub = true)
             cp in 0x3C..0x3F -> prefix = cp
             cp in 0x20..0x2F -> intermediate = cp
             cp in 0x40..0x7E -> {
-                if (pushParam()) dispatchCsi(cp)
+                if (pushParam(nextIsSub = false)) dispatchCsi(cp)
                 state = S_GROUND
                 prefix = 0
                 intermediate = 0
@@ -627,7 +640,7 @@ class VtScreen(
             }
             ESC -> state = S_OSC_ESC
             // A runaway OSC (a program that never terminates it) must not grow without bound.
-            else -> if (oscBuffer.length < oscLimit()) oscBuffer.append(cp.toChar())
+            else -> if (oscBuffer.length < oscLimit()) oscBuffer.appendCodePoint(cp)
         }
     }
 
@@ -733,13 +746,16 @@ class VtScreen(
         if (cp == ESC) state = S_STRING_ESC
     }
 
-    private fun pushParam(): Boolean {
+    private fun pushParam(nextIsSub: Boolean): Boolean {
         if (paramCount >= params.size) {
             state = S_CSI_IGNORE
             return false
         }
-        params[paramCount++] = digit
+        params[paramCount] = digit
+        paramSub[paramCount] = pendingSub
+        paramCount++
         digit = -1
+        pendingSub = nextIsSub
         return true
     }
 
@@ -753,6 +769,23 @@ class VtScreen(
     // ------------------------------------------------------------------ CSI dispatch
 
     private fun dispatchCsi(final: Int) {
+        // Private-parameter prefixes (`>`, `<`, `=`, `?`) and intermediate bytes (` `, `!`, ...)
+        // denote distinct sequences (e.g. `CSI > 4;2m` modifyOtherKeys, `CSI > 1u` Kitty keyboard,
+        // `CSI 2 SP q` cursor style). Only dispatch the exact prefix/intermediate combinations we
+        // emulate so modern terminal queries never corrupt SGR colors or cursor state.
+        if (prefix != 0) {
+            if (prefix == '?'.code && intermediate == 0) {
+                when (final) {
+                    'h'.code -> setModes(true)
+                    'l'.code -> setModes(false)
+                }
+            }
+            return
+        }
+        if (intermediate != 0) {
+            if (intermediate == '!'.code && final == 'p'.code) softReset()
+            return
+        }
         when (final) {
             'A'.code -> cursorUp(paramOr1(0))
             'B'.code, 'e'.code -> cursorDown(paramOr1(0))
@@ -864,12 +897,28 @@ class VtScreen(
             return
         }
         while (i < paramCount) {
-            when (val code = params[i].let { if (it < 0) 0 else it }) {
+            // Skip stray subparameters belonging to an unrecognised/previous group so a subparam
+            // like `:0` never triggers SGR 0 reset.
+            if (paramSub[i]) {
+                i++
+                continue
+            }
+            val code = params[i].let { if (it < 0) 0 else it }
+            val hasSub = i + 1 < paramCount && paramSub[i + 1]
+            when (code) {
                 0 -> pen.reset()
                 1 -> pen.bold = true
                 2 -> pen.dim = true
                 3 -> pen.italic = true
-                4 -> pen.underline = true
+                4 -> {
+                    if (hasSub) {
+                        val sub = params[i + 1].let { if (it < 0) 0 else it }
+                        pen.underline = sub > 0
+                        while (i + 1 < paramCount && paramSub[i + 1]) i++
+                    } else {
+                        pen.underline = true
+                    }
+                }
                 7 -> pen.inverse = true
                 22 -> {
                     pen.bold = false
@@ -886,22 +935,51 @@ class VtScreen(
                 in 100..107 -> pen.bg = code - 100 + 8
                 38, 48 -> {
                     val isForeground = code == 38
-                    when (params.getOrNull(i + 1)) {
-                        5 -> {
-                            val n = params.getOrNull(i + 2) ?: 0
-                            if (isForeground) pen.fg = n.coerceIn(0, 255) else pen.bg = n.coerceIn(0, 255)
-                            i += 2
+                    if (hasSub) {
+                        // ISO-8613-6 colon subparameters: `38:5:n`, `38:2:r:g:b`, `38:2::r:g:b`.
+                        val subStart = i + 1
+                        var subEnd = subStart
+                        while (subEnd < paramCount && paramSub[subEnd]) subEnd++
+                        val subCount = subEnd - subStart
+                        when (params[subStart]) {
+                            5 -> if (subCount >= 2) {
+                                val n = params[subStart + 1].coerceIn(0, 255)
+                                if (isForeground) pen.fg = n else pen.bg = n
+                            }
+                            2 -> {
+                                // 5+ subparams carry an explicit/empty colorspace slot before R,G,B.
+                                val off = if (subCount >= 5) subStart + 2 else subStart + 1
+                                if (off + 2 < subEnd) {
+                                    val r = params[off].coerceIn(0, 255)
+                                    val g = params[off + 1].coerceIn(0, 255)
+                                    val b = params[off + 2].coerceIn(0, 255)
+                                    val rgb = TRUE_COLOR_FLAG or (r shl 16) or (g shl 8) or b
+                                    if (isForeground) pen.fg = rgb else pen.bg = rgb
+                                }
+                            }
                         }
-                        2 -> {
-                            val r = (params.getOrNull(i + 2) ?: 0).coerceIn(0, 255)
-                            val g = (params.getOrNull(i + 3) ?: 0).coerceIn(0, 255)
-                            val b = (params.getOrNull(i + 4) ?: 0).coerceIn(0, 255)
-                            val rgb = TRUE_COLOR_FLAG or (r shl 16) or (g shl 8) or b
-                            if (isForeground) pen.fg = rgb else pen.bg = rgb
-                            i += 4
+                        i = subEnd - 1
+                    } else {
+                        when (params.getOrNull(i + 1)) {
+                            5 -> {
+                                val n = params.getOrNull(i + 2) ?: 0
+                                if (isForeground) pen.fg = n.coerceIn(0, 255) else pen.bg = n.coerceIn(0, 255)
+                                i += 2
+                            }
+                            2 -> {
+                                val r = (params.getOrNull(i + 2) ?: 0).coerceIn(0, 255)
+                                val g = (params.getOrNull(i + 3) ?: 0).coerceIn(0, 255)
+                                val b = (params.getOrNull(i + 4) ?: 0).coerceIn(0, 255)
+                                val rgb = TRUE_COLOR_FLAG or (r shl 16) or (g shl 8) or b
+                                if (isForeground) pen.fg = rgb else pen.bg = rgb
+                                i += 4
+                            }
+                            else -> Unit
                         }
-                        else -> Unit
                     }
+                }
+                else -> {
+                    while (i + 1 < paramCount && paramSub[i + 1]) i++
                 }
             }
             i++
@@ -969,6 +1047,7 @@ class VtScreen(
         if (index < width && row.cells[index].cont && index > 0) index--
         val cell = row.cells[index]
         val builder = cell.combining ?: StringBuilder(4).also { cell.combining = it }
+        if (builder.codePointCount(0, builder.length) >= MAX_COMBINING) return
         builder.appendCodePoint(cp)
         row.touch()
         markDirty()
@@ -1110,6 +1189,7 @@ class VtScreen(
         val shift = n.coerceIn(1, width - cursorCol)
         val fresh = Array(width) { Cell() }
         for (c in 0 until cursorCol) fresh[c] = old[c]
+        if (cursorCol > 0 && old[cursorCol].cont) fresh[cursorCol - 1].reset()
         for (c in cursorCol until width) {
             val source = c - shift
             if (source < cursorCol) {
@@ -1118,6 +1198,10 @@ class VtScreen(
                 fresh[c] = old[source]
             }
         }
+        if (cursorCol + shift < width && fresh[cursorCol + shift].cont) {
+            fresh[cursorCol + shift].reset()
+        }
+        if (width > 0 && fresh[width - 1].wide) fresh[width - 1].reset()
         row.cells = fresh
         row.wrapped = false
         row.touch()
@@ -1130,6 +1214,7 @@ class VtScreen(
         val shift = n.coerceIn(1, width - cursorCol)
         val fresh = Array(width) { Cell() }
         for (c in 0 until cursorCol) fresh[c] = old[c]
+        if (cursorCol > 0 && old[cursorCol].cont) fresh[cursorCol - 1].reset()
         for (c in cursorCol until width) {
             val source = c + shift
             if (source < width) {
@@ -1138,6 +1223,7 @@ class VtScreen(
                 fresh[c].bg = pen.bg
             }
         }
+        if (cursorCol < width && fresh[cursorCol].cont) fresh[cursorCol].reset()
         row.cells = fresh
         row.wrapped = false
         row.touch()
@@ -1164,6 +1250,9 @@ class VtScreen(
 
     private fun setAlternateScreen(on: Boolean, clear: Boolean, restoreCursor: Boolean) {
         if (on == alternate) return
+        scrollTop = 0
+        scrollBottom = height - 1
+        originMode = false
         if (on) {
             if (restoreCursor) alternatesReturn = captureCursor()
             primaryGrid = grid
@@ -1490,6 +1579,8 @@ class VtScreen(
         const val MAX_OSC_CHARS = 512
         const val MAX_STATUS_OSC_CHARS = 4096
         const val MAX_STATUS_TEXT = 200
+        /** Upper bound on combining marks per cell to prevent Zalgo/combining-mark rendering DoS. */
+        const val MAX_COMBINING = 16
 
         /**
          * Terminal cell width of a code point: 0 for combining/format characters, 2 for
@@ -1522,6 +1613,7 @@ class VtScreen(
             in 0xFE30..0xFE6F -> true
             in 0xFF00..0xFF60 -> true
             in 0xFFE0..0xFFE6 -> true
+            in 0x2600..0x27BF -> true
             in 0x1F300..0x1FAFF -> true
             in 0x20000..0x3FFFD -> true
             else -> false

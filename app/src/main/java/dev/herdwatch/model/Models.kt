@@ -294,7 +294,11 @@ data class HostRuntime(
     val pendingKey: PendingHostKey? = null,
     /** The address the live connection is actually using, when it differs from the primary one. */
     val activeAddress: String? = null,
-)
+) {
+    /** True when SSH reached the machine but `herdr` bridge is absent — degraded to pure SSH mode. */
+    val isPureSsh: Boolean
+        get() = (conn as? ConnState.Failed)?.kind == FailureKind.BRIDGE
+}
 
 /** A host key awaiting the user's confirmation, with the algorithm name OpenSSH would print. */
 data class PendingHostKey(val fingerprint: String, val keyType: String? = null)

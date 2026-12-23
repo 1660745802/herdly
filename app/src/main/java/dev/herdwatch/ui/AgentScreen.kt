@@ -14,9 +14,12 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.input.pointer.pointerInput
+import kotlin.math.roundToInt
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -76,9 +79,6 @@ import dev.herdwatch.R
 import dev.herdwatch.data.AppPreferences
 import androidx.compose.runtime.derivedStateOf
 import dev.herdwatch.terminal.TerminalCoreState
-import dev.herdwatch.terminal.TerminalEvent
-import dev.herdwatch.terminal.TerminalSessionReducer
-import dev.herdwatch.terminal.TerminalSessionState
 import dev.herdwatch.domain.requiresStandingConfirmation
 import dev.herdwatch.domain.AgentCli
 import dev.herdwatch.domain.AgentCommand
@@ -100,6 +100,7 @@ import dev.herdwatch.term.VtRun
 import dev.herdwatch.term.VtSnapshot
 import dev.herdwatch.model.Ask
 import dev.herdwatch.model.AskConfidence
+import dev.herdwatch.model.AskKind
 import dev.herdwatch.model.AskOption
 import dev.herdwatch.ui.design.DsElev
 import dev.herdwatch.ui.design.DsRadius
@@ -451,14 +452,7 @@ fun AgentScreen(
     // showing it made the phone disagree with what is actually on the machine (cursor/erase/
     // alternate-screen differences). Keep the stream for input and ownership, not for pixels.
     val liveSnapshot: VtSnapshot? = null
-    val liveText: String? = null
-    // Everything the terminal knows, in one place: the transcript as remote content plus anything
-    // typed and not yet acknowledged, and where the reader is. Declared before the first effect that
-    // feeds it, because an event sent in a `LaunchedEffect` has to have somewhere to land.
-    val terminalState = remember(agent.key) { mutableStateOf(TerminalSessionState(paneKey = agent.key)) }
-    fun terminalEvent(event: TerminalEvent) {
-        terminalState.value = TerminalSessionReducer.reduce(terminalState.value, event)
-    }    // The reader's row. A plain float, not a ScrollState: the grid is a Canvas with no scrollable
+    // The reader's row. A plain float, not a ScrollState: the grid is a Canvas with no scrollable
     // container to attach one to, so there was nothing to scroll it — the only writers were the
     // follow below, which is why the page could not be dragged at all.
     var gridRows by remember(agent.key) { mutableFloatStateOf(0f) }
@@ -524,10 +518,16 @@ fun AgentScreen(
     var findOpen by remember(agent.key) { mutableStateOf(false) }
     var findQuery by remember(agent.key) { mutableStateOf("") }
     var findAt by remember(agent.key) { mutableIntStateOf(0) }
-    val findLines = remember(visibleText) { stripAnsi(visibleText).lines() }
-    val findMatches = remember(findLines, findQuery) {
-        if (findQuery.isBlank()) emptyList() else findLines.indices.filter { index ->
-            findLines[index].contains(findQuery, ignoreCase = true)
+    val findLines = remember(visibleText, findOpen) {
+        if (!findOpen) emptyList() else stripAnsi(visibleText).lines()
+    }
+    val findMatches = remember(findLines, findQuery, findOpen, gridScanner) {
+        if (!findOpen || findQuery.isBlank()) {
+            emptyList()
+        } else {
+            gridScanner?.matchingRows(findQuery) ?: findLines.indices.filter { index ->
+                findLines[index].contains(findQuery, ignoreCase = true)
+            }
         }
     }
     val findLine = if (findMatches.isEmpty()) -1 else findMatches[findAt.coerceIn(0, findMatches.lastIndex)]
@@ -558,28 +558,6 @@ fun AgentScreen(
         val target = pendingScroll ?: return@LaunchedEffect
         gridRows = target.toInt().toFloat()
         pendingScroll = null
-    }
-    // The transport speaks exactly one language to this page now: a snapshot with a revision.
-    // Live frames and polled reads are both just newer or older content, and the reducer decides.
-    val liveRevision = liveSnapshot?.revision
-    var snapshotSeq by remember(agent.key) { mutableLongStateOf(0L) }
-    var lastIncoming by remember(agent.key) { mutableStateOf("") }
-    // Optimistic keystrokes live only in the local rows until the next authoritative snapshot.
-    // Track them so an unchanged remote frame still reconciles and clears the local echo.
-    var localEchoRevision by remember(agent.key) { mutableLongStateOf(0L) }
-    var reconciledEchoRevision by remember(agent.key) { mutableLongStateOf(0L) }
-    LaunchedEffect(agent.key, liveRevision, detail.text, detail.loadedAt, stickToBottom) {
-        // Live frames count from zero and polled reads carry epoch millis, so comparing them
-        // would let one poll lock every later live frame out. Arrival order is the order here.
-        val revision = ++snapshotSeq
-        val incoming = trimmedHistory
-        val echoNeedsReconcile = localEchoRevision != reconciledEchoRevision
-        if (incoming.isNotBlank() && (incoming != lastIncoming || echoNeedsReconcile)) {
-            lastIncoming = incoming
-            reconciledEchoRevision = localEchoRevision
-            terminalEvent(TerminalEvent.Snapshot(incoming, revision = revision))
-        }
-        terminalEvent(TerminalEvent.Connection(connected = detail.hostConnected, streaming = paneTerminal?.streaming == true, error = detail.error))
     }
     LaunchedEffect(agent.key, detail.text, detail.loadedAt) {
         // The first snapshot on re-entry establishes a baseline; display-only changes must not
@@ -653,20 +631,28 @@ fun AgentScreen(
     // and the page looks stuck. An idle pane does not deserve a round trip a second, so the cadence
     // follows the status instead of being one compromise number.
     val workingNow by rememberUpdatedState(agent.status == AgentStatus.WORKING)
-    // While a draft is being typed the user is watching the prompt for their own characters, so the
-    // page pays for a faster cadence only in that window.
+    // While a draft is being typed or keys were just typed directly into the pane terminal, use a
+    // faster refresh cadence so the user sees their own characters promptly without waiting 3s.
+    var lastTerminalInputAt by remember(agent.key) { mutableLongStateOf(0L) }
     val typingDraft by rememberUpdatedState(detail.draft.isNotEmpty() || detail.sending)
+    LaunchedEffect(agent.key, lastTerminalInputAt) {
+        if (lastTerminalInputAt == 0L) return@LaunchedEffect
+        delay(260L)
+        if (!currentSending && !currentLoading && !currentPaused) latestRefresh()
+    }
     LaunchedEffect(agent.key) {
         while (true) {
+            val recentlyTyped = lastTerminalInputAt > 0L && System.currentTimeMillis() - lastTerminalInputAt < 4_000L
             delay(
                 when {
-                    typingDraft -> 700L
+                    typingDraft || recentlyTyped -> 700L
                     workingNow -> 1_000L
                     else -> 3_000L
                 },
             )
             // Always poll the host screen: the page no longer paints the live VT snapshot, so a
-            // "healthy" stream must not suppress the authoritative pane.read updates.            if (!currentSending && !currentLoading && !currentPaused) latestRefresh()
+            // "healthy" stream must not suppress the authoritative pane.read updates.
+            if (!currentSending && !currentLoading && !currentPaused) latestRefresh()
         }
     }
 
@@ -776,7 +762,7 @@ fun AgentScreen(
                         // "Whole screen" means the whole screen: the condensed form is for the
                         // selection sheet, a bug report needs the blank rows and rules intact.
                         // SGR is dropped because escapes paste as garbage into the next app.
-                        clipboard.setText(AnnotatedString(stripAnsi(detail.text)))
+                        copyToClipboard(context, "screen", stripAnsi(detail.text), sensitive = true)
                         Toast.makeText(context, copiedScreenToast, Toast.LENGTH_SHORT).show()
                     },
                     enabled = detail.text.isNotBlank(),
@@ -803,7 +789,8 @@ fun AgentScreen(
                         menu = false
                         val text = clipboard.getText()?.text
                         if (!text.isNullOrEmpty()) {
-                            val bracketed = paneTerminal?.liveSnapshot?.bracketedPaste == true
+                            val bracketed = paneTerminal?.bracketedPaste == true ||
+                                paneTerminal?.liveSnapshot?.bracketedPaste == true
                             onSendRawBytes(bracketedPastePayload(text, bracketed))
                         }
                     },
@@ -1061,6 +1048,8 @@ fun AgentScreen(
                 // The log is read from its tail, so "older" means "fetch a longer tail" - the same
                 // idea as the terminal's history, one window per page.
                 onLoadOlder = onLoadMoreChat,
+                loadingOlder = detail.transcriptLoading && detail.transcriptReadAt > 0L,
+                historyEnded = detail.transcriptEnded,
                 paneOnly = paneOnly,
                 agentKind = agent.kind,
                 modifier = Modifier.fillMaxSize(),
@@ -1103,7 +1092,7 @@ fun AgentScreen(
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                         // A live stream already has something to draw while the first polled
                         // snapshot is still in flight, so the spinner must not cover it.
-                        if (detail.text.isBlank() && detail.loading && liveText == null) {
+                        if (detail.text.isBlank() && detail.loading) {
                             Row(Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                                 NeoSpinner(Modifier.size(20.dp), color = TerminalMuted)
                                 Text(stringResource(R.string.agent_reading_screen), color = TerminalMuted)
@@ -1118,6 +1107,30 @@ fun AgentScreen(
                             // layout state belonged to the old grid. Switching readings is a new
                             // look at the pane, not a recomposition of the old one.
                             key(agent.key, view) {
+                            val currentFont = rememberUpdatedState(fontSize)
+                            val pinch = Modifier.pointerInput(Unit) {
+                                awaitEachGesture {
+                                    var base = 0f
+                                    var accumulated = 1f
+                                    do {
+                                        val event = awaitPointerEvent()
+                                        val pressed = event.changes.count { it.pressed }
+                                        if (pressed >= 2) {
+                                            if (base == 0f) {
+                                                base = currentFont.value
+                                                accumulated = 1f
+                                            }
+                                            accumulated *= event.calculateZoom()
+                                            val next = ((base * accumulated).coerceIn(
+                                                AppPreferences.MIN_FONT,
+                                                AppPreferences.MAX_FONT,
+                                            ) * 2f).roundToInt() / 2f
+                                            onFontSize(next)
+                                            event.changes.forEach { it.consume() }
+                                        }
+                                    } while (event.changes.any { it.pressed })
+                                }
+                            }
                             TerminalCanvas(
                                 text = visibleText,
                                 preParsedRows = parsedTerminal?.rows,
@@ -1135,6 +1148,9 @@ fun AgentScreen(
                                 // the grid until the agent's own layout is on screen at once. Below the
                                 // legible floor the canvas stops shrinking and pans instead.
                                 fontSize = fontSize,
+                                modifier = pinch,
+                                searchQuery = if (findOpen) findQuery else "",
+                                activeSearchRow = if (findOpen) findLine else -1,
                                 // A real terminal opens at column zero. Landing at the right edge
                                 // hid prompts and the start of long lines (and made the pane look
                                 // processed).
@@ -1160,12 +1176,6 @@ fun AgentScreen(
                                     gridRows = target.coerceIn(0f, gridMaxScroll.coerceAtLeast(target))
                                     anchorRows = (bottomRow() - gridRows).coerceAtLeast(0f)
                                     val following = kotlin.math.abs(gridRows - bottomRow()) <= 1f
-                                    terminalEvent(
-                                        TerminalEvent.FollowChanged(
-                                            following = following,
-                                            firstVisibleRow = gridRows.toInt(),
-                                        ),
-                                    )
                                     onTerminalFollow(
                                         following,
                                         (bottomRow() - gridRows).coerceAtLeast(0f).toInt(),
@@ -1178,9 +1188,6 @@ fun AgentScreen(
                                         stickToBottom = true
                                         unseenOutput = false
                                         anchorRows = 0f
-                                        terminalEvent(
-                                            TerminalEvent.FollowChanged(following = true, firstVisibleRow = gridRows.toInt()),
-                                        )
                                     }
                                 },
                                 following = stickToBottom,
@@ -1283,7 +1290,7 @@ fun AgentScreen(
                                         enabled = gridSelectionText.isNotBlank(),
                                         onClick = {
                                             if (gridSelectionText.isNotBlank()) {
-                                                clipboard.setText(AnnotatedString(gridSelectionText))
+                                                copyToClipboard(context, "selection", gridSelectionText, sensitive = true)
                                                 Toast.makeText(context, copiedToast, Toast.LENGTH_SHORT).show()
                                             }
                                             gridSelection = null
@@ -1317,18 +1324,20 @@ fun AgentScreen(
                             AndroidView(
                                 factory = { context -> TerminalInputView(context).also { paneInputView = it } },
                                 update = { view ->
-                                    view.isEnabled = true
+                                    view.isEnabled = detail.canSend
                                     view.onBytes = { out ->
-                                        // Echoed locally before it leaves: the phone must show the
-                                        // character the moment the key is pressed, not when the
-                                        // remote pane's next frame happens to arrive.
-                                        localEchoRevision++
-                                        terminalEvent(TerminalEvent.Keystroke(out))
+                                        lastTerminalInputAt = System.currentTimeMillis()
                                         if (paneInputIsPlainText(out)) onTypeIntoPane(out)
                                         else onTypeBytesIntoPane(out.toByteArray(Charsets.UTF_8))
                                     }
-                                    view.applicationCursorKeys = { paneTerminal?.liveSnapshot?.applicationCursorKeys == true }
-                                    view.bracketedPaste = { paneTerminal?.liveSnapshot?.bracketedPaste == true }
+                                    view.applicationCursorKeys = {
+                                        paneTerminal?.applicationCursorKeys == true ||
+                                            paneTerminal?.liveSnapshot?.applicationCursorKeys == true
+                                    }
+                                    view.bracketedPaste = {
+                                        paneTerminal?.bracketedPaste == true ||
+                                            paneTerminal?.liveSnapshot?.bracketedPaste == true
+                                    }
                                     // A different pane must not inherit the previous pane's shadow
                                     // line or a commit the keyboard queued for it.
                                     if (view.tag != agent.key) {
@@ -1397,6 +1406,9 @@ fun AgentScreen(
                         focusManager.clearFocus()
                         keyboard?.hide()
                     },
+                    onInspectTerminal = if (view == AgentReading.CHAT) {
+                        { onSelectReading(AgentReading.TERMINAL) }
+                    } else null,
                     enabled = detail.canChoose,
                     blockedReason = detail.error ?: detail.operationNotice ?: when {
                         detail.truncated -> stringResource(R.string.agent_blocked_truncated)
@@ -1434,7 +1446,13 @@ fun AgentScreen(
                     onClose = { findOpen = false },
                 )
             }
-            AnimatedVisibility(view == AgentReading.TERMINAL && keyRows > 0) {
+            // When an expanded approval card is on screen, yield the 2-row key bar so the terminal
+            // viewport stays legible above the card and thumbs do not mis-tap keys vs approval rows.
+            AnimatedVisibility(
+                visible = view == AgentReading.TERMINAL && keyRows > 0 && (detail.ask == null || typing),
+                enter = fadeIn(tween(motionMillis(120))) + expandVertically(tween(motionMillis(160))),
+                exit = fadeOut(tween(motionMillis(100))) + shrinkVertically(tween(motionMillis(140))),
+            ) {
                 Column {
                     // Same key material as the terminal key bar: NeoKey, not an outlined Material
                     // button, so a thumb learns one key shape across both pages. Two fixed rows
@@ -1452,7 +1470,8 @@ fun AgentScreen(
                         // y/n/Stop shortcuts made the bar change shape by screen and hid the keys
                         // a terminal user actually expects; agent decisions already have their own
                         // card above, and Stop lives in the overflow menu.
-                        val appCursor = paneTerminal?.liveSnapshot?.applicationCursorKeys == true
+                        val appCursor = paneTerminal?.applicationCursorKeys == true ||
+                            paneTerminal?.liveSnapshot?.applicationCursorKeys == true
                         fun arrow(letter: Char): String = if (appCursor) "\u001BO$letter" else "\u001B[$letter"
                         val firstRow = if (keyRows == 1) {
                             listOf(
@@ -1510,6 +1529,8 @@ fun AgentScreen(
                                         NeoKey(
                                             label = label,
                                             dark = true,
+                                            enabled = detail.canSend,
+                                            repeatable = label in setOf("⌫", "↑", "↓", "←", "→"),
                                             onPress = {
                                                 if (key == "__ctrl") {
                                                     ctrlSheetOpen = true
@@ -1517,6 +1538,7 @@ fun AgentScreen(
                                                     // Every key is sent as the exact byte sequence a
                                                     // terminal expects; no bridge key-name vocabulary
                                                     // lies between the user and the PTY.
+                                                    lastTerminalInputAt = System.currentTimeMillis()
                                                     onSendRawBytes(key)
                                                 }
                                             },
@@ -1583,16 +1605,13 @@ fun AgentScreen(
                     BasicTextField(
                         value = detail.draft,
                         onValueChange = onDraftChange,
-                        // A command line answers Enter. Sending only on the button meant the one
-                        // gesture every terminal teaches you — type, press Enter — did nothing here.
-                        // A shell command is not prose. The IME capitalised the first letter and
-                        // autocorrect rewrote words, so `echo hi` arrived as "Echo hi"; an ASCII,
-                        // uncorrected field is the only one that types what the finger typed.
+                        // Chat view is for natural-language prompts (Chinese or English) to the
+                        // agent; ASCII-only mode forced an English keyboard and broke CJK input.
                         keyboardOptions = KeyboardOptions(
                             imeAction = ImeAction.Send,
-                            keyboardType = KeyboardType.Ascii,
+                            keyboardType = if (paneOnly) KeyboardType.Ascii else KeyboardType.Text,
                             capitalization = KeyboardCapitalization.None,
-                            autoCorrectEnabled = false,
+                            autoCorrectEnabled = !paneOnly,
                         ),
                         keyboardActions = KeyboardActions(
                             onSend = {
@@ -1721,7 +1740,7 @@ fun AgentScreen(
     if (selecting) SelectionSheet(condenseScreenText(stripAnsi(visibleText)), resetKey = agent.key, onOpenLink = { link ->
         openLink(context, link)
     }, onCopy = {
-        clipboard.setText(AnnotatedString(it))
+        copyToClipboard(context, "screen", it, sensitive = true)
         Toast.makeText(context, copiedToast, Toast.LENGTH_SHORT).show()
     }, onDismiss = { selecting = false })
     if (commandsOpen) {
@@ -1734,11 +1753,23 @@ fun AgentScreen(
             replies = if (paneOnly) emptyList() else replySnippets(),
             onPick = { text ->
                 commandsOpen = false
-                onDraftChange(if (detail.draft.isBlank()) text else detail.draft.trimEnd() + " " + text)
-                // The command lands in the chat composer; from the terminal reading, switch there
-                // so the reader can see and edit it instead of filling an invisible draft.
-                if (view == AgentReading.TERMINAL) onSelectReading(AgentReading.CHAT)
-                focusComposerTick++
+                val chatReadable = !paneOnly &&
+                    detail.transcript != null &&
+                    detail.transcript.failure == null &&
+                    detail.transcript.turns.isNotEmpty()
+                if (view == AgentReading.TERMINAL && !chatReadable) {
+                    // When the user is in Terminal mode and Chat has no readable log, type the
+                    // command into the pane without Enter instead of dumping them onto an empty
+                    // Chat error page.
+                    if (detail.canSend) {
+                        lastTerminalInputAt = System.currentTimeMillis()
+                        onTypeIntoPane(text)
+                    }
+                } else {
+                    onDraftChange(if (detail.draft.isBlank()) text else detail.draft.trimEnd() + " " + text)
+                    if (view == AgentReading.TERMINAL) onSelectReading(AgentReading.CHAT)
+                    focusComposerTick++
+                }
             },
             onDismiss = { commandsOpen = false },
         )
@@ -1993,6 +2024,7 @@ private fun DecisionCard(
     onChoose: (AskOption) -> Unit,
     collapsed: Boolean = false,
     onExpand: () -> Unit = {},
+    onInspectTerminal: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = ds()
@@ -2033,7 +2065,7 @@ private fun DecisionCard(
                     )
                 }
             } else {
-                DecisionPrompt(ask)
+                DecisionPrompt(ask, onInspectTerminal = onInspectTerminal)
                 ApprovalActions(ask, sending, enabled, blockedReason, onChoose)
             }
         }
@@ -2041,8 +2073,10 @@ private fun DecisionCard(
 }
 
 @Composable
-private fun DecisionPrompt(ask: Ask) {
+private fun DecisionPrompt(ask: Ask, onInspectTerminal: (() -> Unit)? = null) {
     val colors = ds()
+    var showRaw by remember(ask) { mutableStateOf(false) }
+    val rawContext = remember(ask.region, ask.question) { approvalCommandContext(ask) }
     Column(
         Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(DsSpace.s),
@@ -2061,6 +2095,55 @@ private fun DecisionPrompt(ask: Ask) {
             )
         }
         SelectionContainer { Text(ask.question, style = DsTypography.headline, color = colors.text) }
+        if (rawContext.isNotBlank()) {
+            NeoWell(
+                modifier = Modifier.fillMaxWidth(),
+                fill = colors.well,
+                depth = DsElev.flat,
+                corner = DsRadius.well,
+            ) {
+                val preview = if (showRaw) ask.region.trim() else rawContext
+                SelectionContainer {
+                    Text(
+                        preview,
+                        style = DsTypography.mono,
+                        color = colors.text,
+                        maxLines = if (showRaw) 14 else 4,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(if (showRaw) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+                            .padding(horizontal = DsSpace.m, vertical = DsSpace.s),
+                    )
+                }
+            }
+        }
+        if (ask.region.isNotBlank() || onInspectTerminal != null) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(DsSpace.s),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (ask.region.isNotBlank()) {
+                    NeoButton(
+                        label = stringResource(
+                            if (showRaw) R.string.agent_approval_hide_raw else R.string.agent_approval_show_raw,
+                        ),
+                        onClick = { showRaw = !showRaw },
+                        tone = NeoButtonTone.Ghost,
+                        compact = true,
+                    )
+                }
+                if (onInspectTerminal != null) {
+                    NeoButton(
+                        label = stringResource(R.string.agent_approval_check_terminal),
+                        onClick = onInspectTerminal,
+                        tone = NeoButtonTone.Ghost,
+                        compact = true,
+                    )
+                }
+            }
+        }
         ask.risk?.let { risk ->
             Row(horizontalArrangement = Arrangement.spacedBy(DsSpace.s), verticalAlignment = Alignment.Top) {
                 NeoIcon(
@@ -2073,6 +2156,17 @@ private fun DecisionPrompt(ask: Ask) {
             }
         }
     }
+}
+
+/** Extracts command/context lines from [Ask.region] before the question/option rows so approvals never read blind. */
+internal fun approvalCommandContext(ask: Ask): String {
+    if (ask.region.isBlank()) return ""
+    val lines = ask.region.lines()
+        .map { it.trim().trimStart('│', '┃').trimEnd('│', '┃').trim() }
+        .filter { it.isNotEmpty() && !it.all { ch -> ch in "─━═╭╮╯╰┌┐└┘├┤┬┴┼ " } }
+    val questionIdx = lines.indexOfLast { it == ask.question.trim() }
+    val candidate = if (questionIdx > 0) lines.subList(0, questionIdx) else lines.take(4)
+    return candidate.joinToString("\n")
 }
 
 @Composable
@@ -2420,13 +2514,12 @@ private fun BackToBottomChip(visible: Boolean, unseen: Boolean, onClick: () -> U
         // the label, so the control looked like a rendering glitch.
         Row(
             Modifier
-                .shadow(6.dp, CircleShape)
                 .clip(CircleShape)
-                .background(TerminalBackground.copy(alpha = 0.92f))
-                .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                .background(TerminalBackground.copy(alpha = 0.94f))
+                .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
                 .clickable(role = Role.Button, onClick = onClick)
-                .defaultMinSize(minHeight = 36.dp)
-                .padding(horizontal = 12.dp),
+                .defaultMinSize(minHeight = 48.dp)
+                .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(DsSpace.xs),
         ) {
@@ -2458,7 +2551,12 @@ private fun ElapsedLabel(since: Long) {
             delay(1_000)
         }
     }
-    Text(formatElapsed(since, now), style = DsTypography.mono, color = colors.textFaint, maxLines = 1)
+    Text(
+        formatElapsed(since, now),
+        style = DsTypography.mono.copy(fontFeatureSettings = "tnum"),
+        color = colors.textFaint,
+        maxLines = 1,
+    )
 }
 
 /**
@@ -2479,6 +2577,9 @@ private fun ScreenMenuSheet(
 ) {
     val colors = ds()
     var selected by remember(menu) { mutableIntStateOf(-1) }
+    var confirmStandingIndex by remember(menu) { mutableStateOf<Int?>(null) }
+    fun isStandingRow(label: String): Boolean =
+        requiresStandingConfirmation(AskOption(label = label, keys = emptyList(), kind = AskKind.ALLOW))
     NeoSheet(onDismissRequest = onDismiss) {
         Column(
             Modifier
@@ -2493,8 +2594,29 @@ private fun ScreenMenuSheet(
                 style = DsTypography.body,
                 color = colors.textSoft,
             )
+            if (menu != null && menu.contextBefore.isNotBlank()) {
+                Spacer(Modifier.height(DsSpace.s))
+                NeoWell(
+                    modifier = Modifier.fillMaxWidth(),
+                    fill = colors.well,
+                    depth = DsElev.flat,
+                    corner = DsRadius.well,
+                ) {
+                    SelectionContainer {
+                        Text(
+                            menu.contextBefore,
+                            style = DsTypography.mono,
+                            color = colors.text,
+                            maxLines = 5,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = DsSpace.m, vertical = DsSpace.s),
+                        )
+                    }
+                }
+            }
             Spacer(Modifier.height(DsSpace.m))
             menu?.rows?.forEachIndexed { index, row ->
+                val standing = isStandingRow(row.label)
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -2520,7 +2642,11 @@ private fun ScreenMenuSheet(
                     } else {
                         Spacer(Modifier.size(6.dp))
                     }
-                    Text(row.label, style = DsTypography.body, color = colors.text)
+                    Text(
+                        row.label,
+                        style = DsTypography.body,
+                        color = if (standing) colors.danger else colors.text,
+                    )
                 }
             }
             Spacer(Modifier.height(DsSpace.s))
@@ -2529,14 +2655,36 @@ private fun ScreenMenuSheet(
                     if (menu == null) R.string.agent_options_close else R.string.agent_options_confirm,
                 ),
                 onClick = {
-                    if (menu == null) onDismiss()
-                    else if (selected in menu.rows.indices) onChoose(selected)
+                    if (menu == null) {
+                        onDismiss()
+                    } else if (selected in menu.rows.indices) {
+                        if (isStandingRow(menu.rows[selected].label)) {
+                            confirmStandingIndex = selected
+                        } else {
+                            onChoose(selected)
+                        }
+                    }
                 },
                 tone = NeoButtonTone.Primary,
                 enabled = menu == null || selected in menu.rows.indices,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
+    }
+    confirmStandingIndex?.let { idx ->
+        val label = menu?.rows?.getOrNull(idx)?.label.orEmpty()
+        NeoDialog(
+            onDismissRequest = { confirmStandingIndex = null },
+            title = stringResource(R.string.agent_standing_title),
+            subtitle = stringResource(R.string.agent_standing_body, label),
+            confirmLabel = stringResource(R.string.agent_standing_confirm),
+            onConfirm = {
+                confirmStandingIndex = null
+                onChoose(idx)
+            },
+            dismissLabel = stringResource(R.string.common_cancel),
+            destructive = true,
+        )
     }
 }
 

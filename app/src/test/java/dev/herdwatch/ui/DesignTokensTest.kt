@@ -49,9 +49,11 @@ class DesignTokensTest {
 
     @Test
     fun `connection states are distinguishable`() {
+        val connected: ConnState = ConnState.Connected
+        val failed: ConnState = ConnState.Failed("boom")
         assertEquals(ConnState.Connecting, ConnState.Connecting)
-        assertTrue(ConnState.Connected !is ConnState.Failed)
-        assertTrue(ConnState.Failed("boom") !is ConnState.Connected)
+        assertTrue(connected !is ConnState.Failed)
+        assertTrue(failed !is ConnState.Connected)
     }
 
     @Test

@@ -89,4 +89,31 @@ class AttentionAlertsTest {
 
         assertTrue(alerts.transitions(listOf(agent("p1", AgentStatus.WAITING))).single().needsYou)
     }
+
+    @Test
+    fun `offline host preserves agent history across missed polls`() {
+        val alerts = AttentionAlerts()
+        val hostA = agent("p1", AgentStatus.WORKING)
+        val hostB = Agent(
+            hostId = "h2", hostLabel = "gpu", paneId = "p2", name = "p2", kind = "claude",
+            status = AgentStatus.WORKING, cwd = null, workspaceLabel = null,
+            stateChangeSeq = 1, completionSeq = 1, focused = false, rawStatus = "working",
+        )
+        alerts.transitions(listOf(hostA, hostB))
+
+        // Poll 2: host h2 is temporarily offline (only h is live and passed in).
+        assertTrue(
+            alerts.transitions(listOf(hostA)).isEmpty(),
+        )
+
+        // Poll 3: host h2 reconnects and its agent is now WAITING. Because h2's prior status was
+        // preserved rather than wiped during the outage, this transition must fire an alert.
+        val news = alerts.transitions(
+            listOf(hostA, hostB.copy(status = AgentStatus.WAITING)),
+            foreground = false,
+        )
+        assertEquals(1, news.size)
+        assertEquals("h2:p2", news.single().agentKey)
+        assertTrue(news.single().needsYou)
+    }
 }

@@ -341,20 +341,23 @@ class PaneStream(
             while (true) queue.tryReceive().getOrNull()?.ack?.complete(false) ?: break
         }
         controlQueue = null
-        // Closing the read side too wakes a writer blocked on a full pipe.
-        runCatching { controlPipe?.close() }
-        controlPipe = null
-        runCatching { controlStdin?.close() }
-        controlStdin = null
-        runCatching { controlChannel?.disconnect() }
-        controlChannel = null
+        // Tear down JSch channels/session off the calling thread so leaving a pane on Main never
+        // blocks waiting for a stalled peer to acknowledge SSH disconnect.
+        val oldControlPipe = controlPipe.also { controlPipe = null }
+        val oldControlStdin = controlStdin.also { controlStdin = null }
+        val oldControlChannel = controlChannel.also { controlChannel = null }
         controlErrors = null
-        runCatching { stdin?.close() }
-        stdin = null
-        runCatching { channel?.disconnect() }
-        channel = null
-        runCatching { session?.disconnect() }
-        session = null
+        val oldStdin = stdin.also { stdin = null }
+        val oldChannel = channel.also { channel = null }
+        val oldSession = session.also { session = null }
+        SshCloser.closeAsync {
+            runCatching { oldControlPipe?.close() }
+            runCatching { oldControlStdin?.close() }
+            runCatching { oldControlChannel?.disconnect() }
+            runCatching { oldStdin?.close() }
+            runCatching { oldChannel?.disconnect() }
+            runCatching { oldSession?.disconnect() }
+        }
         _state.update { it.copy(connecting = false, streaming = false, controlling = false) }
         eventChannel.trySend(
             PaneTransportEvent.Connection(
@@ -701,12 +704,14 @@ class PaneStream(
             override fun getHostKey(host: String?, type: String?): Array<HostKey> = emptyArray()
         }
         if (config.authType == AuthType.KEY) {
-            jsch.addIdentity(
-                "herdwatch-key",
-                config.secret.replace("\r\n", "\n").toByteArray(),
-                null,
-                config.passphrase.takeIf { it.isNotBlank() }?.toByteArray(),
-            )
+            val keyBytes = config.secret.replace("\r\n", "\n").toByteArray()
+            val passphrase = config.passphrase.takeIf { it.isNotBlank() }?.toByteArray()
+            try {
+                jsch.addIdentity("herdwatch-key", keyBytes, null, passphrase)
+            } finally {
+                keyBytes.fill(0)
+                passphrase?.fill(0)
+            }
         }
         // The fallback address is for the same machine reached another way; it is tried only when
         // the primary cannot be reached, never to route around a rejected key or password.
@@ -714,15 +719,18 @@ class PaneStream(
         for ((index, endpoint) in config.endpoints.withIndex()) {
             lastSeen = null
             val candidate = jsch.getSession(config.user, endpoint.host, endpoint.port)
-            candidate.setConfig("StrictHostKeyChecking", "yes")
-            candidate.setConfig("server_host_key", HOST_KEY_ALGORITHMS)
+            applyStrongSshAlgorithms(candidate)
             candidate.setConfig(
                 "PreferredAuthentications",
-                if (config.authType == AuthType.KEY) "publickey" else "password",
+                if (config.authType == AuthType.KEY) "publickey" else "password,keyboard-interactive",
             )
             candidate.serverAliveInterval = 30_000
             candidate.serverAliveCountMax = 3
-            if (config.authType == AuthType.PASSWORD) candidate.setPassword(config.secret)
+            if (config.authType == AuthType.PASSWORD) {
+                candidate.setConfig("MaxAuthTries", "1")
+                candidate.setPassword(config.secret)
+                candidate.userInfo = passwordUserInfo(config.secret)
+            }
             // Deliberately no socket read timeout: an idle pane can be silent for minutes, and a
             // timeout would tear the observer down between two prompts. Liveness comes from the
             // keepalive above; teardown comes from close(), which drops the channel.
@@ -754,9 +762,7 @@ class PaneStream(
         throw lastFailure ?: IllegalStateException("No address to dial")
     }
 
-    private fun fingerprintOf(key: ByteArray): String =
-        "SHA256:" + Base64.getEncoder().withoutPadding()
-            .encodeToString(MessageDigest.getInstance("SHA-256").digest(key))
+    private fun fingerprintOf(key: ByteArray): String = sshKeyFingerprint(key)
 
     private fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
 

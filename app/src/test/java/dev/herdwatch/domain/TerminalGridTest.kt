@@ -21,7 +21,7 @@ class TerminalGridTest {
         // the last component, and a parser that stops reading after it loses the bold that follows.
         val row = TerminalGrid.parseRow("[0;38;5;196;1mX[0m")
         assertEquals(1, row.runs.size)
-        assertEquals(0x1000000 or 196, row.runs[0].style.fg)
+        assertEquals(196, row.runs[0].style.fg)
         assertTrue(row.runs[0].style.bold)
     }
 
@@ -100,8 +100,8 @@ class TerminalGridTest {
         assertEquals(9, bright.style.fg)
 
         val indexed = TerminalGrid.parseRow("\u001B[38;5;196mx").runs.single()
-        // 256-colour and truecolour share the `0x1000000 or value` encoding used by the SSH page.
-        assertEquals(0x1000000 or 196, indexed.style.fg)
+        // 256-colour indices stay in 0..255 (never carrying the 0x1000000 truecolour flag).
+        assertEquals(196, indexed.style.fg)
 
         val trueColour = TerminalGrid.parseRow("\u001B[38;2;1;2;3mx").runs.single()
         assertEquals(0x1000000 or (1 shl 16) or (2 shl 8) or 3, trueColour.style.fg)
@@ -209,5 +209,24 @@ class TerminalGridTest {
         assertEquals(2, TerminalGrid.cellWidth(0x1F600))
         assertEquals(1, TerminalGrid.cellWidth('a'.code))
         assertEquals(0, TerminalGrid.cellWidth(0x07))
+    }
+
+    @Test
+    fun `osc 8 hyperlinks are stripped instead of printed as raw escape text`() {
+        val row = TerminalGrid.parseRow("\u001B]8;;https://example.com\u001B\\click\u001B]8;;\u001B\\")
+        assertEquals("click", row.runs.joinToString("") { it.text })
+        assertEquals(5, row.cells)
+    }
+
+    @Test
+    fun `colon-separated sgr truecolour and underline subparams parse cleanly`() {
+        val row = TerminalGrid.parseRow("\u001B[1;38:2::10:20:30;4:3mX\u001B[4:0mY")
+        assertEquals(2, row.runs.size)
+        assertTrue(row.runs[0].style.bold)
+        assertTrue(row.runs[0].style.underline)
+        assertEquals(0x1000000 or (10 shl 16) or (20 shl 8) or 30, row.runs[0].style.fg)
+        assertTrue(row.runs[1].style.bold)
+        assertFalse(row.runs[1].style.underline)
+        assertEquals(row.runs[0].style.fg, row.runs[1].style.fg)
     }
 }

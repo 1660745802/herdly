@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <!-- Inbox: header -->
     <string name="inbox_subtitle_pocket">SSH terminal on your phone</string>
     <!-- %1$s: needs-attention phrase; %2$s: agent count phrase. Connection status lives elsewhere. -->
@@ -32,6 +32,8 @@
     <string name="inbox_host_connecting">Connecting</string>
     <string name="inbox_host_offline">Offline</string>
     <string name="inbox_host_disconnected">Not connected</string>
+    <string name="inbox_host_pure_ssh">Pure SSH mode · no Herdr bridge</string>
+    <string name="inbox_host_pure_ssh_short">SSH</string>
 
     <!-- Inbox: duty summary -->
     <!-- %1$s: name of the longest-waiting agent -->
@@ -56,7 +58,7 @@
     <string name="inbox_setup_body">All it needs is SSH. Add a machine, then open its terminal from the Machines tab.\n\nIf the host can run herdr remote-api-bridge, every agent is listed here for you to view and approve.</string>
     <string name="inbox_add_host">Add machine</string>
     <string name="inbox_copy_check_command">Copy check command</string>
-    <string name="inbox_check_command_hint">Optional, and only for hosts with Herdr. The copied command is herdr remote-api-bridge --check; it should print herdr-api-bridge-v1.</string>
+    <string name="inbox_check_command_hint" tools:ignore="TypographyDashes">Optional, and only for hosts with Herdr. The copied command is herdr remote-api-bridge --check; it should print herdr-api-bridge-v1.</string>
 
     <!-- Inbox: agent row -->
     <string name="inbox_stale_snapshot">Snapshot stale · %1$s</string>
@@ -67,7 +69,7 @@
     <string name="inbox_env_retry">Retry</string>
     <string name="inbox_pane_shell">Shell</string>
     <plurals name="inbox_count_hosts">
-        <item quantity="one">%1$d machines</item>
+        <item quantity="one">%1$d machine</item>
         <item quantity="other">%1$d machines</item>
     </plurals>
     <plurals name="inbox_connected_hosts">

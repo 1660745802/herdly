@@ -69,4 +69,15 @@ class PaneHistoryTest {
         assertEquals(50, merged.size)
         assertTrue(merged.last() == "line 110")
     }
+
+    @Test
+    fun `a wider history read with a repainted header replaces instead of duplicating lines`() {
+        val old = (listOf("header-v1") + (10..25).map { "row $it" } + listOf("footer-1", "footer-2", "footer-3"))
+            .joinToString("\n")
+        val wider = ((0..9).map { "row $it" } + listOf("header-v2") + (10..25).map { "row $it" } + listOf("footer-1", "footer-2", "footer-3"))
+            .joinToString("\n")
+        val merged = PaneHistory.merge(old, wider).lines()
+        assertEquals(wider.lines(), merged)
+        assertEquals(1, merged.count { it == "row 15" })
+    }
 }

@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="addhost_title_add">添加机器</string>
     <string name="addhost_title_edit">编辑机器</string>
     <string name="addhost_subtitle">SSH 直连，凭据在本机加密保存。保存后直接打开这台机器的终端，先核对指纹再发送凭据。</string>
@@ -26,7 +26,7 @@
     <string name="addhost_herdr_command">herdr 命令</string>
     <string name="addhost_herdr_command_hint">非交互 SSH 的 PATH 可能很短；可填绝对路径</string>
     <string name="addhost_fingerprint_note">首次连接会先让你核对主机指纹，确认后才发送凭据；已保存的指纹变化时停止连接。</string>
-    <string name="addhost_check_hint">提示：主机上先运行 herdr remote-api-bridge --check，确认输出 herdr-api-bridge-v1。</string>
+    <string name="addhost_check_hint" tools:ignore="TypographyDashes">提示：主机上先运行 herdr remote-api-bridge --check，确认输出 herdr-api-bridge-v1。</string>
     <string name="addhost_saving">保存中…</string>
     <string name="addhost_err_host_required">主机不能为空</string>
     <string name="addhost_err_user_required">用户名不能为空</string>

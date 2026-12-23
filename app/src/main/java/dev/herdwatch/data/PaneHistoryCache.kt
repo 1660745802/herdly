@@ -26,6 +26,9 @@ class PaneHistoryCache(
     private val maxEntries: Int = MAX_ENTRIES,
     private val maxLines: Int = MAX_LINES,
     private val maxFiles: Int = MAX_FILES,
+    private val maxChars: Int = MAX_CHARS,
+    private val encrypt: ((String) -> String)? = null,
+    private val decrypt: ((String) -> String)? = null,
 ) {
     data class Entry(
         val text: String,
@@ -85,7 +88,9 @@ class PaneHistoryCache(
                 runCatching {
                     file.parentFile?.mkdirs()
                     val tmp = File(file.parentFile, "${file.name}.${System.nanoTime()}.tmp")
-                    tmp.writeText(serialize(latest), Charsets.UTF_8)
+                    val plain = serialize(latest)
+                    val payload = encrypt?.let { "enc1\n" + it(plain) } ?: plain
+                    tmp.writeText(payload, Charsets.UTF_8)
                     if (!tmp.renameTo(file)) {
                         file.delete()
                         if (!tmp.renameTo(file)) {
@@ -113,17 +118,43 @@ class PaneHistoryCache(
         }
     }
 
+    /** Removes every memory and disk entry belonging to [hostId] (both shell and pane histories). */
+    fun removeHost(hostId: String) {
+        val prefix = "$hostId:"
+        val hostDir = hostDirFor(hostId)
+        synchronized(fileLock) {
+            synchronized(lock) {
+                val keys = entries.keys.filter { it == hostId || it.startsWith(prefix) }
+                keys.forEach {
+                    entries.remove(it)
+                    queued.remove(it)
+                }
+            }
+            hostDir?.deleteRecursively()
+            // Also delete legacy flat file if one existed for hostId itself.
+            legacyFileFor(hostId)?.delete()
+        }
+    }
+
     fun clear() {
         synchronized(fileLock) {
-            synchronized(lock) { entries.clear() }
-            dir?.listFiles()?.forEach { it.delete() }
+            synchronized(lock) {
+                entries.clear()
+                queued.clear()
+            }
+            dir?.listFiles()?.forEach { it.deleteRecursively() }
         }
     }
 
     private fun cap(entry: Entry): Entry {
-        if (maxLines <= 0) return entry
-        val text = entry.text
+        var text = entry.text
         if (text.isEmpty()) return entry
+        if (maxChars > 0 && text.length > maxChars) {
+            val cut = text.length - maxChars
+            val nl = text.indexOf('\n', cut)
+            text = if (nl in cut until text.length - 1) text.substring(nl + 1) else text.substring(cut)
+        }
+        if (maxLines <= 0) return if (text === entry.text) entry else entry.copy(text = text)
         var start = 0
         var i = 0
         val n = text.length
@@ -135,7 +166,7 @@ class PaneHistoryCache(
         }
         val hasTrailingNewline = text.endsWith('\n')
         val totalLines = newlineCount + if (hasTrailingNewline) 0 else 1
-        if (totalLines <= maxLines) return entry
+        if (totalLines <= maxLines) return if (text === entry.text) entry else entry.copy(text = text)
         val drop = totalLines - maxLines
         var seen = 0
         i = 0
@@ -162,7 +193,18 @@ class PaneHistoryCache(
 
     private fun readFile(file: File): Entry? {
         if (!file.isFile) return null
-        val raw = file.readText(Charsets.UTF_8)
+        val disk = file.readText(Charsets.UTF_8)
+        val raw = if (disk.startsWith("enc1\n")) {
+            val dec = decrypt ?: return null
+            dec(disk.substring(5))
+        } else {
+            // If encryption is enabled, refuse stale plaintext files instead of reading unencrypted data.
+            if (encrypt != null) {
+                file.delete()
+                return null
+            }
+            disk
+        }
         val newline = raw.indexOf('\n')
         if (newline < 0) return null
         val header = raw.substring(0, newline).split('\t')
@@ -178,17 +220,29 @@ class PaneHistoryCache(
         )
     }
 
-    private fun fileFor(key: String): File? {
-        val root = dir ?: return null
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest(key.toByteArray(Charsets.UTF_8))
+    private fun sha256Hex(value: String): String =
+        MessageDigest.getInstance("SHA-256")
+            .digest(value.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
-        return File(root, "$digest.hist")
+
+    private fun hostIdOf(key: String): String = key.substringBefore(':')
+
+    private fun hostDirFor(hostId: String): File? =
+        dir?.let { File(it, sha256Hex(hostId)) }
+
+    private fun legacyFileFor(key: String): File? =
+        dir?.let { File(it, "${sha256Hex(key)}.hist") }
+
+    private fun fileFor(key: String): File? {
+        val hostDir = hostDirFor(hostIdOf(key)) ?: return null
+        return File(hostDir, "${sha256Hex(key)}.hist")
     }
 
     private fun pruneFiles() {
         val root = dir ?: return
-        val files = root.listFiles { f -> f.isFile && f.name.endsWith(".hist") } ?: return
+        val files = root.walkTopDown()
+            .filter { it.isFile && it.name.endsWith(".hist") }
+            .toList()
         if (files.size <= maxFiles) return
         files.sortedBy { it.lastModified() }
             .take(files.size - maxFiles)
@@ -199,5 +253,7 @@ class PaneHistoryCache(
         const val MAX_ENTRIES = 12
         const val MAX_LINES = 48_000
         const val MAX_FILES = 48
+        /** Hard per-pane character ceiling (~2 MB UTF-8) to prevent OOM on minified single-line logs. */
+        const val MAX_CHARS = 2 * 1024 * 1024
     }
 }

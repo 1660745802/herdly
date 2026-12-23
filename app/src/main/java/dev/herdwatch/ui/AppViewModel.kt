@@ -49,6 +49,7 @@ import dev.herdwatch.terminal.TerminalSessionCore
 import dev.herdwatch.terminal.ViewportAnchor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.currentCoroutineContext
@@ -292,7 +293,7 @@ class AppViewModel(
      */
     private val appHost = appContext as? dev.herdwatch.HerdwatchApp
     private val paneHistoryCache = appHost?.paneHistoryCache ?: PaneHistoryCache(
-        dir = appContext?.let { File(it.filesDir, "pane-history") },
+        dir = appContext?.let { File(it.cacheDir, "pane-history") },
         scope = viewModelScope,
     )
 
@@ -301,9 +302,9 @@ class AppViewModel(
         ?: TerminalSessions(
             scope = viewModelScope,
             onFingerprintTrusted = { hostId, fingerprint ->
-                // Trusting a key writes a pin to disk; it must not run on the caller's thread.
-                viewModelScope.launch { runCatching { repository.updateFingerprint(hostId, fingerprint) } }
-                Unit
+                // TerminalController invokes this on Dispatchers.IO and relies on failures
+                // propagating so it never reconnects without a durable pin.
+                repository.updateFingerprint(hostId, fingerprint)
             },
             applicationContext = appContext,
             historyCache = paneHistoryCache,
@@ -318,6 +319,7 @@ class AppViewModel(
     /** Sessions held by the process, for the list on the machines page. */
     val heldSessions: StateFlow<List<TerminalUiState>> = sessions.held
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     val terminalState: StateFlow<TerminalUiState> = terminalHostId
         .flatMapLatest { id -> if (id == null) flowOf(TerminalUiState()) else sessions.stateFor(id) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, TerminalUiState())
@@ -434,15 +436,11 @@ class AppViewModel(
         paneStream.value = stream
         paneTerminalJob?.cancel()
         paneTerminalJob = viewModelScope.launch {
-            launch {
-                while (isActive) {
-                    delay(PANE_FRAME_MILLIS)
-                    _paneTerminal.value = paneTerminalCore.flushLive(terminalGeneration)
-                }
-            }
             stream.events.collect { event ->
                 // This collector belongs to exactly one PaneStream instance. Its local generation is
                 // intentionally translated to the app-wide generation established above.
+                // AgentScreen paints the authoritative pane.read grid (liveSnapshot is unused), so
+                // skip 30 FPS VtSnapshot allocation while still keeping terminal input modes synced.
                 val next = when (event) {
                     is PaneTransportEvent.LiveBytes -> {
                         if (event.cols != null && event.rows != null) {
@@ -683,6 +681,9 @@ class AppViewModel(
         pendingPaneViewport = null
         loadJob?.cancel()
         scrollbackJob?.cancel()
+        transcriptJob?.cancel()
+        transcriptJob = null
+        transcriptMoreWanted = false
         // Consent to take the keyboard was for the pane that was on screen.
         takeoverRequested.value = false
         streamFailures = 0
@@ -1340,8 +1341,8 @@ class AppViewModel(
 
     private fun showAgent(agent: Agent) {
         leavePage()
-        val restored = restoredDraft
-        restoredDraft = null
+        val restored = restoredDraft?.takeIf { it.first == agent.key }?.second
+        if (restored != null) restoredDraft = null
         val cached = paneHistoryCache.peek(agent.key)
         // The composer is fed from the operation store, so seeding only DetailState would be
         // overwritten by the first sync. Put the recovered text where the field actually reads it.
@@ -1447,8 +1448,16 @@ class AppViewModel(
                 currentCoroutineContext().ensureActive()
                 if (!matches(page) || !connected(agent) || preflightRequest != readGeneration) return@launch
                 val now = parseScreenMenu(fresh.text)
-                val target = now?.rows?.indexOfFirst { it.label == chosen.label } ?: -1
-                if (now == null || target < 0 || now.rows.map { it.label } != shown) {
+                val target = if (now != null && index in now.rows.indices && now.rows[index].label == chosen.label) {
+                    index
+                } else {
+                    -1
+                }
+                val contextChanged = now != null && menu.contextBefore.isNotBlank() &&
+                    now.contextBefore != menu.contextBefore
+                if (fresh.truncated || now == null || target < 0 ||
+                    now.rows.map { it.label } != shown || contextChanged
+                ) {
                     applyPane(page, fresh, agent.stateChangeSeq, paneOnly = !agent.hasAgent)
                     // Nothing was sent, so this is a refusal, not a result: it stays on screen in
                     // the error colour until the reader acts, instead of a green "done" lamp.
@@ -1579,6 +1588,7 @@ class AppViewModel(
             )
         }
         operations.observe(page.agentKey, ApprovalPolicy.evidence(pane))
+        var cachedEntry: PaneHistoryCache.Entry? = null
         updateDetail(page) { current ->
             val changed = current.text != mergedText
             val next = reconcileSent(current, mergedText).copy(
@@ -1606,14 +1616,12 @@ class AppViewModel(
                 // reader acts on it; only an explicit refresh or a new action clears it.
                 error = if (current.errorSticky) current.error else null,
             )
-            if (next.text.isNotBlank()) {
-                paneHistoryCache.put(
-                    page.agentKey,
-                    PaneHistoryCache.Entry(next.text, next.historyEnded, next.historyLines, next.historyFailed),
-                )
-            }
+            cachedEntry = if (next.text.isNotBlank()) {
+                PaneHistoryCache.Entry(next.text, next.historyEnded, next.historyLines, next.historyFailed)
+            } else null
             next
         }
+        cachedEntry?.let { paneHistoryCache.put(page.agentKey, it) }
     }
 
     /**
@@ -1995,6 +2003,7 @@ class AppViewModel(
             val capped = if (merged.size > MAX_HISTORY_LINES) {
                 merged.subList(merged.size - MAX_HISTORY_LINES, merged.size)
             } else merged
+            var cachedScrollback: PaneHistoryCache.Entry? = null
             updateDetail(page) {
                 val next = it.copy(
                     text = capped.joinToString("\n"),
@@ -2007,12 +2016,10 @@ class AppViewModel(
                     historyLines = maxOf(it.historyLines, capped.size),
                     readLines = maxOf(it.readLines, capped.size),
                 )
-                paneHistoryCache.put(
-                    agent.key,
-                    PaneHistoryCache.Entry(next.text, next.historyEnded, next.historyLines, false),
-                )
+                cachedScrollback = PaneHistoryCache.Entry(next.text, next.historyEnded, next.historyLines, false)
                 next
             }
+            cachedScrollback?.let { paneHistoryCache.put(agent.key, it) }
             historyAutoRetries = 0
             flushPendingPaneResize(force = true)
         }
@@ -2538,21 +2545,37 @@ class AppViewModel(
         _ui.update { it.copy(addingHost = true) }
         viewModelScope.launch {
             try {
-                val config = HostConfig(
+                // Read the latest stored host rather than the dialog snapshot so a fingerprint
+                // trusted while the sheet was open is never clobbered. Clear the pin only when
+                // the machine's addresses actually changed.
+                val existing = id?.let { hostId ->
+                    repository.state.value.hosts.firstOrNull { it.host.id == hostId }?.host
+                } ?: _ui.value.editingHost
+                val trimmedHost = host.trim()
+                val parsedPort = port.toIntOrNull() ?: 22
+                val trimmedFallbackHost = fallbackHost.trim()
+                val parsedFallbackPort = fallbackPort.toIntOrNull()?.takeIf { it in 1..65535 } ?: 0
+                val draft = HostConfig(
                     id = id ?: repository.newId(),
-                    label = label.trim().ifBlank { host.trim() },
-                    host = host.trim(),
-                    port = port.toIntOrNull() ?: 22,
+                    label = label.trim().ifBlank { trimmedHost },
+                    host = trimmedHost,
+                    port = parsedPort,
                     user = user.trim(),
                     authType = authType,
                     secret = secret,
                     passphrase = passphrase,
                     session = session.trim(),
                     herdrCommand = herdrCommand.trim().ifBlank { "herdr" },
-                    fingerprint = _ui.value.editingHost?.fingerprint,
-                    fallbackHost = fallbackHost.trim(),
-                    fallbackPort = fallbackPort.toIntOrNull()?.takeIf { it in 1..65535 } ?: 0,
+                    fingerprint = null,
+                    fallbackHost = trimmedFallbackHost,
+                    fallbackPort = parsedFallbackPort,
                 )
+                val keptFingerprint = if (existing != null && existing.endpoints == draft.endpoints) {
+                    existing.fingerprint
+                } else {
+                    null
+                }
+                val config = draft.copy(fingerprint = keptFingerprint)
                 if (id == null) {
                     repository.addHost(config)
                 } else {
@@ -2568,6 +2591,11 @@ class AppViewModel(
                     )
                 }
                 if (id != null) {
+                    // Reopen an active or failed terminal session for this host immediately so
+                    // edited credentials or addresses take effect without requiring a manual retry.
+                    if (sessions.controller(config.id) != null || _ui.value.screen == Screen.Terminal(config.id)) {
+                        sessions.open(config, preferencesStore.state.value.terminalFontSize)
+                    }
                     repository.connectHost(config.id)
                 } else {
                     // Adding a machine is a means, not a destination. Landing back on an empty inbox
@@ -2589,6 +2617,10 @@ class AppViewModel(
 
     fun deleteHost(hostId: String) {
         screenMutation(Str.get(R.string.vm_host_removed)) {
+            sessions.close(hostId)
+            if (terminalHostId.value == hostId) terminalHostId.value = null
+            paneHistoryCache.removeHost(hostId)
+            readingPositions.keys.removeAll { it == hostId || it.startsWith("$hostId:") }
             repository.removeHost(hostId)
             // Marks are keyed by "$hostId:$paneId" and only ever raised, so a deleted host would
             // leave entries nothing can read again.
@@ -2640,23 +2672,34 @@ class AppViewModel(
         val trail = pages.filterNotNull()
         trailRoot = trail.first()
         pageStack.addAll(trail.subList(1, trail.size - 1))
-        restoredDraft = draft?.takeIf { it.isNotBlank() }
         when (val current = trail.last()) {
             is Screen.Detail -> {
                 val split = current.agentKey.indexOf(':')
                 if (split > 0) {
+                    restoredDraft = draft?.takeIf { it.isNotBlank() }?.let { current.agentKey to it }
                     openPane(current.agentKey.substring(0, split), current.agentKey.substring(split + 1), pushPage = false)
+                    if (_ui.value.screen != current) {
+                        restoredDraft = null
+                        trailRoot = Screen.Inbox
+                        pageStack.clear()
+                    }
                 } else {
                     trailRoot = Screen.Inbox
                     pageStack.clear()
                 }
             }
-            is Screen.Terminal -> openTerminal(current.hostId, pushPage = false)
+            is Screen.Terminal -> {
+                openTerminal(current.hostId, pushPage = false)
+                if (_ui.value.screen != current) {
+                    trailRoot = Screen.Inbox
+                    pageStack.clear()
+                }
+            }
             else -> _ui.update { it.copy(screen = current) }
         }
     }
 
-    private var restoredDraft: String? = null
+    private var restoredDraft: Pair<String, String>? = null
 
     private fun screenCode(screen: Screen): String = when (screen) {
         Screen.Inbox -> "inbox"

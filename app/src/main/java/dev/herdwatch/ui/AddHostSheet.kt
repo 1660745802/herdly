@@ -1,5 +1,9 @@
 package dev.herdwatch.ui
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.view.WindowManager
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -32,13 +36,16 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -119,11 +126,23 @@ fun AddHostSheet(
     val expandedLabel = stringResource(R.string.addhost_expanded)
     val collapsedLabel = stringResource(R.string.addhost_collapsed)
     val colors = ds()
+    // Block screenshots, screen recording, and Recents thumbnails while passwords or private keys
+    // are on screen. Both the Activity window and the ModalBottomSheet dialog window are protected.
+    val context = LocalContext.current
+    DisposableEffect(context) {
+        val window = context.findActivity()?.window
+        val hadSecure = window != null &&
+            (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+        window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose {
+            if (!hadSecure) window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
     val scrollState = rememberScrollState()
     // Root-relative Y of each field, and of the scrolling column, in px. Plain holders, not state:
     // these are read once when a validation error needs scrolling into view, and tracking them
     // through snapshot state would recompose the whole form on every scroll frame.
-    var columnRootY by remember { mutableStateOf(0f) }
+    var columnRootY by remember { mutableFloatStateOf(0f) }
     val fieldRootY = remember { HashMap<HostField, Float>() }
     fun markField(field: HostField, coords: LayoutCoordinates) {
         fieldRootY[field] = coords.positionInRoot().y
@@ -181,6 +200,7 @@ fun AddHostSheet(
     // NeoSheet 用 ds().base 作底（与页面同一块底盘），而不是 Material 的 colorScheme.background。
     NeoSheet(
         onDismissRequest = { if (!adding) onDismiss() },
+        secure = true,
     ) {
         Column(
             Modifier
@@ -562,5 +582,11 @@ private fun validateHost(
         fallbackHost.trim() == host.trim() &&
         (fallbackPort.toIntOrNull() ?: port.toIntOrNull()) == port.toIntOrNull() ->
         HostField.FALLBACK_SAME to Str.get(R.string.addhost_err_fallback_same)
+    else -> null
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
     else -> null
 }

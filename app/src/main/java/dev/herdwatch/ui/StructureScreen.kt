@@ -1209,10 +1209,11 @@ fun StartAgentSheet(
         name = suggestedAgentName(next, usedNames)
         if (resume) argsText = resumeArgsFor(next).joinToString("\n")
     }
-    val canStart = (createsTarget || selectedPane != null) && name.isNotBlank() && !duplicateName
+    val kindUsable = integrations.isEmpty() || specs.any { it.target == kind && it.usable }
+    val canStart = (createsTarget || selectedPane != null) && kindUsable && name.isNotBlank() && !duplicateName
     // IME Done and the primary button go through one guarded start.
     val start: () -> Unit = start@{
-        if (name.isBlank() || duplicateName) return@start
+        if (!kindUsable || name.isBlank() || duplicateName) return@start
         val args = if (resume) argsText.lines().filter { it.isNotBlank() } else emptyList()
         if (createsTarget) {
             // No pane to hand over: the start builds its own tab, so there is nothing to look up

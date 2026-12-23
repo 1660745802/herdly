@@ -11,7 +11,7 @@ Two loopback-only fixtures live here:
 `help`/`ls`/`color`/`wrap`/`alt`/`clear`/`exit`, backspace, Ctrl-C, Ctrl-D, history
 via arrow keys, window-change reporting). Its `status` command reports OSC 7501 program
 status (`status working`, `status blocked`, `status idle`, `status clear`) so the
-terminal's status chip can be exercised without installing anything on a real host. It never executes local commands. Use
+terminal's status chip can be exercised without installing anything on a real host. It never executes local commands, and binds to loopback addresses by default (non-loopback requires explicit `--allow-remote`). Use
 `--key PATH` to reuse an existing host key so a stored fingerprint still matches,
 and `--ready-file PATH` to have it write `{"port":…,"fingerprint":…}` once listening.
 
@@ -149,10 +149,10 @@ host or running SSH daemon. From the project root:
 ```
 
 These tests also run with the normal JVM unit test task. Interpreter discovery
-tries `HERDR_TEST_PYTHON`, `PYTHON`, `python`, then `python3`; environment overrides
-are executable paths (not shell commands). Each candidate must import Paramiko.
+tries `HERDR_TEST_PYTHON`, `PYTHON`, project `.venv/bin/python` (`.venv\Scripts\python.exe` on Windows),
+`python`, then `python3`; environment overrides are executable paths (not shell commands). Each candidate must import Paramiko.
 If none works, JUnit `Assume` skips with an explicit Python/Paramiko prerequisite
-message. To enable tests with a project virtual environment:
+message unless `-Dherdly.requireTransportTests=true` is passed (used in CI to fail instead of skipping). To enable tests with a project virtual environment:
 
 ```sh
 export HERDR_TEST_PYTHON="$PWD/.venv/bin/python"

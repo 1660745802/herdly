@@ -206,6 +206,10 @@ internal fun TerminalCanvas(
      * different text from what the reader highlighted on screen.
      */
     onSelectionText: (String) -> Unit = {},
+    /** Case-insensitive search query to highlight inline across rendered rows. */
+    searchQuery: String = "",
+    /** Currently focused rendered row index for [searchQuery], highlighted more strongly. */
+    activeSearchRow: Int = -1,
 ) {
     val density = LocalDensity.current
     var lastRows by remember { mutableStateOf(emptyList<GridRow>()) }
@@ -254,10 +258,11 @@ internal fun TerminalCanvas(
         val viewportHeightPx = with(density) { maxHeight.toPx() }
         val hScroll = rememberScrollState()
         // A raw terminal keeps the host's column layout; shrinking the type is what makes that
-        // layout fit a phone instead of cutting it into horizontal slices. Below the legible floor
-        // the canvas stops shrinking and pans, rather than drawing overlapping glyphs.
-        val fittedFontSize = remember(fontSize, columnsCap, viewportWidthPx, requestedMetrics) {
-            if (columnsCap <= 0 || viewportWidthPx <= 0f) {
+        // layout fit a phone instead of cutting it into horizontal slices. When prose wrapping is
+        // enabled, keep the user's chosen font size so wide rules/tables never crush body text to
+        // 7sp.
+        val fittedFontSize = remember(fontSize, columnsCap, wrapProse, viewportWidthPx, requestedMetrics) {
+            if (wrapProse || columnsCap <= 0 || viewportWidthPx <= 0f) {
                 fontSize
             } else {
                 val target = columnsCap.coerceAtLeast(1).toFloat()
@@ -508,6 +513,8 @@ internal fun TerminalCanvas(
                     rowsOnScreen = rowsOnScreen,
                     selection = selection,
                     bottomGapRows = bottomGapRows,
+                    searchQuery = searchQuery,
+                    activeSearchRow = activeSearchRow,
                 )
             }
         }
@@ -593,6 +600,16 @@ internal class GlyphScanner(
     /** How many rows the read returned; the page treats the end of them as the pane's bottom. */
     val rowCount: Int get() = rows.size
 
+    /** Indices of rendered rows matching [query] (case-insensitive), aligned with the drawn grid. */
+    fun matchingRows(query: String): List<Int> {
+        if (query.isBlank() || rows.isEmpty()) return emptyList()
+        val hits = ArrayList<Int>()
+        for (i in rows.indices) {
+            if (rowPlainText(rows[i]).contains(query, ignoreCase = true)) hits += i
+        }
+        return hits
+    }
+
     private fun clipped(row: GridRow): String {
         val sb = StringBuilder()
         for (run in row.runs) {
@@ -643,6 +660,8 @@ private fun DrawScope.drawGrid(
     rowsOnScreen: Int,
     selection: GridSelection? = null,
     bottomGapRows: Int = 0,
+    searchQuery: String = "",
+    activeSearchRow: Int = -1,
 ) {
     val rowHeight = metrics.rowHeight
     val firstRow = scrollRows.toInt().coerceAtLeast(0)
@@ -656,15 +675,30 @@ private fun DrawScope.drawGrid(
     val visible = rowsOnScreen + 1
 
     for (i in 0 until visible) {
-        val row = rows.getOrNull(firstRow + i) ?: break
+        val abs = firstRow + i
+        val row = rows.getOrNull(abs) ?: break
         val top = i * rowHeight - offsetPx
         val baseline = top + metrics.baseline
         drawRowBackgrounds(row, tokens, metrics, top)
+        if (searchQuery.isNotBlank()) {
+            val hits = rowMatchCells(row, searchQuery)
+            if (hits.isNotEmpty()) {
+                val active = abs == activeSearchRow
+                val tint = if (active) tokens.accent.copy(alpha = 0.48f) else tokens.accent.copy(alpha = 0.22f)
+                for (range in hits) {
+                    val span = (range.last - range.first + 1).coerceAtLeast(1)
+                    drawRect(
+                        color = tint,
+                        topLeft = Offset(range.first * metrics.cellWidth, top),
+                        size = Size(span * metrics.cellWidth, rowHeight),
+                    )
+                }
+            }
+        }
         drawRowText(row, tokens, metrics, measurer, baseline, top)
         if (selection != null) {
             // The highlight is drawn after the glyphs so it reads as a mark ON the text rather than
             // the pane's own background colour, which a run's SGR can very well be.
-            val abs = firstRow + i
             for ((from, to) in selection.cellsOn(abs)) {
                 drawRect(
                     color = tokens.accent.copy(alpha = 0.30f),
@@ -757,6 +791,67 @@ private class ResolvedRun(
     val italic: Boolean,
     val underline: Boolean,
 )
+
+/** Joins a rendered row's runs preserving column gaps with spaces so search indices align to cells. */
+private fun rowPlainText(row: GridRow): String {
+    if (row.runs.isEmpty()) return ""
+    val sb = StringBuilder()
+    var col = 0
+    for (run in row.runs) {
+        while (col < run.col) {
+            sb.append(' ')
+            col++
+        }
+        sb.append(run.text)
+        col = run.col + run.cells
+    }
+    return sb.toString()
+}
+
+/** Maps every case-insensitive occurrence of [query] in [row] to its exact inclusive cell range. */
+internal fun rowMatchCells(row: GridRow, query: String): List<IntRange> {
+    if (query.isBlank() || row.runs.isEmpty()) return emptyList()
+    val sb = StringBuilder()
+    val charCols = ArrayList<Int>()
+    val charWidths = ArrayList<Int>()
+    var col = 0
+    for (run in row.runs) {
+        while (col < run.col) {
+            sb.append(' ')
+            charCols += col
+            charWidths += 1
+            col++
+        }
+        var runCol = run.col
+        var idx = 0
+        while (idx < run.text.length) {
+            val cp = run.text.codePointAt(idx)
+            val count = Character.charCount(cp)
+            val width = dev.herdwatch.term.VtScreen.charWidth(cp)
+            for (k in 0 until count) {
+                sb.append(run.text[idx + k])
+                charCols += runCol
+                charWidths += if (k == 0) width else 0
+            }
+            runCol += width
+            idx += count
+        }
+        col = maxOf(col, run.col + run.cells)
+    }
+    val plain = sb.toString()
+    val ranges = ArrayList<IntRange>()
+    var start = 0
+    while (start <= plain.length - query.length) {
+        val hit = plain.indexOf(query, start, ignoreCase = true)
+        if (hit < 0) break
+        val endIdx = (hit + query.length - 1).coerceAtMost(charCols.lastIndex)
+        val fromCol = charCols[hit]
+        val toCol = (charCols[endIdx] + charWidths[endIdx] - 1).coerceAtLeast(fromCol)
+        ranges += fromCol..toCol
+        start = hit + query.length
+    }
+    return ranges
+}
 
 /**
  * Resolves one run against the terminal's own colours.

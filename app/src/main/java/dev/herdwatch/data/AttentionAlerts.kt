@@ -66,7 +66,9 @@ internal class AttentionAlerts {
                 )
             }
         }
-        previous = observed
+        // Merge into the filtered map instead of replacing it, so offline hosts' last-known states
+        // preserved above survive a missed poll and trigger alerts when those hosts return.
+        previous = previous + observed
         return alerts
     }
 

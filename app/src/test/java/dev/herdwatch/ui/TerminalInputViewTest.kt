@@ -90,4 +90,28 @@ class TerminalInputViewTest {
         assertEquals("echo one\recho two\r", terminalInputPayload("echo one\necho two\r\n"))
         assertEquals("\r", terminalInputPayload("\n"))
     }
+
+    @Test
+    fun `switching from ASCII pinyin composition to CJK erases previously streamed ASCII`() {
+        val d1 = streamedCompositionDelta(previous = "", next = "ni")
+        assertEquals(StreamedCompositionDelta(eraseCount = 0, append = "ni", nextStreamed = "ni"), d1)
+
+        // IME converts pinyin "ni" to Chinese "你": previously streamed "ni" must be deleted with 2 DELs.
+        val d2 = streamedCompositionDelta(previous = d1.nextStreamed, next = "你")
+        assertEquals(StreamedCompositionDelta(eraseCount = 2, append = "", nextStreamed = ""), d2)
+
+        // Clearing an active ASCII composition also erases what was streamed.
+        val d3 = streamedCompositionDelta(previous = "ls", next = "")
+        assertEquals(StreamedCompositionDelta(eraseCount = 2, append = "", nextStreamed = ""), d3)
+    }
+
+    @Test
+    fun `forward delete does not lose units when text exists before cursor`() {
+        // Regression: previously subtracted line.length (text before cursor), turning forward
+        // delete into 0 whenever the prompt already had text typed.
+        assertEquals(1, forwardDeleteCodePoints(afterShadow = "", units = 1))
+        assertEquals(3, forwardDeleteCodePoints(afterShadow = "", units = 3))
+        assertEquals(1, forwardDeleteCodePoints(afterShadow = "\uD83D\uDE00", units = 2))
+        assertEquals(2, forwardDeleteCodePoints(afterShadow = "\uD83D\uDE00", units = 3))
+    }
 }

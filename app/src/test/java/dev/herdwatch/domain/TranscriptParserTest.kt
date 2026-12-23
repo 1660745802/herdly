@@ -1,8 +1,10 @@
 package dev.herdwatch.domain
 
+import dev.herdwatch.i18n.TestStrings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 
 /**
@@ -10,6 +12,10 @@ import org.junit.Test
  * and block types without depending on a real agent session or host.
  */
 class TranscriptParserTest {
+    @Before
+    fun installStrings() {
+        TestStrings.install()
+    }
     private val slice: String =
         checkNotNull(javaClass.classLoader?.getResourceAsStream("pi_session_slice.jsonl"))
             .bufferedReader().use { it.readText() }
@@ -173,5 +179,17 @@ class TranscriptParserTest {
         val before = TranscriptParser.parse(lines.dropLast(2).joinToString("\n"), "pi").turns
         val after = TranscriptParser.parse(lines.joinToString("\n"), "pi").turns
         assertTrue("a longer log must not read as fewer turns", after.size >= before.size)
+    }
+
+    @Test
+    fun `json null fields are ignored rather than rendered as literal null text`() {
+        val log = listOf(
+            """{"type":"user","timestamp":null,"message":{"role":"user","content":null}}""",
+            """{"type":"assistant","timestamp":null,"message":{"role":"assistant","content":[{"type":"text","text":null},{"type":"text","text":"real reply"}]}}""",
+        ).joinToString("\n")
+        val turns = TranscriptParser.parse(log, "claude").turns
+        assertEquals(1, turns.size)
+        assertEquals("real reply", turns.single().text)
+        assertEquals(null, turns.single().at)
     }
 }

@@ -57,5 +57,10 @@
     <string name="update_older_apk">That build is not newer than this one</string>
     <string name="update_no_apk">This release has no APK asset</string>
     <string name="update_bad_signature">This package is not signed by the installed Herdly build; install refused.</string>
+    <string name="update_err_http">Download failed with HTTP %1$d</string>
+    <string name="update_err_too_large">Download exceeds the maximum package size</string>
+    <string name="update_err_timeout">Download timed out; try again later</string>
+    <string name="update_err_short_read">Download ended early; please retry</string>
+    <string name="update_err_too_many_redirects">Too many download redirects</string>
     <string name="settings_update_dismiss">Dismiss</string>
 </resources>

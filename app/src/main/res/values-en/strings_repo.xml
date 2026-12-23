@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="repo_host_exists">Host already exists</string>
     <string name="repo_host_deleted">Host was deleted</string>
     <string name="repo_fingerprint_unreadable">Could not read the host fingerprint</string>
@@ -24,5 +24,10 @@
     <string name="repo_request_timeout">Request timed out</string>
     <string name="repo_operation_timeout">Operation timed out</string>
     <string name="repo_host_key_first">First connection: confirm the host key</string>
-    <string name="repo_bridge_unavailable">SSH works, but this machine has no Herdr bridge command. Run herdr remote-api-bridge --check on the host.</string>
+    <string name="repo_bridge_unavailable" tools:ignore="TypographyDashes">SSH works, but this machine has no Herdr bridge command. Run herdr remote-api-bridge --check on the host.</string>
+    <string name="repo_transcript_unknown_format">Unrecognized session log format for %1$s</string>
+    <string name="repo_transcript_no_log">No session log on this machine yet: %1$s has not written any conversation.</string>
+    <string name="repo_transcript_read_failed">Failed to read session log: %1$s</string>
+    <string name="repo_transcript_empty">The log is empty: this session has no content yet.</string>
+    <string name="repo_transcript_unreadable">The log has %1$d rows, but none contain readable conversation.</string>
 </resources>

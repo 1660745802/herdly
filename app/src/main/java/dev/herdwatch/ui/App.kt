@@ -46,11 +46,8 @@ fun HerdwatchRoot(vm: AppViewModel) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val prefs by vm.preferences.collectAsStateWithLifecycle()
     val seen by vm.seenMarks.collectAsStateWithLifecycle()
-    val terminal by vm.terminalState.collectAsStateWithLifecycle()
-    val paneTerminal by vm.paneTerminal.collectAsStateWithLifecycle()
     val liveSessions by vm.liveSessionHostIds.collectAsStateWithLifecycle()
     val heldSessions by vm.heldSessions.collectAsStateWithLifecycle()
-    val update by vm.update.collectAsStateWithLifecycle()
     val version = vm.version
     val snackbar = remember { SnackbarHostState() }
     val processLifecycle = ProcessLifecycleOwner.get()
@@ -131,6 +128,7 @@ fun HerdwatchRoot(vm: AppViewModel) {
             Tab(tabSettings, dev.herdwatch.ui.design.NeoGlyph.Sliders, Screen.Settings),
         )
     }
+    val tabItems = remember(tabs) { tabs.map { it.label to it.icon } }
     val showTabs = ui.screen == Screen.Inbox || ui.screen == Screen.Hosts || ui.screen == Screen.Settings
     // The tab bar carries the one number that can change "which tab do I open": how many live
     // agents need a person (waiting, unknown, or an unseen review). Cached agents on offline hosts
@@ -164,7 +162,7 @@ fun HerdwatchRoot(vm: AppViewModel) {
         bottomBar = {
             if (showTabs) {
                 dev.herdwatch.ui.design.NeoTabBar(
-                    tabs = tabs.map { it.label to it.icon },
+                    tabs = tabItems,
                     selectedIndex = tabs.indexOfFirst { it.screen == ui.screen }.coerceAtLeast(0),
                     onSelect = { index ->
                         val target = tabs[index].screen
@@ -236,6 +234,7 @@ fun HerdwatchRoot(vm: AppViewModel) {
                             onNewTask = { vm.showNewTask(true) },
                             onOpenHost = vm::openStructure,
                             onOpenPane = vm::openPane,
+                            onOpenTerminal = vm::openTerminal,
                         )
                         Screen.Hosts -> HostsScreen(
                             hosts = ui.repo.hosts,
@@ -289,72 +288,79 @@ fun HerdwatchRoot(vm: AppViewModel) {
                                 )
                             }
                         }
-                        Screen.Settings -> SettingsScreen(
-                            hosts = ui.repo.hosts,
-                            scrollToTopTick = settingsReselectTick,
-                            preferences = prefs,
-                            storeError = ui.repo.storeError,
-                            onLanguage = vm::setLanguage,
-                            onTheme = vm::setTheme,
-                            onFontSize = vm::terminalFontSize,
-                            onResetFingerprints = vm::resetFingerprints,
-                            version = version,
-                            update = update,
-                            onCheckUpdate = vm::checkForUpdate,
-                            onDismissUpdate = vm::dismissUpdate,
-                            onInstallUpdate = vm::installUpdate,
-                            onOpenInstallPermission = vm::retryInstall,
-                        )
-                        is Screen.Detail -> AgentScreen(
-                            // The strip describes this page's agent; a finished turn already on screen
-                            // is idle here too, so the row and the page never disagree.
-                            detail = ui.detail.copy(agent = ui.detail.agent?.let { withSeen(it, seen) }),
-                            onBack = vm::back,
-                            onRefresh = vm::reloadPane,
-                            onReconnect = { ui.detail.agent?.hostId?.let(vm::reconnect) },
-                            onAutoRefresh = vm::refreshPaneQuietly,
-                            onReadingPaused = vm::setReadingPaused,
-                            // Two entry points, one difference: the automatic trigger yields to a
-                            // read already in flight (`historyFailed` gates it), while an explicit
-                            // tap means "try now" and supersedes it.
-                            onLoadMoreHistory = { vm.loadMoreHistory() },
-                            onLoadMoreChat = { vm.loadMoreChat() },
-                            onLoadOlder = { vm.loadMoreHistory(force = true) },
-                            onReadingPosition = vm::rememberReadingPosition,
-                            onTerminalFollow = { following, firstVisibleRow ->
-                                vm.setTerminalFollow(following, firstVisibleRow)
-                            },
-                            onChoose = vm::choose,
-                            onVerifyOperation = vm::confirmOperationVerified,
-                            onDraftChange = vm::setDraft,
-                            onSendPrompt = { vm.sendPrompt(it) },
-                            onSendKeys = vm::sendRawKeys,
-                            onTypeIntoPane = vm::typeIntoPane,
-                            onTypeBytesIntoPane = vm::typeBytesIntoPane,
-                            onNextAttention = vm::openNextAttention,
-                            onSendRawBytes = vm::sendRawBytes,
-                            // `ctrl-c` is a bridge key *name*. A bridge that does not know that name
-                            // answers invalid_keys and nothing reaches the pane, which is exactly
-                            // what happened when 停 was tapped. ^C is the byte the terminal needs.
-                            onStop = { vm.sendRawBytes("\u0003") },
-                            onChooseScreenRow = vm::chooseScreenRow,
-                            onRename = vm::renameAgent,
-                            onStartAgent = ui.detail.agent?.takeIf { !it.hasAgent }?.let { pane ->
-                                { vm.openStartAgent(pane.hostId, pane.paneId) }
-                            },
-                            paneTerminal = paneTerminal,
-                            onPaneViewport = vm::resizePaneViewport,
-                            reading = ui.detail.reading,
-                            onSelectReading = vm::selectReading,
-                            onReloadChat = { vm.loadTranscript(force = true) },
-                            onToggleThinking = vm::setShowThinking,
-                            fontSize = prefs.terminalFontSize,
-                            onFontSize = vm::terminalFontSize,
-                        )
+                        Screen.Settings -> {
+                            val update by vm.update.collectAsStateWithLifecycle()
+                            SettingsScreen(
+                                hosts = ui.repo.hosts,
+                                scrollToTopTick = settingsReselectTick,
+                                preferences = prefs,
+                                storeError = ui.repo.storeError,
+                                onLanguage = vm::setLanguage,
+                                onTheme = vm::setTheme,
+                                onFontSize = vm::terminalFontSize,
+                                onResetFingerprints = vm::resetFingerprints,
+                                version = version,
+                                update = update,
+                                onCheckUpdate = vm::checkForUpdate,
+                                onDismissUpdate = vm::dismissUpdate,
+                                onInstallUpdate = vm::installUpdate,
+                                onOpenInstallPermission = vm::retryInstall,
+                            )
+                        }
+                        is Screen.Detail -> {
+                            val paneTerminal by vm.paneTerminal.collectAsStateWithLifecycle()
+                            AgentScreen(
+                                // The strip describes this page's agent; a finished turn already on screen
+                                // is idle here too, so the row and the page never disagree.
+                                detail = ui.detail.copy(agent = ui.detail.agent?.let { withSeen(it, seen) }),
+                                onBack = vm::back,
+                                onRefresh = vm::reloadPane,
+                                onReconnect = { ui.detail.agent?.hostId?.let(vm::reconnect) },
+                                onAutoRefresh = vm::refreshPaneQuietly,
+                                onReadingPaused = vm::setReadingPaused,
+                                // Two entry points, one difference: the automatic trigger yields to a
+                                // read already in flight (`historyFailed` gates it), while an explicit
+                                // tap means "try now" and supersedes it.
+                                onLoadMoreHistory = { vm.loadMoreHistory() },
+                                onLoadMoreChat = { vm.loadMoreChat() },
+                                onLoadOlder = { vm.loadMoreHistory(force = true) },
+                                onReadingPosition = vm::rememberReadingPosition,
+                                onTerminalFollow = { following, firstVisibleRow ->
+                                    vm.setTerminalFollow(following, firstVisibleRow)
+                                },
+                                onChoose = vm::choose,
+                                onVerifyOperation = vm::confirmOperationVerified,
+                                onDraftChange = vm::setDraft,
+                                onSendPrompt = { vm.sendPrompt(it) },
+                                onSendKeys = vm::sendRawKeys,
+                                onTypeIntoPane = vm::typeIntoPane,
+                                onTypeBytesIntoPane = vm::typeBytesIntoPane,
+                                onNextAttention = vm::openNextAttention,
+                                onSendRawBytes = vm::sendRawBytes,
+                                // `ctrl-c` is a bridge key *name*. A bridge that does not know that name
+                                // answers invalid_keys and nothing reaches the pane, which is exactly
+                                // what happened when 停 was tapped. ^C is the byte the terminal needs.
+                                onStop = { vm.sendRawBytes("\u0003") },
+                                onChooseScreenRow = vm::chooseScreenRow,
+                                onRename = vm::renameAgent,
+                                onStartAgent = ui.detail.agent?.takeIf { !it.hasAgent }?.let { pane ->
+                                    { vm.openStartAgent(pane.hostId, pane.paneId) }
+                                },
+                                paneTerminal = paneTerminal,
+                                onPaneViewport = vm::resizePaneViewport,
+                                reading = ui.detail.reading,
+                                onSelectReading = vm::selectReading,
+                                onReloadChat = { vm.loadTranscript(force = true) },
+                                onToggleThinking = vm::setShowThinking,
+                                fontSize = prefs.terminalFontSize,
+                                onFontSize = vm::terminalFontSize,
+                            )
+                        }
                         is Screen.Terminal -> {
+                            val terminal by vm.terminalState.collectAsStateWithLifecycle()
                             // Only panes we can see right now: a stale snapshot would offer doors to
-                                // terminals that no longer exist.
-                            val paneShortcuts = remember(ui.repo) {
+                            // terminals that no longer exist.
+                            val paneShortcuts = remember(ui.repo, terminal.hostId) {
                                 val host = ui.repo.hosts.firstOrNull { it.host.id == terminal.hostId }
                                 host?.structure?.panes.orEmpty().map { pane ->
                                     val agent = ui.repo.agents.firstOrNull {

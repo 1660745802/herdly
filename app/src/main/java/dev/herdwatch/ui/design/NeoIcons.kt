@@ -877,7 +877,7 @@ private fun NeoShape.toPath(u: Float): Path {
         when (op) {
             is NeoOp.Move -> path.moveTo(op.x * u, op.y * u)
             is NeoOp.Line -> path.lineTo(op.x * u, op.y * u)
-            is NeoOp.Quad -> path.quadraticBezierTo(op.cx * u, op.cy * u, op.x * u, op.y * u)
+            is NeoOp.Quad -> path.quadraticTo(op.cx * u, op.cy * u, op.x * u, op.y * u)
             is NeoOp.Cubic -> path.cubicTo(
                 op.c1x * u, op.c1y * u,
                 op.c2x * u, op.c2y * u,

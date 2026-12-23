@@ -139,7 +139,11 @@ class TerminalSessions(
         }.keys
         _liveHostIds.value = live
         // Same pass, so the list and the "can I go back to it" flag can never disagree.
-        _held.value = controllers.values.map { it.state.value }
+        // Strip per-frame volatile fields so 30 FPS terminal output does not churn callers
+        // that only display session lifecycle metadata (connected, target, exitStatus, etc.).
+        _held.value = controllers.values.map { controller ->
+            controller.state.value.copy(snapshot = null, followRequests = 0L, cols = 0, rows = 0)
+        }
     }
 
     companion object {

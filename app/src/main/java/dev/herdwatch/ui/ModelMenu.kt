@@ -29,7 +29,12 @@ private const val LABEL_LIMIT = 120
  */
 data class ScreenMenuRow(val label: String, val selected: Boolean)
 
-data class ScreenMenu(val rows: List<ScreenMenuRow>, val cursor: Int)
+data class ScreenMenu(
+    val rows: List<ScreenMenuRow>,
+    val cursor: Int,
+    /** Stripped non-blank lines immediately above the menu block (the question/command context). */
+    val contextBefore: String = "",
+)
 
 /** A row the TUI is pointing at. These glyphs are selectors, never prose. */
 private val POINTER_ROW = Regex("""^\s*[❯›»▸]\s*(.*)$""")
@@ -104,17 +109,24 @@ internal fun parseScreenMenu(screen: String): ScreenMenu? {
     collect(pointer, -1)
     collect(pointer + 1, 1)
     if (found.size < 2) return null
-    val ordered = found.sortedBy { it.first }.map { it.second }
+    val sorted = found.sortedBy { it.first }
+    val firstMenuLine = sorted.first().first
+    val ordered = sorted.map { it.second }
     // A repaint can leave several pointer glyphs on screen; only the lowest one is live. Treating
     // every pointer row as "current" would mark the whole menu as selected and make the arrow-key
     // walk start from the wrong place.
     val cursor = ordered.indexOfLast { it.pointed }
     if (cursor < 0) return null
+    val contextLines = tail.subList(0, firstMenuLine)
+        .map { unbox(stripAnsi(it)).trim() }
+        .filter { it.isNotEmpty() }
+        .takeLast(8)
     return ScreenMenu(
         rows = ordered.mapIndexed { index, row ->
             ScreenMenuRow(label = displayLabel(row.label), selected = index == cursor)
         },
         cursor = cursor,
+        contextBefore = contextLines.joinToString("\n"),
     )
 }
 

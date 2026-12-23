@@ -114,12 +114,13 @@ fun NewTaskSheet(
         resume = on
         argsText = if (on) resumeArgs(kind).joinToString("\n") else ""
     }
-    val canStart = validTarget && name.isNotBlank() && !duplicateName
+    val kindUsable = !verified || specs.any { it.target == kind && it.usable }
+    val canStart = validTarget && kindUsable && name.isNotBlank() && !duplicateName
     // The keyboard's Done key and the primary button run the same guarded start, so the IME
     // action does not submit a half-filled form or differ from what the button accepts.
     val start: () -> Unit = start@{
         val target = hosts.firstOrNull { it.host.id == hostId && it.conn is ConnState.Connected } ?: return@start
-        if (name.isBlank() || duplicateName || (workspaceId != null && target.structure.workspaces.none { it.id == workspaceId })) return@start
+        if (!kindUsable || name.isBlank() || duplicateName || (workspaceId != null && target.structure.workspaces.none { it.id == workspaceId })) return@start
         onStart(target.host.id, workspaceId, kind, name.trim(), if (resume) argsText.lines().filter { it.isNotBlank() } else emptyList())
     }
 

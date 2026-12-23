@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <!-- 收件箱：顶部标题栏 -->
     <string name="inbox_subtitle_pocket">手机上的 SSH 终端</string>
     <!-- %1$s：待处理数短语；%2$s：agent 数短语。连接状态不在这里重复。 -->
@@ -31,6 +31,8 @@
     <string name="inbox_host_connecting">连接中</string>
     <string name="inbox_host_offline">离线</string>
     <string name="inbox_host_disconnected">未连接</string>
+    <string name="inbox_host_pure_ssh">纯 SSH 模式 · 未检测到 Herdr 桥接</string>
+    <string name="inbox_host_pure_ssh_short">SSH</string>
 
     <!-- 收件箱：值守摘要 -->
     <!-- %1$s：等待最久的 agent 名称 -->
@@ -55,7 +57,7 @@
     <string name="inbox_setup_body">只需要 SSH 可达。添加机器后，在「机器」页打开终端。\n\n主机上能运行 herdr remote-api-bridge 的话，这里还会列出每个 Agent，供你查看和批准。</string>
     <string name="inbox_add_host">添加机器</string>
     <string name="inbox_copy_check_command">复制检查命令</string>
-    <string name="inbox_check_command_hint">可选：只有装了 Herdr 的主机才需要。复制的命令是 herdr remote-api-bridge --check，应输出 herdr-api-bridge-v1。</string>
+    <string name="inbox_check_command_hint" tools:ignore="TypographyDashes">可选：只有装了 Herdr 的主机才需要。复制的命令是 herdr remote-api-bridge --check，应输出 herdr-api-bridge-v1。</string>
 
     <!-- 收件箱：Agent 行 -->
     <string name="inbox_stale_snapshot">快照待更新 · %1$s</string>

@@ -361,7 +361,16 @@ class HerdrClientTransportTest {
             script = generateSequence(File(checkNotNull(System.getProperty("user.dir"))).absoluteFile) { it.parentFile }
                 .map { File(it, "tools/dev_fake_ssh.py") }.firstOrNull { it.isFile }
             checkNotNull(script) { "Cannot locate tools/dev_fake_ssh.py from the project cwd or its parents" }
-            val candidates = listOfNotNull(System.getenv("HERDR_TEST_PYTHON"), System.getenv("PYTHON"), "python", "python3").distinct()
+            val repoRoot = script!!.parentFile?.parentFile
+            val venvCandidates = listOfNotNull(
+                repoRoot?.let { File(it, ".venv/bin/python").takeIf(File::isFile)?.absolutePath },
+                repoRoot?.let { File(it, ".venv/Scripts/python.exe").takeIf(File::isFile)?.absolutePath },
+            )
+            val candidates = (
+                listOfNotNull(System.getenv("HERDR_TEST_PYTHON"), System.getenv("PYTHON")) +
+                    venvCandidates +
+                    listOf("python3", "python")
+                ).distinct()
             python = candidates.firstOrNull { executable ->
                 var probe: Process? = null
                 try {
@@ -383,10 +392,18 @@ class HerdrClientTransportTest {
                     }
                 }
             }
-            assumeTrue(
-                "Real SSH tests skipped: Python with Paramiko is unavailable. Install Paramiko in a venv and set HERDR_TEST_PYTHON to its interpreter, or put python/python3 on PATH.",
-                python != null,
-            )
+            val requireTransport = java.lang.Boolean.getBoolean("herdly.requireTransportTests")
+            if (requireTransport) {
+                assertNotNull(
+                    "Real SSH transport tests are required (-Dherdly.requireTransportTests=true), but Python with Paramiko is unavailable.",
+                    python,
+                )
+            } else {
+                assumeTrue(
+                    "Real SSH tests skipped: Python with Paramiko is unavailable. Install Paramiko in a venv and set HERDR_TEST_PYTHON to its interpreter, or put python/python3 on PATH.",
+                    python != null,
+                )
+            }
         }
     }
 }

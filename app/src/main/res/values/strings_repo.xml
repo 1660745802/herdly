@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <!-- 仓库层校验/失败说明 -->
     <string name="repo_host_exists">主机已存在</string>
     <string name="repo_host_deleted">主机已删除</string>
@@ -26,5 +26,10 @@
     <string name="repo_request_timeout">请求超时</string>
     <string name="repo_operation_timeout">操作超时</string>
     <string name="repo_host_key_first">首次连接：需要确认主机密钥</string>
-    <string name="repo_bridge_unavailable">连上了 SSH，但这台机器没有 Herdr 桥接命令。先在主机上运行 herdr remote-api-bridge --check。</string>
+    <string name="repo_bridge_unavailable" tools:ignore="TypographyDashes">连上了 SSH，但这台机器没有 Herdr 桥接命令。先在主机上运行 herdr remote-api-bridge --check。</string>
+    <string name="repo_transcript_unknown_format">还不认识 %1$s 的会话日志格式</string>
+    <string name="repo_transcript_no_log">这台机器上没有这个会话的日志：会话 %1$s 还没写过任何对话。</string>
+    <string name="repo_transcript_read_failed">读取会话日志失败：%1$s</string>
+    <string name="repo_transcript_empty">日志是空的：这个会话还没有任何内容。</string>
+    <string name="repo_transcript_unreadable">日志有 %1$d 行，但没有一行是能读的对话。</string>
 </resources>

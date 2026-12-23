@@ -282,21 +282,20 @@ class Server(paramiko.ServerInterface if paramiko else object):
         return True
 
 
-_ACCEPTED: list = []  # keep accepted channels referenced, otherwise they get GC-closed
-
-
 def serve_client(client: socket.socket, host_key, user: str, password: str) -> None:
     transport = paramiko.Transport(client)
     transport.add_server_key(host_key)
     server = Server(user, password)
     transport.start_server(server=server)
+    # Keep accepted channels scoped to this connection so closed sessions are GC'd cleanly.
+    accepted: list = []
     # serve_shell owns all reads on the channel; this loop only keeps accepting.
     try:
         while transport.is_active():
             channel = transport.accept(1)
             if channel is None:
                 continue
-            _ACCEPTED.append(channel)
+            accepted.append(channel)
             waited = server.shell_requested.wait(5)
             print(f"[fixture] accept shell_requested={waited} same={channel is server.channel}", flush=True)
             if waited:
@@ -305,18 +304,27 @@ def serve_client(client: socket.socket, host_key, user: str, password: str) -> N
     except Exception:
         pass
     finally:
+        accepted.clear()
         transport.close()
+
+
+def _is_loopback_host(host: str) -> bool:
+    return host in ("127.0.0.1", "localhost", "::1")
 
 
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--allow-remote", action="store_true", help="allow binding to non-loopback addresses")
     ap.add_argument("--port", type=int, default=2223)
     ap.add_argument("--user", default="1234")
     ap.add_argument("--password", default="1234")
     ap.add_argument("--key", default=os.path.join(tempfile.gettempdir(), "herdly_shell_fixture_rsa"))
     ap.add_argument("--ready-file", help="write {port, fingerprint} JSON once bound")
     args = ap.parse_args(argv)
+    if not _is_loopback_host(args.host) and not args.allow_remote:
+        print(f"refusing to bind non-loopback host {args.host!r} without --allow-remote", file=sys.stderr)
+        return 2
     if paramiko is None:
         print("paramiko is required", file=sys.stderr)
         return 2

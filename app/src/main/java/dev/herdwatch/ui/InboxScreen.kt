@@ -36,11 +36,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -53,8 +55,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -120,6 +122,7 @@ fun InboxScreen(
     onNewTask: (() -> Unit)? = null,
     onOpenHost: ((String) -> Unit)? = null,
     onOpenPane: ((String, String) -> Unit)? = null,
+    onOpenTerminal: ((String) -> Unit)? = null,
 ) {
     val agents = ui.repo.agents
     val configuration = LocalConfiguration.current
@@ -143,7 +146,8 @@ fun InboxScreen(
     // minutes old. Offline machines keep a one-line block with a retry; their content comes back
     // when the connection does.
     val liveHosts = scopedHosts.filter { it.conn is ConnState.Connected }
-    val offlineHosts = scopedHosts.filter { it.conn !is ConnState.Connected }
+    val pureSshHosts = scopedHosts.filter { it.isPureSsh }
+    val offlineHosts = scopedHosts.filter { it.conn !is ConnState.Connected && !it.isPureSsh }
     val scopedAgents = liveHosts.flatMap { runtime -> agents.filter { it.hostId == runtime.host.id } }
         // A finished agent the person has already read is idle, not news. Applied once here so the
         // queue, the counts, the lamps and the search all describe the same status.
@@ -173,8 +177,9 @@ fun InboxScreen(
     // refresh, or after the list has been idle (no scrolling, no query/filter edits) for a quiet
     // window, so "next waiting rises to top" still happens — just never under a moving thumb.
     // While searching, the fresh queue order applies: a search is a new question, not the visit.
-    var hostOrder by rememberSaveable { mutableStateOf(ArrayList<String>()) }
-    var agentOrder by rememberSaveable { mutableStateOf(ArrayList<String>()) }
+    val stringListSaver = remember { listSaver<List<String>, String>(save = { it }, restore = { it }) }
+    var hostOrder by rememberSaveable(stateSaver = stringListSaver) { mutableStateOf(emptyList()) }
+    var agentOrder by rememberSaveable(stateSaver = stringListSaver) { mutableStateOf(emptyList()) }
     var resortPending by remember { mutableStateOf(false) }
     val phoneListState = rememberLazyListState()
     val wideAgentListState = rememberLazyListState()
@@ -182,7 +187,7 @@ fun InboxScreen(
     // Re-tapping the active tab jumps back to the top. The handled tick is saved with the page,
     // so returning from another tab does not re-fire the last jump; guard the empty list because
     // an empty LazyColumn has no item 0 to scroll to.
-    var handledScrollTick by rememberSaveable { mutableStateOf(0) }
+    var handledScrollTick by rememberSaveable { mutableIntStateOf(0) }
     LaunchedEffect(scrollToTopTick) {
         if (scrollToTopTick > handledScrollTick) {
             handledScrollTick = scrollToTopTick
@@ -198,24 +203,24 @@ fun InboxScreen(
     val latestAgentKeys by rememberUpdatedState(agentGroup.map { it.key })
     LaunchedEffect(selectedHostId, ui.query) {
         // Seed on first composition so background polls cannot reorder even the first visit.
-        if (hostOrder.isEmpty()) hostOrder = ArrayList(latestFreshHostOrder)
-        if (agentOrder.isEmpty()) agentOrder = ArrayList(latestAgentKeys)
+        if (hostOrder.isEmpty()) hostOrder = latestFreshHostOrder
+        if (agentOrder.isEmpty()) agentOrder = latestAgentKeys
         while (true) {
             delay(RESORT_IDLE_MILLIS)
             val idle = !phoneListState.isScrollInProgress &&
                 !wideAgentListState.isScrollInProgress &&
                 !widePaneListState.isScrollInProgress
             if (idle) {
-                hostOrder = ArrayList(latestFreshHostOrder)
-                agentOrder = ArrayList(latestAgentKeys)
+                hostOrder = latestFreshHostOrder
+                agentOrder = latestAgentKeys
             }
         }
     }
     // An explicit refresh is the user asking for the latest truth: re-sort once it completes.
     LaunchedEffect(ui.repo.refreshing) {
         if (resortPending && !ui.repo.refreshing) {
-            hostOrder = ArrayList(latestFreshHostOrder)
-            agentOrder = ArrayList(latestAgentKeys)
+            hostOrder = latestFreshHostOrder
+            agentOrder = latestAgentKeys
             resortPending = false
         }
     }
@@ -366,12 +371,11 @@ fun InboxScreen(
         val showConnecting = connectingHosts.isNotEmpty() && agents.isEmpty()
         val noMatchVisible = panes.isEmpty() && agentGroup.isEmpty() &&
             (scopedAgents.isNotEmpty() || ui.query.isNotBlank())
-        // Mutually exclusive: a search with no hit used to show "nothing matched" and "no machines"
-        // at the same time, and a quiet fleet showed both the agent-empty and the pane-empty card.
-        val panesEmptyVisible = !noMatchVisible && panes.isEmpty() && liveHosts.isNotEmpty()
-        val agentsEmptyVisible = !noMatchVisible && ui.repo.hosts.isNotEmpty() &&
-            scopedAgents.isEmpty() &&
-            (hostScope != null || ui.repo.hosts.any { it.conn is ConnState.Connected })
+        // Mutually exclusive: never stack "no agents" and "no panes" empty cards at the same time,
+        // and never claim "no agents" when the scoped machines are in pure-SSH mode (which already
+        // renders its own terminal entry row).
+        val agentsEmptyVisible = !noMatchVisible && liveHosts.isNotEmpty() && scopedAgents.isEmpty()
+        val panesEmptyVisible = !noMatchVisible && !agentsEmptyVisible && panes.isEmpty() && liveHosts.isNotEmpty()
         // On a wide screen the big "no agents" card only earns its space when there is nothing at
         // all to show; otherwise the queue column states it in one line and the panes stay visible.
         val wideAgentsEmptyCard = agentsEmptyVisible && panes.isEmpty()
@@ -411,9 +415,10 @@ fun InboxScreen(
                                 state = wideAgentListState,
                                 contentPadding = listPadding,
                             ) {
-                                if (agentGroup.isEmpty() && offlineHosts.isEmpty()) {
+                                if (agentGroup.isEmpty() && pureSshHosts.isEmpty() && offlineHosts.isEmpty()) {
                                     item(key = "agents-empty-line") { QueueEmptyLine() }
                                 } else {
+                                    pureSshBlocks(pureSshHosts, onOpenTerminal, onReconnect)
                                     offlineBlocks(offlineHosts, onReconnect, onOpenHost)
                                     hostQueueBlocks(
                                         hosts = liveHosts,
@@ -486,6 +491,8 @@ fun InboxScreen(
                         collapsedWorkspaces = collapsedWorkspaces,
                         onToggleWorkspace = toggleWorkspace,
                     )
+                    // Pure-SSH machines degrade cleanly to direct terminal access without error styling.
+                    pureSshBlocks(pureSshHosts, onOpenTerminal, onReconnect)
                     // Offline machines come last: they are a fact about the environment, not work
                     // to triage, and each one carries its own retry instead of a fleet-wide row.
                     offlineBlocks(offlineHosts, onReconnect, onOpenHost)
@@ -751,6 +758,72 @@ private fun RefreshAction(refreshing: Boolean, onRefresh: () -> Unit) {
         )
         if (refreshing) {
             NeoSpinner(size = 20.dp, color = colors.accent)
+        }
+    }
+}
+
+/**
+ * Machines without `herdr`: degraded to pure SSH mode with direct terminal entry and no error tint.
+ */
+private fun LazyListScope.pureSshBlocks(
+    hosts: List<HostRuntime>,
+    onOpenTerminal: ((String) -> Unit)?,
+    onReconnect: (String) -> Unit,
+) {
+    hosts.forEach { runtime ->
+        item(key = "pure-ssh:" + runtime.host.id) {
+            PureSshHostRow(runtime, onOpenTerminal, onReconnect)
+        }
+    }
+}
+
+@Composable
+private fun PureSshHostRow(
+    runtime: HostRuntime,
+    onOpenTerminal: ((String) -> Unit)?,
+    onReconnect: (String) -> Unit,
+) {
+    val colors = ds()
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = DsSpace.s),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        NeoLamp(color = connStatusColor(runtime.conn))
+        Spacer(Modifier.width(DsSpace.m))
+        Column(Modifier.weight(1f)) {
+            Text(
+                runtime.host.label,
+                style = DsTypography.bodyStrong,
+                color = colors.text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                stringResource(R.string.inbox_host_pure_ssh),
+                style = DsTypography.caption,
+                color = colors.textSoft,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.width(DsSpace.s))
+        if (onOpenTerminal != null) {
+            NeoButton(
+                label = stringResource(R.string.hosts_open_terminal),
+                onClick = { onOpenTerminal(runtime.host.id) },
+                tone = NeoButtonTone.Primary,
+                icon = NeoGlyph.Terminal,
+                compact = true,
+            )
+        } else {
+            NeoButton(
+                label = stringResource(R.string.hosts_recheck_herdr),
+                onClick = { onReconnect(runtime.host.id) },
+                tone = NeoButtonTone.Ghost,
+                compact = true,
+            )
         }
     }
 }
@@ -1032,7 +1105,7 @@ private fun AgentsEmptyCard(
 @Composable
 private fun SetupCard(onAddHost: () -> Unit) {
     val colors = ds()
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     NeoEmptyState(
         icon = NeoGlyph.Server,
         title = stringResource(R.string.inbox_setup_title),
@@ -1052,7 +1125,7 @@ private fun SetupCard(onAddHost: () -> Unit) {
                 )
                 NeoButton(
                     label = stringResource(R.string.inbox_copy_check_command),
-                    onClick = { clipboard.setText(AnnotatedString("herdr remote-api-bridge --check")) },
+                    onClick = { copyToClipboard(context, "herdr-check", "herdr remote-api-bridge --check", sensitive = false) },
                     tone = NeoButtonTone.Quiet,
                     icon = NeoGlyph.Copy,
                     compact = true,
@@ -1175,8 +1248,8 @@ private fun HostStrip(
                 waiting > 0 -> pluralStringResource(R.plurals.inbox_host_waiting, waiting, waiting)
                 host.conn is ConnState.Connected -> stringResource(R.string.inbox_host_online)
                 host.conn is ConnState.Connecting -> stringResource(R.string.inbox_host_connecting)
-                host.conn is ConnState.Failed && host.conn.kind != FailureKind.BRIDGE ->
-                    stringResource(R.string.inbox_host_offline)
+                host.isPureSsh -> stringResource(R.string.inbox_host_pure_ssh_short)
+                host.conn is ConnState.Failed -> stringResource(R.string.inbox_host_offline)
                 else -> stringResource(R.string.inbox_host_disconnected)
             }
             val dot = if (waiting > 0) agentStatusColor(AgentStatus.WAITING) else connStatusColor(host.conn)

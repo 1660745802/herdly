@@ -4,6 +4,5 @@
     <string name="app_tab_inbox">任务</string>
     <string name="app_tab_hosts">机器</string>
     <string name="app_tab_settings">设置</string>
-    <string name="app_new_task">派新任务</string>
     <string name="app_tab_attention">%1$d 个待处理</string>
 </resources>

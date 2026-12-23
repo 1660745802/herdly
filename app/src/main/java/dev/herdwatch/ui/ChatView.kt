@@ -1,7 +1,5 @@
 package dev.herdwatch.ui
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -9,7 +7,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.withFrameNanos
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.background
@@ -53,6 +50,7 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -78,7 +76,11 @@ import dev.herdwatch.ui.design.DsRadius
 import dev.herdwatch.ui.design.DsSpace
 import dev.herdwatch.ui.design.DsTypography
 import dev.herdwatch.ui.design.LocalDs
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import dev.herdwatch.ui.design.NeoButton
 import dev.herdwatch.ui.design.NeoButtonTone
 import dev.herdwatch.ui.design.NeoEmptyState
@@ -109,6 +111,10 @@ internal fun ChatView(
     onRefresh: () -> Unit,
     /** Fetch more of the session log than the tail currently on screen. */
     onLoadOlder: () -> Unit = {},
+    /** True while an older-history read is in flight (renders a quiet top indicator). */
+    loadingOlder: Boolean = false,
+    /** True once the beginning of the session log has been reached. */
+    historyEnded: Boolean = false,
     /** True when the pane holds a shell rather than an agent, which has no conversation at all. */
     paneOnly: Boolean = false,
     /** The pane's agent kind, used to adapt author/tool labels and icons to the agent in use. */
@@ -161,17 +167,13 @@ internal fun ChatView(
     // New turns arrived while the reader was further up: the chip says what the tap will show.
     var unseen by remember(transcript?.source) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val bottomIndex = visible.size
-    LaunchedEffect(visible.size, state.layoutInfo.totalItemsCount) {
-        if (!settled && state.layoutInfo.totalItemsCount > 0) {
-            // The source-log footer is the last list item (index visible.size), not the last turn.
-            // Landing on visible.lastIndex left the footer below the fold, so the conversation
-            // opened a line short of the bottom on every entry.
-            // Land on the footer, and give the list a few frames to measure: on the first
-            // frame after a reading lands the items may not exist yet, and a single
-            // scrollToItem against an unmeasured list leaves it at the top. `settled` arms the
-            // "reader reached the top" request, so it must not be armed while the list is still
-            // being placed — that is what made opening a page ask for older history by itself.
+    val hasTopBanner = loadingOlder || historyEnded
+    val bottomIndex = visible.size + if (hasTopBanner) 1 else 0
+    LaunchedEffect(visible.size, state) {
+        if (!settled) {
+            snapshotFlow { state.layoutInfo.totalItemsCount }.first { it > 0 }
+            // The source-log footer is the last list item, not the last turn. Wait a few frames
+            // for initial measurement so `settled` only arms after landing cleanly at the bottom.
             repeat(4) { withFrameNanos { } }
             landAtEnd(state, animate = false)
             settled = true
@@ -251,11 +253,38 @@ internal fun ChatView(
             modifier = Modifier.fillMaxSize(),
             state = state,
             contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                // Clear of the timestamp chip that floats at the end of the list.
+                // Clear of the floating back-to-bottom chip when reading earlier turns.
                 start = DsSpace.l, end = DsSpace.l, top = DsSpace.m, bottom = DsSpace.xxl + 32.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(DsSpace.l),
         ) {
+            if (hasTopBanner) {
+                item(key = "chat-history-banner") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = DsSpace.xs),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (loadingOlder) {
+                            NeoSpinner(size = 12.dp, color = colors.accent, strokeWidth = 1.6.dp)
+                            Spacer(Modifier.width(DsSpace.s))
+                            Text(
+                                text = stringResource(R.string.agent_chat_loading_older),
+                                style = DsTypography.micro,
+                                color = colors.textSoft,
+                            )
+                        } else {
+                            Text(
+                                text = stringResource(R.string.agent_chat_history_ended),
+                                style = DsTypography.micro,
+                                color = colors.textFaint,
+                            )
+                        }
+                    }
+                }
+            }
             items(visible.size, key = { keys[it] }) { index ->
                 val turn = visible[index]
                 val key = keys[index]
@@ -266,6 +295,11 @@ internal fun ChatView(
                         profile = profile,
                         onToggle = { open[key] = open[key] != true },
                     )
+                    Turn.Kind.THINKING -> ThinkingRow(
+                        turn = turn,
+                        expanded = open[key] == true,
+                        onToggle = { open[key] = open[key] != true },
+                    )
                     else -> MessageRow(turn, profile)
                 }
             }
@@ -274,21 +308,20 @@ internal fun ChatView(
                 val file = path.substringAfterLast('/').ifBlank { path }
                 Text(
                     text = if (file.isBlank()) {
-                        stringResource(R.string.agent_chat_source_log, visible.size)
+                        pluralStringResource(R.plurals.agent_chat_source_log, visible.size, visible.size)
                     } else {
-                        stringResource(R.string.agent_chat_source_file, visible.size, file)
+                        pluralStringResource(R.plurals.agent_chat_source_file, visible.size, visible.size, file)
                     },
-                    style = TextStyle(fontSize = 11.sp),
+                    style = DsTypography.micro.copy(fontFeatureSettings = "tnum"),
                     color = colors.textFaint,
                     modifier = Modifier.fillMaxWidth().padding(top = DsSpace.s, start = 2.dp),
                 )
             }
         }
 
-        // Routine refresh is automatic and therefore invisible. While a read is actually in
-        // flight, keep only a small progress/timestamp chip at the edge; failures and empty
-        // states expose their own explicit retry controls.
-        if (loading || readAt > 0L) {
+        // Only show the edge indicator while an initial read is actively in flight; never cover
+        // the bottom-right corner permanently with an idle clock pill.
+        if (loading) {
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -299,19 +332,11 @@ internal fun ChatView(
                     .padding(horizontal = 10.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (loading) {
-                    NeoSpinner(size = 11.dp, color = colors.accent, strokeWidth = 1.5.dp)
-                } else {
-                    NeoIcon(
-                        glyph = NeoGlyph.Clock,
-                        modifier = Modifier.size(11.dp),
-                        tint = colors.textFaint,
-                    )
-                }
+                NeoSpinner(size = 11.dp, color = colors.accent, strokeWidth = 1.5.dp)
                 Spacer(Modifier.width(5.dp))
                 Text(
-                    text = if (loading) stringResource(R.string.agent_chat_loading) else clockOf(readAt),
-                    style = TextStyle(fontSize = 10.sp, fontFamily = DsMono),
+                    text = stringResource(R.string.agent_chat_loading),
+                    style = DsTypography.micro.copy(fontFamily = DsMono),
                     color = colors.textFaint,
                 )
             }
@@ -365,13 +390,12 @@ private fun ChatBackToBottomChip(
     ) {
         Row(
             Modifier
-                .shadow(4.dp, RoundedCornerShape(DsRadius.pill))
                 .clip(RoundedCornerShape(DsRadius.pill))
                 .background(colors.baseRaised)
-                .border(1.dp, colors.rim.copy(alpha = 0.55f), RoundedCornerShape(DsRadius.pill))
+                .border(1.dp, colors.rim.copy(alpha = 0.7f), RoundedCornerShape(DsRadius.pill))
                 .clickable(role = Role.Button, onClick = onClick)
-                .defaultMinSize(minHeight = 36.dp)
-                .padding(horizontal = 12.dp),
+                .defaultMinSize(minHeight = 48.dp)
+                .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(DsSpace.xs),
         ) {
@@ -395,14 +419,16 @@ private fun ChatBackToBottomChip(
     }
 }
 
+private val CLOCK_HMS_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
+private val CLOCK_HM_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+private val CAMEL_BOUNDARY = Regex("([a-z0-9])([A-Z])")
+
 /** "14:07:32" in the phone's own clock: the moment this reading was taken. */
 internal fun clockOf(millis: Long, zone: java.util.TimeZone = java.util.TimeZone.getDefault()): String =
-    java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
-        .apply { timeZone = zone }
-        .format(java.util.Date(millis))
+    Instant.ofEpochMilli(millis).atZone(zone.toZoneId()).format(CLOCK_HMS_FORMATTER)
 
 private fun clockHm(millis: Long): String =
-    java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(millis))
+    Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).format(CLOCK_HM_FORMATTER)
 
 @Composable
 private fun ChatPlaceholder(
@@ -470,7 +496,7 @@ private fun ChatEmpty(
                             R.string.agent_chat_session_file,
                             transcript.source.substringAfterLast('/'),
                         ),
-                        style = TextStyle(fontSize = 11.sp, fontFamily = DsMono),
+                        style = DsTypography.micro.copy(fontFamily = DsMono),
                         color = colors.textFaint,
                     )
                 }
@@ -489,11 +515,87 @@ private fun ChatEmpty(
 }
 
 @Composable
+private fun ThinkingRow(
+    turn: Turn,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    val colors = LocalDs.current
+    val summary = turn.text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
+    val shape = RoundedCornerShape(14.dp)
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(colors.well.copy(alpha = 0.72f))
+                .border(1.dp, colors.rim.copy(alpha = 0.35f), shape)
+                .clickable(role = Role.Button, onClick = onToggle)
+                .defaultMinSize(minHeight = 48.dp)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            NeoIcon(
+                glyph = NeoGlyph.Sparkle,
+                modifier = Modifier.size(14.dp),
+                tint = colors.textFaint,
+            )
+            Spacer(Modifier.width(DsSpace.s))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = stringResource(R.string.agent_chat_thinking_label),
+                        style = DsTypography.micro.copy(fontWeight = FontWeight.Medium),
+                        color = colors.textSoft,
+                    )
+                    if (turn.at != null) {
+                        Spacer(Modifier.width(DsSpace.s))
+                        Text(
+                            text = clockHm(turn.at),
+                            style = DsTypography.micro.copy(fontFamily = DsMono, fontFeatureSettings = "tnum"),
+                            color = colors.textFaint,
+                        )
+                    }
+                }
+                if (summary.isNotBlank() && !expanded) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = summary,
+                        style = DsTypography.caption.copy(fontStyle = FontStyle.Italic),
+                        color = colors.textFaint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Spacer(Modifier.width(DsSpace.xs))
+            NeoIcon(
+                glyph = if (expanded) NeoGlyph.ChevronUp else NeoGlyph.ChevronDown,
+                modifier = Modifier.size(16.dp),
+                tint = colors.textFaint,
+            )
+        }
+        if (expanded) {
+            Spacer(Modifier.height(DsSpace.xs))
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(shape)
+                    .background(colors.well.copy(alpha = 0.55f))
+                    .border(1.dp, colors.rim.copy(alpha = 0.3f), shape)
+                    .padding(horizontal = DsSpace.m, vertical = 10.dp),
+            ) {
+                ProseBlockList(turn.text, muted = true)
+            }
+        }
+    }
+}
+
+@Composable
 private fun MessageRow(turn: Turn, profile: ChatAgentProfile = chatAgentProfile("")) {
     val colors = LocalDs.current
     val mine = turn.author == Turn.Author.USER
     val context = LocalContext.current
-    val clipboard = remember(context) { context.getSystemService(ClipboardManager::class.java) }
     val copied = stringResource(R.string.agent_chat_copied)
     val shape = if (mine) {
         RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp)
@@ -531,14 +633,14 @@ private fun MessageRow(turn: Turn, profile: ChatAgentProfile = chatAgentProfile(
                 } else {
                     profile.name ?: stringResource(R.string.agent_chat_author_agent)
                 },
-                style = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.2.sp),
+                style = DsTypography.micro.copy(fontWeight = FontWeight.Medium, letterSpacing = 0.2.sp),
                 color = if (mine) colors.accent else colors.textSoft,
             )
             if (turn.at != null) {
                 Spacer(Modifier.width(6.dp))
                 Text(
                     text = clockHm(turn.at),
-                    style = TextStyle(fontSize = 10.sp, fontFamily = DsMono),
+                    style = DsTypography.micro.copy(fontFamily = DsMono, fontFeatureSettings = "tnum"),
                     color = colors.textFaint,
                 )
             }
@@ -559,7 +661,7 @@ private fun MessageRow(turn: Turn, profile: ChatAgentProfile = chatAgentProfile(
                 // scroll gesture on a phone, so copy is the whole affordance.
                 .pointerInput(turn.text) {
                     detectTapGestures(onLongPress = {
-                        clipboard?.setPrimaryClip(ClipData.newPlainText("turn", turn.text))
+                        copyToClipboard(context, "turn", turn.text, sensitive = true)
                         Toast.makeText(context, copied, Toast.LENGTH_SHORT).show()
                     })
                 }
@@ -610,8 +712,7 @@ private fun ToolRow(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = label,
-                        style = TextStyle(
-                            fontSize = 11.sp,
+                        style = DsTypography.micro.copy(
                             fontFamily = DsMono,
                             fontWeight = FontWeight.SemiBold,
                         ),
@@ -624,7 +725,7 @@ private fun ToolRow(
                         Spacer(Modifier.width(DsSpace.s))
                         Text(
                             text = clockHm(turn.at),
-                            style = TextStyle(fontSize = 10.sp, fontFamily = DsMono),
+                            style = DsTypography.micro.copy(fontFamily = DsMono, fontFeatureSettings = "tnum"),
                             color = colors.textFaint,
                         )
                     }
@@ -633,7 +734,7 @@ private fun ToolRow(
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = summary,
-                        style = TextStyle(fontSize = 12.sp, fontFamily = DsMono),
+                        style = DsTypography.mono,
                         color = colors.textSoft,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -661,7 +762,7 @@ private fun ToolRow(
             ) {
                 Text(
                     text = turn.text,
-                    style = TextStyle(fontSize = 12.sp, fontFamily = DsMono, lineHeight = 18.sp),
+                    style = DsTypography.mono.copy(lineHeight = 18.sp),
                     color = colors.text,
                 )
             }
@@ -691,7 +792,7 @@ internal fun chatAgentProfile(kind: String): ChatAgentProfile {
 private fun toolLabel(raw: String): String {
     if (raw.isBlank()) return "tool"
     val spaced = raw.replace('_', ' ')
-        .replace(Regex("([a-z0-9])([A-Z])"), "$1 $2")
+        .replace(CAMEL_BOUNDARY, "$1 $2")
         .trim()
     return spaced.lowercase()
 }
@@ -734,24 +835,24 @@ private fun ProseBlockList(text: String, muted: Boolean) {
                         .height(1.dp)
                         .background(colors.textFaint.copy(alpha = 0.3f)),
                 )
-                is ProseBlock.Lines -> LinesBlock(block, colors)
+                is ProseBlock.Lines -> LinesBlock(block, colors, muted = muted)
             }
         }
     }
 }
 
 @Composable
-private fun LinesBlock(block: ProseBlock.Lines, colors: DsColors) {
-    val size = when (block.kind) {
-        ProseBlock.LineKind.HEADING -> 16.sp
-        else -> 14.sp
+private fun LinesBlock(block: ProseBlock.Lines, colors: DsColors, muted: Boolean = false) {
+    val baseStyle = when (block.kind) {
+        ProseBlock.LineKind.HEADING -> DsTypography.headline
+        ProseBlock.LineKind.QUOTE -> DsTypography.caption.copy(fontStyle = FontStyle.Italic, lineHeight = 19.5.sp)
+        else -> DsTypography.body
     }
-    val weight = if (block.kind == ProseBlock.LineKind.HEADING) FontWeight.SemiBold else FontWeight.Normal
-    val color = when (block.kind) {
-        ProseBlock.LineKind.QUOTE -> colors.textSoft
+    val color = when {
+        muted -> colors.textSoft
+        block.kind == ProseBlock.LineKind.QUOTE -> colors.textSoft
         else -> colors.text
     }
-    val lineHeight = (size.value * 1.5f).sp
     val gap = when {
         block.kind == ProseBlock.LineKind.HEADING -> 10.dp
         block.kind == ProseBlock.LineKind.QUOTE -> 8.dp
@@ -760,20 +861,20 @@ private fun LinesBlock(block: ProseBlock.Lines, colors: DsColors) {
     }
     Column(verticalArrangement = Arrangement.spacedBy(gap)) {
         for (item in block.items) {
-            val annotated = inlineMarkdown(item, colors, size)
+            val annotated = inlineMarkdown(item, colors)
             when (block.kind) {
                 ProseBlock.LineKind.ITEM -> {
                     Row(verticalAlignment = Alignment.Top) {
                         val bullet = if (!block.ordered) "•" else ""
                         Text(
                             text = bullet,
-                            style = TextStyle(fontSize = size, lineHeight = lineHeight),
+                            style = baseStyle,
                             color = colors.textFaint,
                             modifier = Modifier.width(16.dp),
                         )
                         Text(
                             text = annotated,
-                            style = TextStyle(fontSize = size, lineHeight = lineHeight, fontWeight = weight),
+                            style = baseStyle,
                             color = color,
                             modifier = Modifier.weight(1f),
                         )
@@ -790,14 +891,14 @@ private fun LinesBlock(block: ProseBlock.Lines, colors: DsColors) {
                     Spacer(Modifier.width(DsSpace.s))
                     Text(
                         text = annotated,
-                        style = TextStyle(fontSize = (size.value - 1).sp, lineHeight = lineHeight, fontStyle = FontStyle.Italic),
+                        style = baseStyle,
                         color = color,
                         modifier = Modifier.weight(1f),
                     )
                 }
                 else -> Text(
                     text = annotated,
-                    style = TextStyle(fontSize = size, lineHeight = lineHeight, fontWeight = weight),
+                    style = baseStyle,
                     color = color,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -809,7 +910,6 @@ private fun LinesBlock(block: ProseBlock.Lines, colors: DsColors) {
 @Composable
 private fun CodeBlock(block: ProseBlock.Code, colors: DsColors) {
     val context = LocalContext.current
-    val clipboard = remember(context) { context.getSystemService(ClipboardManager::class.java) }
     val copied = stringResource(R.string.agent_chat_copied)
     val shape = RoundedCornerShape(16.dp)
     Column(
@@ -827,7 +927,7 @@ private fun CodeBlock(block: ProseBlock.Code, colors: DsColors) {
         ) {
             Text(
                 text = block.language ?: "code",
-                style = TextStyle(fontSize = 10.sp, fontFamily = DsMono, fontWeight = FontWeight.Medium),
+                style = DsTypography.micro.copy(fontFamily = DsMono, fontWeight = FontWeight.Medium),
                 color = colors.textSoft,
                 modifier = Modifier
                     .background(colors.well, RoundedCornerShape(DsRadius.pill))
@@ -838,7 +938,7 @@ private fun CodeBlock(block: ProseBlock.Code, colors: DsColors) {
                 modifier = Modifier
                     .clip(RoundedCornerShape(DsRadius.control))
                     .clickable {
-                        clipboard?.setPrimaryClip(ClipData.newPlainText("code", block.text))
+                        copyToClipboard(context, "code", block.text, sensitive = true)
                         Toast.makeText(context, copied, Toast.LENGTH_SHORT).show()
                     }
                     .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -852,7 +952,7 @@ private fun CodeBlock(block: ProseBlock.Code, colors: DsColors) {
                 Spacer(Modifier.width(4.dp))
                 Text(
                     text = stringResource(R.string.agent_chat_copy),
-                    style = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium),
+                    style = DsTypography.micro.copy(fontWeight = FontWeight.Medium),
                     color = colors.accent,
                 )
             }
@@ -873,7 +973,7 @@ private fun CodeBlock(block: ProseBlock.Code, colors: DsColors) {
         ) {
             Text(
                 text = block.text,
-                style = TextStyle(fontSize = 12.sp, fontFamily = DsMono, lineHeight = 18.sp),
+                style = DsTypography.mono.copy(lineHeight = 18.sp),
                 color = colors.text,
                 softWrap = false,
             )
@@ -902,14 +1002,14 @@ private fun TableBlock(block: ProseBlock.Table, colors: DsColors) {
                 Column(Modifier.width(width)) {
                     Text(
                         text = header,
-                        style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                        style = DsTypography.caption.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.text,
                     )
                     Spacer(Modifier.height(6.dp))
                     for (row in block.rows) {
                         Text(
                             text = row.getOrElse(column) { "" },
-                            style = TextStyle(fontSize = 12.sp, lineHeight = 17.sp),
+                            style = DsTypography.caption.copy(lineHeight = 17.sp),
                             color = colors.textSoft,
                             modifier = Modifier.padding(bottom = 5.dp),
                         )
@@ -922,7 +1022,7 @@ private fun TableBlock(block: ProseBlock.Table, colors: DsColors) {
         if (scroll.maxValue > 0 && scroll.value < scroll.maxValue) {
             Text(
                 text = stringResource(R.string.agent_chat_table_more),
-                style = TextStyle(fontSize = 11.sp),
+                style = DsTypography.micro,
                 color = colors.textFaint,
                 modifier = Modifier.padding(start = DsSpace.s, top = 5.dp),
             )
@@ -977,9 +1077,9 @@ private val HTML_TAGS = setOf(
  * text that failed to be markdown.
  */
 @Composable
-private fun inlineMarkdown(text: String, colors: DsColors, size: androidx.compose.ui.unit.TextUnit): AnnotatedString {
+private fun inlineMarkdown(text: String, colors: DsColors): AnnotatedString {
     val uriHandler = LocalUriHandler.current
-    return buildAnnotatedString {
+    return remember(text, colors, uriHandler) { buildAnnotatedString {
         var i = 0
         val plain = StringBuilder()
         fun flush() {
@@ -1089,5 +1189,5 @@ private fun inlineMarkdown(text: String, colors: DsColors, size: androidx.compos
             }
         }
         flush()
-    }
+    } }
 }

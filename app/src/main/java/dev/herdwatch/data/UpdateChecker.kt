@@ -5,6 +5,11 @@ import java.net.HttpURLConnection
 import java.net.URL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 /**
  * Checks GitHub Releases for a newer build.
@@ -15,10 +20,8 @@ import kotlinx.coroutines.withContext
  * redirect with no such quota, so when the API refuses, the tag from that redirect still gives the
  * version and the asset URL follows from our own naming (`Herdly-<version>.apk`).
  *
- * Deliberately dependency-free: the project has no JSON library and pulling one in for four
- * fields would be a poor trade. The parser below is a strict, escape-aware reader for a single
- * key, not a general JSON parser — it is unit tested against real payload shapes (escaped
- * newlines in release notes, extra keys, absent assets).
+ * Parsed via `kotlinx.serialization.json` for the four release fields we display, and unit tested
+ * against real payload shapes (escaped newlines in release notes, extra keys, absent assets).
  *
  * The check is manual and opt-in. Herdly makes exactly one outbound request when the user asks,
  * never at launch, and never sends anything about the device or the hosts.
@@ -58,6 +61,8 @@ class UpdateChecker(
         try {
             val release = ReleaseParser.parse(fetch()) ?: return Result.Failed("no release")
             return verdict(release)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             apiFailure = e
         }
@@ -66,13 +71,23 @@ class UpdateChecker(
         // networks that block api.github.com but allow github.com.
         val tag = try {
             fetchTag()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             null
         }
         if (tag != null) {
             val version = tag.tag.removePrefix("v")
             if (version.isNotBlank()) {
-                val apk = assetUrl(tag.tag, version).takeIf { url -> runCatching { apkExists(url) }.getOrDefault(false) }
+                val apk = assetUrl(tag.tag, version).takeIf { url ->
+                    try {
+                        apkExists(url)
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        false
+                    }
+                }
                 return verdict(Release(version, notes = "", pageUrl = tag.pageUrl, apkUrl = apk, publishedAt = ""))
             }
         }
@@ -187,21 +202,17 @@ class UpdateChecker(
     }
 }
 
-/**
- * Just enough JSON to read the four fields of a release document.
- *
- * A full parser would be more code than the feature it serves, and a regex over the whole body
- * breaks as soon as release notes contain quotes — which they do. This scans for a key at object
- * level and then decodes one JSON string properly, escapes included.
- */
+/** Parses GitHub Releases JSON using `kotlinx.serialization.json`. */
 internal object ReleaseParser {
+    private val jsonFormat = Json { ignoreUnknownKeys = true; isLenient = true }
 
     fun parse(json: String): UpdateChecker.Release? {
-        val version = stringValue(json, "tag_name")?.removePrefix("v").orEmpty().ifBlank { return null }
-        val pageUrl = stringValue(json, "html_url").orEmpty()
-        val notes = stringValue(json, "body").orEmpty()
-        val published = stringValue(json, "published_at").orEmpty()
-        val apk = firstApkAssetUrl(json)
+        val root = runCatching { jsonFormat.parseToJsonElement(json) as? JsonObject }.getOrNull() ?: return null
+        val version = root.string("tag_name")?.removePrefix("v").orEmpty().ifBlank { return null }
+        val pageUrl = root.string("html_url").orEmpty()
+        val notes = root.string("body").orEmpty()
+        val published = root.string("published_at").orEmpty()
+        val apk = firstApkAssetUrl(root)
         return UpdateChecker.Release(
             version = version,
             notes = notes,
@@ -211,99 +222,17 @@ internal object ReleaseParser {
         )
     }
 
-    /** Reads the first JSON string value for [key], or null when the key is absent. */
-    fun stringValue(json: String, key: String): String? {
-        var index = 0
-        val needle = "\"$key\""
-        while (true) {
-            val at = json.indexOf(needle, index)
-            if (at < 0) return null
-            index = at + needle.length
-            var cursor = index
-            while (cursor < json.length && json[cursor].isWhitespace()) cursor++
-            if (cursor >= json.length || json[cursor] != ':') continue
-            cursor++
-            while (cursor < json.length && json[cursor].isWhitespace()) cursor++
-            if (cursor >= json.length || json[cursor] != '"') continue
-            return readString(json, cursor)
-        }
-    }
+    private fun JsonObject.string(key: String): String? =
+        (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
 
-    /** Decodes a JSON string starting at the opening quote [start]. */
-    private fun readString(json: String, start: Int): String? {
-        val out = StringBuilder()
-        var i = start + 1
-        while (i < json.length) {
-            when (val c = json[i]) {
-                '"' -> return out.toString()
-                '\\' -> {
-                    i++
-                    if (i >= json.length) return null
-                    when (val e = json[i]) {
-                        'n' -> out.append('\n')
-                        'r' -> out.append('\r')
-                        't' -> out.append('\t')
-                        'b' -> out.append('\b')
-                        'f' -> out.append('\u000C')
-                        'u' -> {
-                            if (i + 4 >= json.length) return null
-                            val hex = json.substring(i + 1, i + 5)
-                            out.append(hex.toIntOrNull(16)?.toChar() ?: return null)
-                            i += 4
-                        }
-                        '"', '\\', '/' -> out.append(e)
-                        else -> out.append(e)
-                    }
-                }
-                else -> out.append(c)
-            }
-            i++
+    private fun firstApkAssetUrl(root: JsonObject): String? {
+        val assets = root["assets"] as? JsonArray ?: return null
+        for (element in assets) {
+            val asset = element as? JsonObject ?: continue
+            val url = asset.string("browser_download_url") ?: continue
+            if (url.endsWith(".apk", ignoreCase = true)) return url
         }
         return null
-    }
-
-    /**
-     * First `.apk` download URL among the release assets.
-     *
-     * Scans raw string tokens rather than searching the document for each decoded value: GitHub
-     * escapes `/` as `\/` in some responses, so the decoded URL is not a substring of the body and
-     * the old lookup reported "no APK asset" for a perfectly good release. One pass, no substring
-     * copies of the whole document per asset.
-     */
-    private fun firstApkAssetUrl(json: String): String? {
-        val key = "\"browser_download_url\""
-        var i = json.indexOf(key)
-        while (i >= 0) {
-            var cursor = i + key.length
-            while (cursor < json.length && json[cursor].isWhitespace()) cursor++
-            if (cursor < json.length && json[cursor] == ':') {
-                cursor++
-                while (cursor < json.length && json[cursor].isWhitespace()) cursor++
-                if (cursor < json.length && json[cursor] == '"') {
-                    val url = readString(json, cursor)
-                    if (url != null && url.endsWith(".apk", ignoreCase = true)) return url
-                    // Continue after this value, not after the key: the next asset's key follows.
-                    val end = stringEnd(json, cursor)
-                    i = json.indexOf(key, if (end < 0) cursor + 1 else end + 1)
-                    continue
-                }
-            }
-            i = json.indexOf(key, i + key.length)
-        }
-        return null
-    }
-
-    /** Index of the closing quote of the JSON string that starts at [start], or -1. */
-    private fun stringEnd(json: String, start: Int): Int {
-        var i = start + 1
-        while (i < json.length) {
-            when (json[i]) {
-                '\\' -> i++
-                '"' -> return i
-            }
-            i++
-        }
-        return -1
     }
 
     /**

@@ -78,6 +78,9 @@
     <!-- Agent 详情：审批选项与长期授权 -->
     <string name="agent_choose_action">选择操作</string>
     <string name="agent_approval_review_hint">发送前会复核问题、选项和上下文。</string>
+    <string name="agent_approval_show_raw">展开原文</string>
+    <string name="agent_approval_hide_raw">收起原文</string>
+    <string name="agent_approval_check_terminal">切到终端核对</string>
     <string name="agent_standing_title">确认长期授权</string>
     <string name="agent_standing_body">%1$s\n\n这项选择可能让后续同类请求不再询问，请核对授权范围。</string>
     <string name="agent_standing_confirm">确认长期授权</string>
@@ -95,12 +98,10 @@
     <!-- Terminal layout on an agent pane: the text goes into the agent's own input box, so it is
          not a shell command and not a prompt either. -->
     <string name="agent_reply_placeholder">回复这个 agent…</string>
-    <string name="agent_pane_placeholder">在终端里输入…</string>
     <string name="agent_pane_send">发送</string>
     <string name="agent_menu_start_agent">在此分屏启动 agent</string>
     <string name="agent_history_more">读取更早内容</string>
     <string name="agent_history_retry">读取失败，点一下重试</string>
-    <string name="agent_history_end">这块分屏只保留最近的屏幕内容，更早的已经滚出缓冲区</string>
     <string name="agent_history_earliest">已经到最早的内容了</string>
     <string name="agent_history_unsupported">当前主机不支持读取更早的滚动内容</string>
     <string name="agent_commands">指令</string>
@@ -110,6 +111,21 @@
     <string name="agent_commands_common">它通常还有这几个</string>
     <string name="agent_commands_none">这个 agent没有给出指令列表，也没有可复用的常见指令。直接打字更可靠。</string>
     <string name="agent_commands_footer">指令由远端的 agent 解释，Herdly 只负责替你敲进去。</string>
+    <string name="agent_reply_continue_text">继续</string>
+    <string name="agent_reply_continue_purpose">让它接着说下去</string>
+    <string name="agent_reply_yes_purpose">同意</string>
+    <string name="agent_reply_no_purpose">拒绝</string>
+    <string name="agent_reply_first_purpose">选第一个选项</string>
+    <string name="agent_reply_second_purpose">选第二个选项</string>
+    <string name="agent_cmd_help_purpose">列出这个版本支持的命令</string>
+    <string name="agent_cmd_model_purpose">切换模型</string>
+    <string name="agent_cmd_compact_purpose">压缩上下文</string>
+    <string name="agent_cmd_clear_purpose">清空当前对话</string>
+    <string name="agent_cmd_status_purpose">查看会话状态</string>
+    <string name="agent_cmd_approvals_purpose">调整审批策略</string>
+    <string name="agent_cmd_new_purpose">开始新会话</string>
+    <string name="agent_cmd_undo_purpose">撤销上一步</string>
+    <string name="agent_cmd_stats_purpose">查看本次会话统计</string>
     <string name="agent_scope_once">只此一次</string>
     <string name="agent_scope_session">本会话</string>
     <string name="agent_scope_standing">长期</string>
@@ -137,8 +153,15 @@
     <string name="agent_menu_section_screen">屏幕</string>
     <string name="agent_menu_section_agent">Agent</string>
     <string name="agent_commands_type_it">回到输入框自己打</string>
-    <string name="agent_chat_source_log">%1$d 条 · 来自会话日志</string>
-    <string name="agent_chat_source_file">%1$d 条 · %2$s</string>
+    <plurals name="agent_chat_source_log">
+        <item quantity="other">%1$d 条 · 来自会话日志</item>
+    </plurals>
+    <plurals name="agent_chat_source_file">
+        <item quantity="other">%1$d 条 · %2$s</item>
+    </plurals>
+    <string name="agent_chat_loading_older">正在读取更早对话…</string>
+    <string name="agent_chat_history_ended">已到这段对话的最早内容</string>
+    <string name="agent_chat_thinking_label">思考过程</string>
     <string name="agent_chat_loading">正在读取…</string>
     <string name="agent_chat_reading_title">正在读取对话</string>
     <string name="agent_chat_no_session_yet">还没有读到会话</string>

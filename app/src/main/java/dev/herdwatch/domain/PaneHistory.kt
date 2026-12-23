@@ -107,7 +107,14 @@ object PaneHistory {
                     }
                 }
                 val anchor = found - offset
-                if (found >= 0 && anchor in 0..old.size) return anchor
+                if (found >= 0) {
+                    // When fresh matches a substantial interior block of old at an earlier index
+                    // than its own offset (found < offset), fresh already extends further back than
+                    // old (e.g. a wider history read whose top row repainted). Returning 0 replaces
+                    // old with fresh instead of falling through to findTailAnchor and duplicating.
+                    if (anchor < 0) return 0
+                    if (anchor <= old.size) return anchor
+                }
             }
         }
         return null

@@ -29,6 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -36,8 +37,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.draw.clip
@@ -92,7 +93,8 @@ fun HostsScreen(
     onDelete: (String) -> Unit,
     onTerminal: (String) -> Unit,
     onManage: (String) -> Unit,
-    onOpenHelp: () -> Unit,
+    @Suppress("UNUSED_PARAMETER")
+    onOpenHelp: () -> Unit = {},
     // Host whose SSH session is still alive in this process.
     liveSessions: Set<String> = emptySet(),
     // Every session the process holds, ended ones included: a shell that exited is still holding
@@ -109,9 +111,9 @@ fun HostsScreen(
     var pendingDelete by remember { mutableStateOf<HostConfig?>(null) }
     var pendingTrust by remember { mutableStateOf<HostRuntime?>(null) }
     val compact = LocalConfiguration.current.run { screenWidthDp < 360 || fontScale >= 1.3f }
-    val connected = hosts.count { it.conn is ConnState.Connected }
+    val connected = hosts.count { it.conn is ConnState.Connected || it.host.id in liveSessions }
     val listState = rememberLazyListState()
-    var handledScrollTick by rememberSaveable { mutableStateOf(0) }
+    var handledScrollTick by rememberSaveable { mutableIntStateOf(0) }
     LaunchedEffect(scrollToTopTick) {
         if (scrollToTopTick > handledScrollTick) {
             handledScrollTick = scrollToTopTick
@@ -131,11 +133,6 @@ fun HostsScreen(
             leading = ({ BrandMark(mark = 28.dp) }),
             compact = true,
             actions = {
-                NeoIconButton(
-                    glyph = NeoGlyph.Sliders,
-                    onClick = onOpenHelp,
-                    contentDescription = stringResource(R.string.hosts_usage_security),
-                )
                 NeoButton(
                     label = stringResource(R.string.common_add),
                     onClick = onAdd,
@@ -366,7 +363,7 @@ private fun HostCard(
     var details by rememberSaveable(host.id) { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     val colors = ds()
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     val fingerprint = host.fingerprint ?: runtime.fingerprint
     val stateLabel = when (conn) {
         is ConnState.Connected -> stringResource(R.string.hosts_state_connected)
@@ -493,18 +490,17 @@ private fun HostCard(
                     // the hint below already says what to do, so the line is the step itself.
                     is ConnState.Failed -> when {
                         runtime.pendingKey != null -> stringResource(R.string.hosts_key_first_hint)
-                        // SSH works, the bridge does not: the terminal on this card is fine, so
-                        // "connection failed" would be a lie about the one thing that works.
-                        conn.kind == FailureKind.BRIDGE -> stringResource(R.string.hosts_bridge_absent)
+                        // SSH works, the bridge does not: degraded calmly to pure SSH mode.
+                        conn.kind == FailureKind.BRIDGE -> stringResource(R.string.hosts_pure_ssh_mode)
                         else -> stringResource(R.string.hosts_failed_reason, conn.message)
                     }
                     ConnState.Idle -> stringResource(R.string.hosts_state_idle)
                 },
                 style = DsTypography.body,
-                // A first connection is a step, not an incident: amber, like the hint below it.
+                // A first connection is a step, not an incident; pure-SSH mode is calm normal text.
                 color = when {
                     runtime.pendingKey != null -> colors.warn
-                    conn is ConnState.Failed && conn.kind == FailureKind.BRIDGE -> colors.warn
+                    conn is ConnState.Failed && conn.kind == FailureKind.BRIDGE -> colors.textSoft
                     conn is ConnState.Failed -> colors.danger
                     else -> colors.textSoft
                 },
@@ -674,19 +670,20 @@ private fun HostCard(
                         NeoButton(
                             label = stringResource(R.string.hosts_detail_copy),
                             onClick = {
-                                clipboard.setText(
-                                    AnnotatedString(
-                                        buildString {
-                                            appendLine("${host.label}: ${host.user}@${host.host}:${host.port}")
-                                            appendLine("session=${host.session.ifBlank { "-" }}; herdr=${host.herdrCommand}")
-                                            appendLine("fingerprint=${fingerprint ?: "-"}")
-                                            appendLine("lastSync=${runtime.lastSyncAt ?: "-"}")
-                                            if (conn is ConnState.Failed) {
-                                                appendLine(conn.message)
-                                                conn.technical?.takeIf { it != conn.message }?.let(::append)
-                                            }
-                                        },
-                                    ),
+                                copyToClipboard(
+                                    context,
+                                    "diagnostics",
+                                    buildString {
+                                        appendLine("${host.label}: ${host.user}@${host.host}:${host.port}")
+                                        appendLine("session=${host.session.ifBlank { "-" }}; herdr=${host.herdrCommand}")
+                                        appendLine("fingerprint=${fingerprint ?: "-"}")
+                                        appendLine("lastSync=${runtime.lastSyncAt ?: "-"}")
+                                        if (conn is ConnState.Failed) {
+                                            appendLine(conn.message)
+                                            conn.technical?.takeIf { it != conn.message }?.let(::append)
+                                        }
+                                    },
+                                    sensitive = true,
                                 )
                             },
                             tone = NeoButtonTone.Ghost,
@@ -694,16 +691,19 @@ private fun HostCard(
                             compact = true,
                         )
                         NeoButton(
-                            label = stringResource(R.string.common_reconnect),
+                            label = stringResource(
+                                if (runtime.isPureSsh) R.string.hosts_recheck_herdr else R.string.common_reconnect,
+                            ),
                             onClick = onReconnect,
                             tone = NeoButtonTone.Ghost,
                             icon = NeoGlyph.Refresh,
                             compact = true,
                         )
+                    }
                     // What actually keeps work alive: a process on the host, not our socket.
                     // Kept last and visually quiet because it is advice, not a fact about this
                     // connection — next to the diagnostics it read like another error line.
-                    if (conn is ConnState.Connected) {
+                    if (conn is ConnState.Connected || runtime.isPureSsh) {
                         NeoDivider()
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -720,7 +720,6 @@ private fun HostCard(
                                 color = colors.textSoft,
                             )
                         }
-                    }
                     }
                 }
             }

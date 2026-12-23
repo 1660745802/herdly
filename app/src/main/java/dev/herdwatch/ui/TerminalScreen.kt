@@ -55,6 +55,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.rememberCoroutineScope
@@ -252,21 +253,18 @@ fun TerminalScreen(
     }
 
     val sendKey: (String) -> Unit = { sequence ->
-        val ch = sequence.singleOrNull()?.lowercaseChar()
         val wasCtrl = ctrlLatched
         val wasAlt = altLatched
         // Both latches clear on the next key, whatever that key was: a modifier that stayed latched
         // after an arrow key would quietly corrupt the following command.
         ctrlLatched = false
         altLatched = false
-        val body = if (wasCtrl && ch != null && ch in 'a'..'z') {
-            (ch - 'a' + 1).toChar().toString()
-        } else {
-            sequence
-        }
-        // Alt is a single ESC prefix — the same thing a desktop terminal sends for `Alt+b`.
-        onKey(if (wasAlt) "\u001B$body" else body)
+        onKey(applyTerminalModifiers(sequence, ctrl = wasCtrl, alt = wasAlt))
     }
+
+    // Read IME visibility before windowInsetsPadding(ime) consumes it below, so the two-row key
+    // bar collapses to one row while the soft keyboard is up instead of crushing the viewport.
+    val imeOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
 
     // The status bar inset belongs to this page, not to the app scaffold: the terminal paints its
     // own background edge to edge, so insetting the whole tree would leave a light band above it.
@@ -415,7 +413,11 @@ fun TerminalScreen(
                 TerminalOverlayPill(
                     glyph = NeoGlyph.Keyboard,
                     description = if (keyboardExpanded) hideKeysDesc else showKeysDesc,
-                    onClick = { keyboardExpanded = !keyboardExpanded; requestTerminalInput() },
+                    onClick = {
+                        val next = !keyboardExpanded
+                        keyboardExpanded = next
+                        if (next) requestTerminalInput()
+                    },
                     active = keyboardExpanded,
                 )
             }
@@ -435,7 +437,7 @@ fun TerminalScreen(
                     // dialling the same credentials again.
                     Text(stringResource(terminalErrorTitleRes(state.problem)), color = term.risk, style = DsTypography.headline)
                     Text(message, color = term.text, style = DsTypography.body)
-                    terminalErrorHintRes(state.problem)?.let { hint ->
+                    terminalErrorHintRes(state.problem, state.exitStatus)?.let { hint ->
                         Text(stringResource(hint), color = term.muted, style = DsTypography.caption)
                     }
                     if (state.retrying) {
@@ -501,9 +503,9 @@ fun TerminalScreen(
                         onToggleCtrl = { ctrlLatched = !ctrlLatched },
                         alt = altLatched,
                         onToggleAlt = { altLatched = !altLatched },
-                        // Both rows, always: ^C / ^D / arrows are not an option the user should
-                        // have to discover, and a one-row bar hid the second row behind a default.
-                        secondRow = true,
+                        // Collapse to one row when the soft keyboard is open so the terminal keeps
+                        // usable height; restore both rows as soon as the keyboard closes.
+                        secondRow = !imeOpen,
                         applicationCursorKeys = state.snapshot?.applicationCursorKeys == true,
                     )
                 }
@@ -535,7 +537,7 @@ fun TerminalScreen(
             text = buffer,
             fontSize = state.fontSize,
             onCopy = {
-                clipboard.setText(AnnotatedString(it))
+                copyToClipboard(uiContext, "terminal", it, sensitive = true)
                 Toast.makeText(uiContext, uiContext.getString(R.string.terminal_copied), Toast.LENGTH_SHORT).show()
             },
             onOpen = { link ->
@@ -954,8 +956,9 @@ private fun TerminalGrid(
             }
         }
 
-        var scrollRows by remember { mutableStateOf(0f) }
-        var maxScrollRows by remember { mutableStateOf(0f) }
+        var scrollRows by remember { mutableFloatStateOf(0f) }
+        var maxScrollRows by remember { mutableFloatStateOf(0f) }
+        val viewportRows = (maxHeight / lineHeight).toInt().coerceAtLeast(1)
         val following = scrollRows >= maxScrollRows - 0.5f
         LaunchedEffect(following) { onScrolledUp(!following) }
 
@@ -966,14 +969,22 @@ private fun TerminalGrid(
             }
         }
         LaunchedEffect(followRequests, fullScreen) {
-            scrollRows = if (fullScreen) 0f else maxScrollRows
-        }
-
-        val activeSelection = remember(activeLine, displaySnapshot.rows) {
-            if (activeLine in 0 until displaySnapshot.lines.size) {
-                GridSelection(0 to activeLine, Int.MAX_VALUE to activeLine)
+            scrollRows = if (fullScreen) {
+                alternateScreenScrollRow(snapshot.cursorRow, viewportRows, maxScrollRows)
             } else {
-                null
+                maxScrollRows
+            }
+        }
+        // In alternate screen (vim, tmux, less), opening the soft keyboard shrinks the visible
+        // viewport while keeping PTY rows stable. Keep the cursor row scrolled into view so typing
+        // `:wq` or commands at the bottom of the screen is never hidden behind the keyboard.
+        LaunchedEffect(fullScreen, snapshot.cursorRow, viewportRows, maxScrollRows) {
+            if (!fullScreen || maxScrollRows <= 0f) return@LaunchedEffect
+            val top = scrollRows
+            val bottom = top + viewportRows - 1f
+            val cursor = snapshot.cursorRow.toFloat()
+            if (cursor < top || cursor > bottom) {
+                scrollRows = alternateScreenScrollRow(snapshot.cursorRow, viewportRows, maxScrollRows)
             }
         }
 
@@ -993,7 +1004,8 @@ private fun TerminalGrid(
             },
             columnsCap = 0,
             wrapProse = false,
-            selection = activeSelection,
+            searchQuery = query,
+            activeSearchRow = activeLine,
         )
     }
 }
@@ -1367,13 +1379,57 @@ private fun TerminalImeCapture(
 }
 
 /**
+ * Applies latched Ctrl and Alt modifiers to an outgoing key sequence.
+ *
+ * Supports Ctrl+A..Z, standard ASCII control punctuation (`@`/Space -> NUL, `[` -> ESC,
+ * `\` -> FS, `]` -> GS, `^` -> RS, `_` -> US), and xterm Ctrl+Arrow (`CSI 1;5A..D`).
+ */
+internal fun applyTerminalModifiers(sequence: String, ctrl: Boolean, alt: Boolean): String {
+    val body = if (!ctrl) {
+        sequence
+    } else if (sequence.length == 1) {
+        val ch = sequence[0]
+        when {
+            ch in 'a'..'z' -> (ch - 'a' + 1).toChar().toString()
+            ch in 'A'..'Z' -> (ch - 'A' + 1).toChar().toString()
+            ch == '@' || ch == ' ' -> "\u0000"
+            ch == '[' -> "\u001B"
+            ch == '\\' -> "\u001C"
+            ch == ']' -> "\u001D"
+            ch == '^' -> "\u001E"
+            ch == '_' -> "\u001F"
+            else -> sequence
+        }
+    } else if (sequence.length == 3 && sequence[0] == '\u001B' && (sequence[1] == '[' || sequence[1] == 'O') && sequence[2] in "ABCD") {
+        "\u001B[1;5${sequence[2]}"
+    } else {
+        sequence
+    }
+    return if (alt) "\u001B$body" else body
+}
+
+/** Keeps [cursorRow] visible inside a shrunk alternate-screen viewport (e.g. while IME is open). */
+internal fun alternateScreenScrollRow(cursorRow: Int, viewportRows: Int, maxScrollRows: Float): Float {
+    val target = (cursorRow - viewportRows + 1).coerceAtLeast(0).toFloat()
+    return target.coerceIn(0f, maxScrollRows.coerceAtLeast(0f))
+}
+
+/**
  * Clipboard payload as it must be written to the PTY.
  *
  * With bracketed paste on (DECSET 2004, mirrored on [VtSnapshot.bracketedPaste]) every paste is
  * wrapped in ESC[200~ .. ESC[201~ so the remote application can distinguish pasted text from keys.
+ * Embedded ESC bytes are stripped before wrapping so untrusted clipboard text cannot inject an
+ * early `ESC[201~` end marker and break out into immediate command execution.
  */
-internal fun bracketedPastePayload(text: String, bracketedPaste: Boolean): String =
-    if (bracketedPaste) "\u001b[200~" + text + "\u001b[201~" else text
+internal fun bracketedPastePayload(text: String, bracketedPaste: Boolean): String {
+    if (!bracketedPaste) return text
+    val sanitized = text
+        .replace("\u001b[201~", "")
+        .replace("\u001b[200~", "")
+        .replace("\u001b", "")
+    return "\u001b[200~$sanitized\u001b[201~"
+}
 
 /**
  * First connection to a host without a saved pin: non-dismissible until the user decides.

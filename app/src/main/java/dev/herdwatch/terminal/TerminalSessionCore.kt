@@ -110,11 +110,21 @@ class TerminalSessionCore(
         } else {
             (state.viewport.unseenOutput + 1).coerceAtMost(Int.MAX_VALUE)
         }
+        val appCursor = screen.applicationCursorKeys()
+        val bracketed = screen.bracketedPaste()
         if (deferSnapshot) {
-            state = state.copy(
-                viewport = state.viewport.copy(unseenOutput = unseen),
-                error = null,
-            )
+            if (state.viewport.unseenOutput != unseen ||
+                state.error != null ||
+                state.applicationCursorKeys != appCursor ||
+                state.bracketedPaste != bracketed
+            ) {
+                state = state.copy(
+                    viewport = state.viewport.copy(unseenOutput = unseen),
+                    applicationCursorKeys = appCursor,
+                    bracketedPaste = bracketed,
+                    error = null,
+                )
+            }
             return state
         }
         return publishLive(state, unseen)
@@ -131,6 +141,8 @@ class TerminalSessionCore(
         val snapshot = screen.snapshot()
         state = base.copy(
             liveSnapshot = snapshot,
+            applicationCursorKeys = snapshot.applicationCursorKeys,
+            bracketedPaste = snapshot.bracketedPaste,
             source = TerminalSourceState.Live(snapshot.revision),
             viewport = base.viewport.copy(unseenOutput = unseen),
             error = null,
@@ -260,6 +272,8 @@ data class TerminalCoreState(
     val streaming: Boolean = false,
     val unsupported: Boolean = false,
     val liveSnapshot: VtSnapshot? = null,
+    val applicationCursorKeys: Boolean = false,
+    val bracketedPaste: Boolean = false,
     val historyWindow: TerminalHistoryWindow = TerminalHistoryWindow(),
     val viewport: TerminalViewportState = TerminalViewportState(),
     val history: TerminalHistoryLoadState = TerminalHistoryLoadState.Idle,

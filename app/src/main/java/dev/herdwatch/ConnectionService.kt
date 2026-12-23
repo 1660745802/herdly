@@ -32,6 +32,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 /**
@@ -69,34 +70,58 @@ class ConnectionService : Service() {
         // below stays permanently suppressed.
         stopped = false
         // Promote immediately with the current state: several OEMs kill a service that takes too
-        // long to call startForeground after being started.
-        ServiceCompat.startForeground(
-            this,
-            NOTIFICATION_ID,
-            build(summaryOf(repository.state.value).also { lastSummary = it }),
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                // `connectedDevice` describes what this is — a live connection to a machine — and
-                // unlike `dataSync` it has no cumulative time budget, so a session can stay up for
-                // as long as the user keeps the terminal open.
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-            } else {
-                0
-            },
-        )
+        // long to call startForeground after being started. Guard against background start
+        // restrictions (API 31+ ForegroundServiceStartNotAllowedException / SecurityException)
+        // when the platform restarts a service without a visible Activity.
+        try {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                build(summaryOf(repository.state.value).also { lastSummary = it }),
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    // `connectedDevice` describes what this is — a live connection to a machine — and
+                    // unlike `dataSync` it has no cumulative time budget, so a session can stay up for
+                    // as long as the user keeps the terminal open.
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                } else {
+                    0
+                },
+            )
+        } catch (_: SecurityException) {
+            stopSelf()
+            return START_NOT_STICKY
+        } catch (_: IllegalStateException) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (watcher == null) {
             watcher = scope.launch {
                 // START_STICKY may recreate only the service in a fresh process. In that path no
                 // Activity/ViewModel exists to bootstrap the application-scoped repository.
                 repository.bootstrap()
+                val liveSessionsFlow = (application as? HerdwatchApp)?.terminalSessions?.liveHostIds
+                // Keep the ongoing summary synced with host state, terminal sessions and seen marks,
+                // while driving attention alerts strictly on repository.state emissions so marking
+                // seen or opening a shell never re-evaluates alerts redundantly.
+                if (liveSessionsFlow != null) {
+                    launch {
+                        combine(repository.state, liveSessionsFlow, SeenMarks.marks) { state, liveIds, seen ->
+                            connectionSummary(state = state, seen = seen, sessions = liveIds.size)
+                        }.collect { summary ->
+                            if (!stopped && summary != lastSummary) {
+                                lastSummary = summary
+                                if (canPostNotifications()) notify(build(summary))
+                            }
+                        }
+                    }
+                }
                 repository.state.collect { state ->
-                    // Re-posting the same text every five seconds made the shade flicker on some
-                    // OEMs and woke the notification pipeline for nothing. Post on change only.
-                    val summary = summaryOf(state)
-                    if (!stopped && summary != lastSummary) {
-                        lastSummary = summary
-                        // The notification is how the service stays legitimate, but the user can
-                        // still refuse it on 13+: the connection keeps running, only updates go quiet.
-                        if (canPostNotifications()) notify(build(summary))
+                    if (liveSessionsFlow == null) {
+                        val summary = summaryOf(state)
+                        if (!stopped && summary != lastSummary) {
+                            lastSummary = summary
+                            if (canPostNotifications()) notify(build(summary))
+                        }
                     }
                     // Alerts are a different question from the presence notification: only a
                     // transition we watched happen counts, and a finish the person did not see.
@@ -116,7 +141,7 @@ class ConnectionService : Service() {
                 }
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun canPostNotifications(): Boolean {
@@ -219,6 +244,11 @@ class ConnectionService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val titleId = if (alert.needsYou) R.string.service_alert_needs_you else R.string.service_alert_finished
+        val publicPlaceholder = NotificationCompat.Builder(this, ALERT_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_herd)
+            .setContentTitle(Str.get(R.string.service_title))
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .build()
         val notification = NotificationCompat.Builder(this, ALERT_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_herd)
             .setContentTitle(Str.get(titleId, alert.name))
@@ -226,6 +256,8 @@ class ConnectionService : Service() {
             .setContentIntent(content)
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicPlaceholder)
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .build()
@@ -246,6 +278,13 @@ class ConnectionService : Service() {
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val publicOngoing = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_herd)
+            .setContentTitle(Str.get(R.string.service_title))
+            .setOngoing(true)
+            .setShowWhen(false)
+            .setSilent(true)
+            .build()
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_herd)
             .setContentTitle(Str.get(R.string.service_title))
@@ -253,6 +292,8 @@ class ConnectionService : Service() {
             .setContentIntent(content)
             .setOngoing(true)
             .setShowWhen(false)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicOngoing)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setSilent(true)
@@ -306,7 +347,7 @@ internal fun connectionSummary(
     val waiting = state.agents.markSeen(seen).count {
         it.status == AgentStatus.WAITING || it.status == AgentStatus.REVIEW || it.status == AgentStatus.UNKNOWN
     }
-    val sessionText = Str.quantity(R.plurals.service_summary_sessions, sessions, sessions)
+    val sessionText = Str.quantity(R.plurals.service_summary_sessions, sessions)
     return when {
         // A live shell is the most concrete thing this notification can report: the bridge can be
         // offline on every host while two terminals are happily connected, and saying "all machines
@@ -314,12 +355,12 @@ internal fun connectionSummary(
         connected == 0 && sessions > 0 -> sessionText
         connected == 0 -> Str.get(R.string.service_summary_offline)
         waiting > 0 -> listOfNotNull(
-            Str.quantity(R.plurals.service_summary_hosts, connected, connected),
-            Str.quantity(R.plurals.service_summary_waiting, waiting, waiting),
+            Str.quantity(R.plurals.service_summary_hosts, connected),
+            Str.quantity(R.plurals.service_summary_waiting, waiting),
             sessions.takeIf { it > 0 }?.let { sessionText },
         ).joinToString(" · ")
         else -> listOfNotNull(
-            Str.quantity(R.plurals.service_summary_hosts, connected, connected),
+            Str.quantity(R.plurals.service_summary_hosts, connected),
             Str.get(R.string.service_summary_idle),
             sessions.takeIf { it > 0 }?.let { sessionText },
         ).joinToString(" · ")

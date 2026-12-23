@@ -1,8 +1,11 @@
 package dev.herdwatch.domain
 
+import dev.herdwatch.R
+import dev.herdwatch.i18n.Str
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -66,9 +69,9 @@ object TranscriptParser {
             // such rows, and a pane whose session id had no file at all, both said "the log has no
             // readable conversation" — so neither the reader nor I could tell which had happened.
             val why = if (rows == 0) {
-                "日志是空的：这个会话还没有任何内容。"
+                Str.get(R.string.repo_transcript_empty)
             } else {
-                "日志有 $rows 行，但没有一行是能读的对话。"
+                Str.get(R.string.repo_transcript_unreadable, rows)
             }
             Transcript(emptyList(), source, failure = why, whole = whole)
         } else {
@@ -398,5 +401,5 @@ object TranscriptParser {
         (this[key] as? JsonPrimitive)?.contentOrNull()?.takeIf { it.isNotBlank() }
 
     private fun JsonPrimitive.contentOrNull(): String? =
-        if (isString) content else content
+        if (this is JsonNull) null else content
 }
